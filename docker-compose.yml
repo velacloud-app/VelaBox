@@ -1,0 +1,48 @@
+services:
+  velabox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: velabox:latest
+    container_name: velabox
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - TZ=Asia/Shanghai
+      # 建议设置为与 qBittorrent / Emby 相同的宿主用户 UID/GID，确保硬链接与读写权限一致
+      - PUID=1000
+      - PGID=1000
+      - UMASK=022
+      - VELABOX_CONFIG=/config/config.yaml
+      - VELABOX_DATA_DIR=/config
+      # 可选：通过环境变量注入敏感密钥（优先级高于 config.yaml）
+      # - MTEAM_API_KEY=your_mteam_api_key
+      # - EMBY_API_KEY=your_emby_api_key
+      # - AI_API_KEY=your_openai_compatible_api_key
+      # - TMDB_API_KEY=your_tmdb_api_key
+    volumes:
+      # 持久化配置与 SQLite 数据库
+      - ./config:/config
+      # 【强烈推荐】同盘单卷挂载布局以支持零空间占用的原子硬链接 (Hardlink)：
+      # 宿主机目录结构示例：
+      #   /data/downloads/{movies,tv,anime,brush}   <-- qBittorrent 下载目录
+      #   /data/media/{movies,tv,anime,unknown}     <-- Emby 媒体库目录
+      # 请在 qBittorrent 与 Emby 容器中也统一挂载同一个 /data 根卷，
+      # 并在 config.yaml 中将下载路径设为 /data/downloads/...，媒体库路径设为 /data/media/...
+      - /data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # 网络互通说明（按需二选一）：
+    # 1. 若 qBittorrent 与 Emby 运行在同一个自定义 Docker 网络中，取消下方注释并在 config.yaml 中使用容器名访问：
+    #    例如 qbittorrent.host: "http://qbittorrent:8080", emby.host: "http://emby:8096"
+    # networks:
+    #   - media-net
+    # 2. 若需直接访问宿主机 127.0.0.1 服务或 NAS 局域网服务，也可改用 network_mode: host（同时移除 ports 字段）
+
+# networks:
+#   media-net:
+#     external: true

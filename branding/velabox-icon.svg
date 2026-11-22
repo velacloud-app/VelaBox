@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="VelaBox App Icon">
+  <defs>
+    <!-- Pure Porcelain White Squircle aligned with Vela & VelaTap Concept B -->
+    <linearGradient id="whiteSquircle" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="76%" stop-color="#F8FCFB"/>
+      <stop offset="100%" stop-color="#EDF5F3"/>
+    </linearGradient>
+    <linearGradient id="whiteRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#DCEBE9" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#BCD6D3" stop-opacity="0.92"/>
+    </linearGradient>
+    <!-- Authentic Vela Sail Colors -->
+    <linearGradient id="sailNavy" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#164356"/>
+      <stop offset="100%" stop-color="#0E2E3C"/>
+    </linearGradient>
+    <linearGradient id="sailTeal" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#35CFC1"/>
+      <stop offset="55%" stop-color="#26B8AB"/>
+      <stop offset="100%" stop-color="#159A8F"/>
+    </linearGradient>
+    <!-- Architectural Deep Navy NAS Chassis -->
+    <linearGradient id="boxNavy" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#18475B"/>
+      <stop offset="100%" stop-color="#0D2A38"/>
+    </linearGradient>
+    <linearGradient id="boxRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="boxShadow" x="-15%" y="-25%" width="130%" height="175%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#123747" flood-opacity="0.24"/>
+    </filter>
+    <filter id="tealGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="6.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- macOS / Web App Porcelain Squircle Base -->
+  <rect x="30" y="30" width="452" height="452" rx="102" fill="url(#whiteSquircle)"/>
+  <rect x="31.5" y="31.5" width="449" height="449" rx="100.5" fill="none" stroke="url(#whiteRim)" stroke-width="3"/>
+
+  <!-- Exact Vela Three-Facet Curved Sails forming Negative-Space V -->
+  <g transform="translate(122 68) scale(0.84)">
+    <path fill="url(#sailNavy)" d="M50 70 C87 81 119 99 141 119 L151 232 L115 132 L85 132 L134 267 L20 259 C61 204 69 148 50 70 Z"/>
+    <path fill="url(#sailTeal)" d="M114 16 C153 37 186 64 211 89 L151 232 C153 156 139 86 114 16 Z"/>
+    <path fill="url(#sailTeal)" d="M231 112 C263 157 286 202 300 251 L127 303 L138 267 L162 267 Z"/>
+  </g>
+
+  <!-- Architectural 2-Bay Home NAS Media Box Chassis (VelaBox Signature) -->
+  <g filter="url(#boxShadow)">
+    <rect x="116" y="356" width="280" height="68" rx="14" fill="url(#boxNavy)"/>
+    <rect x="117.2" y="357.2" width="277.6" height="65.6" rx="12.8" fill="none" stroke="url(#boxRim)" stroke-width="1.6"/>
+    <!-- Left: Glowing Sea-Glass Teal NAS Status LED -->
+    <circle cx="158" cy="390" r="15" fill="#26B8AB" fill-opacity="0.34" filter="url(#tealGlow)"/>
+    <circle cx="158" cy="390" r="10.5" fill="#2ED3C4"/>
+    <circle cx="155" cy="387" r="3" fill="#D8FFF9" fill-opacity="0.65"/>
+    <!-- Center: Dual Stacked NAS Drive-Bay Tray Slots -->
+    <rect x="200" y="370" width="112" height="17" rx="4.5" fill="#F2FAF9"/>
+    <rect x="200" y="393" width="112" height="17" rx="4.5" fill="#F2FAF9"/>
+    <!-- Right: Crisp Rounded Media Play Glyph -->
+    <path fill="#F2FAF9" d="M342 377.4 C342 374.2 345.5 372.2 348.3 373.8 L366.8 386.4 C369.4 388.1 369.4 391.9 366.8 393.6 L348.3 406.2 C345.5 407.8 342 405.8 342 402.6 Z"/>
+  </g>
+</svg>

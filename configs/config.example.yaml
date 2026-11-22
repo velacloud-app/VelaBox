@@ -1,0 +1,200 @@
+# VelaBox 完整配置示例
+# 复制为 /config/config.yaml 后按实际 NAS 环境修改
+# 敏感密钥也可通过环境变量注入：MTEAM_API_KEY / EMBY_API_KEY / AI_API_KEY / TMDB_API_KEY
+
+server:
+  host: "0.0.0.0"
+  port: 3000
+  # 可选：若非空，则 /api/v1/* 接口需要携带 X-API-Key 或 Authorization: Bearer <key>
+  # 大包 RSS 接口 /api/v1/mteam/large-packs/rss 额外支持 ?apikey=<key>
+  api_key: ""
+  log_level: "info" # debug, info, warn, error
+  data_dir: "/config" # SQLite 数据库与备份存放目录
+  tz: "Asia/Shanghai"
+
+mteam:
+  enabled: true
+  domain: "https://kp.m-team.cc"
+  api_key: "" # M-Team API v2 x-api-key，可在站点控制面板生成
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+  proxy: "" # 可选 HTTP/SOCKS5 代理，如 http://127.0.0.1:7890
+  rss_url: "" # 可选默认 RSS 地址
+  timeout_seconds: 15
+  max_retries: 3
+  large_pack_min_gb: 30 # 大包聚合与 RSS 默认最小体积（GB）
+  large_pack_categories:
+    - "401" # 电影 SD
+    - "419" # 电影 HD
+    - "402" # 剧集 SD
+    - "403" # 剧集 HD
+    - "405" # 动漫
+
+qbittorrent:
+  enabled: true
+  name: "qBittorrent"
+  host: "http://127.0.0.1:8080" # Docker 同网络可写 http://qbittorrent:8080
+  username: "admin"
+  password: ""
+  timeout_seconds: 30
+  auto_manage_categories: true # 自动在 qB 中创建/同步下方分类保存路径
+  tag_prefix: "VELABOX"
+  sync_interval_seconds: 120 # 定期同步 qB 种子状态到 SQLite（秒）
+  # 当 qB 容器内路径与本容器内路径不同时，配置路径映射（同卷 /data 挂载时可留空）
+  path_mappings:
+    - save_path: "/downloads"
+      container_path: "/data/downloads"
+  # 分类下载方案：按媒体类型自动分配分类、标签、保存路径与限速/做种策略
+  download_plan:
+    movie:
+      category: "movies"
+      tags: "VELABOX,MOVIE"
+      save_path: "/data/downloads/movies"
+      up_limit_kb: 0
+      dl_limit_kb: 0
+      ratio_limit: 0
+      seeding_time_limit: 0
+      paused: false
+    tv:
+      category: "tv"
+      tags: "VELABOX,TV"
+      save_path: "/data/downloads/tv"
+      up_limit_kb: 0
+      dl_limit_kb: 0
+      ratio_limit: 0
+      seeding_time_limit: 0
+      paused: false
+    anime:
+      category: "anime"
+      tags: "VELABOX,ANIME"
+      save_path: "/data/downloads/anime"
+      up_limit_kb: 0
+      dl_limit_kb: 0
+      ratio_limit: 0
+      seeding_time_limit: 0
+      paused: false
+    brush:
+      category: "brush"
+      tags: "VELABOX,BRUSH"
+      save_path: "/data/downloads/brush"
+      up_limit_kb: 0
+      dl_limit_kb: 0
+      ratio_limit: 0
+      seeding_time_limit: 0
+      paused: false
+
+douban:
+  enabled: false
+  users:
+    - "123456789" # 豆瓣用户 ID（主页 URL 中的数字或自定义域名）
+  types:
+    - "wish" # 想看
+    - "do" # 在看
+  sync_mode: "rss" # rss（推荐，轻量免登录）或 full（需要 cookie）
+  days: 30 # 仅同步近 N 天内标记的条目
+  interval_minutes: 30
+  cookie: "" # sync_mode=full 时填写
+  auto_subscribe: true # 自动转为追剧/电影订阅
+  auto_search: true # 新增订阅后立即在 M-Team 搜种下载
+  proxy: ""
+
+emby:
+  enabled: true
+  host: "http://127.0.0.1:8096" # Docker 同网络可写 http://emby:8096
+  api_key: "" # Emby 后台 -> API 密钥生成
+  play_host: "" # 可选：外部播放地址前缀
+  user_id: "" # 可选：留空自动探测管理员用户
+  sync_interval_hours: 6 # 定期同步 Emby 已入库清单用于订阅去重与路径校准
+  auto_refresh: true # 文件整理入库后自动通知 Emby 刷新媒体库
+  timeout_seconds: 20
+
+ai:
+  enabled: false
+  api_url: "https://api.openai.com/v1" # 兼容 OpenAI / DeepSeek / Qwen / Ollama 等接口
+  api_key: ""
+  model: "gpt-4o-mini"
+  timeout_seconds: 30 # AI 单次请求超时（3-180 秒；推理模型建议 60-120）
+  max_retries: 1 # 失败重试次数（0-5）
+  proxy: ""
+
+tmdb:
+  api_key: "" # 可选：用于增强电影/剧集年份、季集及标准中文名识别
+  domain: "api.tmdb.org"
+  language: "zh-CN"
+  proxy: ""
+  timeout_seconds: 15
+
+organizer:
+  # 强烈建议与 qB 下载目录处于同一宿主机卷（如 /data）下以支持原子硬链接
+  movie_path: "/data/media/movies"
+  tv_path: "/data/media/tv"
+  anime_path: "/data/media/anime"
+  education_path: "/data/media/education"
+  unknown_path: "/data/media/unknown"
+  quarantine_dir: ".ai-organize-quarantine" # AI 校准异常文件隔离目录（相对目标根或绝对路径）
+  transfer_mode: "hardlink" # hardlink（推荐）, copy, softlink, move
+  min_file_size_mb: 150 # 小于此体积的视频文件将被忽略（跳过预告片/样片）
+  enable_secondary_category: true # 是否按地区/类型建立二级分类目录（如华语电影/欧美剧/日漫）
+  qb_completed_sync_enabled: true # 自动扫描 qB 已完成任务并入库
+  qb_completed_sync_interval_sec: 300
+  dir_sync_interval_minutes: 30
+  dry_run: false # 全局演练模式：开启后只记录计划不改动真实文件
+  backup_retain_count: 3 # 批量校准前 SQLite 一致性备份保留份数
+  ignored_files:
+    - "sample"
+    - "trailer"
+    - "ncop"
+    - "nced"
+  ignored_paths:
+    - "/data/downloads/brush" # 刷流目录不参与媒体库自动入库
+  # 可选：自定义本地目录监控整理任务
+  sync_dirs:
+    - id: "manual-inbox"
+      name: "手动下载整理"
+      source_dir: "/data/downloads/manual"
+      target_dir: "/data/media"
+      mode: "hardlink"
+      enabled: false
+      interval_minutes: 30
+      use_ai: true
+      ignored_keywords:
+        - "sample"
+        - "rarbg"
+
+brush:
+  enabled: true
+  remove_check_interval_sec: 300 # 刷流限免到期降速与删种巡检间隔（秒）
+  default_save_path: "/data/downloads/brush"
+  default_category: "brush"
+  default_tag: "BRUSH"
+  protect_subscribed: true # 保护未完成入库的订阅/下载种子不被刷流删种误删
+
+subscribe:
+  search_interval_hours: 6 # 活跃订阅定时搜种间隔（小时）
+  order_by: "seeder" # 候选种子排序：seeder, size, free
+  default_filter:
+    min_size_gb: 0
+    max_size_gb: 0
+    resolution: "" # 4k, 1080p, 720p
+    quality: "" # BLURAY, REMUX, WEB, HDTV
+    include: "" # 包含正则
+    exclude: "CAM|TS|TC|SCR" # 排除低质枪版
+    prefer_free: true
+    min_seeders: 1
+    teams: []
+
+auto_remove:
+  enabled: false
+  interval_sec: 1800 # 自动删种巡检间隔（秒）
+  rules:
+    - name: "普通做种满14天且分享率达标"
+      enabled: false
+      categories:
+        - "movies"
+        - "tv"
+      tags: []
+      max_seeding_hours: 336
+      min_ratio: 1.5
+      max_inactive_hours: 72
+      delete_files: true
+      only_completed: true
+      respect_protection: true # 尊重保护标记，未入库 Emby 的种子不会删除

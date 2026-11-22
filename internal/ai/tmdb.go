@@ -1,0 +1,1088 @@
+package ai
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"velabox/internal/config"
+	"velabox/internal/model"
+	"velabox/internal/store"
+)
+
+const (
+	tmdbSearchPositiveTTL   = 24 * time.Hour
+	tmdbSearchNegativeTTL   = 30 * time.Minute
+	tmdbSearchMemMaxEntries = 2048
+	tmdbNegativeSentinel    = "__TMDB_MISS__"
+	tmdbMaxRetries          = 2
+	tmdbDefaultBackoff      = 150 * time.Millisecond
+	tmdbMaxRetryAfter       = 10 * time.Second
+	tmdbMaxBodyBytes        = 4 * 1024 * 1024
+	tmdbDrainTailBytes      = 64 * 1024
+)
+
+type cacheEvictCandidate struct {
+	key string
+	exp time.Time
+}
+
+func pushOldestCandidate(h []cacheEvictCandidate, limit int, key string, exp time.Time) []cacheEvictCandidate {
+	if limit <= 0 {
+		return h
+	}
+	if len(h) < limit {
+		h = append(h, cacheEvictCandidate{key: key, exp: exp})
+		i := len(h) - 1
+		for i > 0 {
+			p := (i - 1) / 2
+			if !h[i].exp.After(h[p].exp) {
+				break
+			}
+			h[i], h[p] = h[p], h[i]
+			i = p
+		}
+		return h
+	}
+	if !exp.Before(h[0].exp) {
+		return h
+	}
+	h[0] = cacheEvictCandidate{key: key, exp: exp}
+	i := 0
+	n := len(h)
+	for {
+		l := 2*i + 1
+		if l >= n {
+			break
+		}
+		largest := l
+		if r := l + 1; r < n && h[r].exp.After(h[l].exp) {
+			largest = r
+		}
+		if !h[largest].exp.After(h[i].exp) {
+			break
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
+	return h
+}
+
+func parseRetryAfter(val string, maxWait time.Duration) (time.Duration, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0, false
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(val); err == nil {
+		if secs < 0 {
+			secs = 0
+		}
+		d = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(val); err == nil {
+		d = time.Until(t)
+		if d < 0 {
+			d = 0
+		}
+	} else {
+		return 0, false
+	}
+	if maxWait > 0 && d > maxWait {
+		d = maxWait
+	}
+	return d, true
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+type sfCall[T any] struct {
+	done    chan struct{}
+	val     T
+	err     error
+	waiters int
+	cancel  context.CancelFunc
+}
+
+type singleflightGroup[T any] struct {
+	mu    sync.Mutex
+	calls map[string]*sfCall[T]
+}
+
+func (g *singleflightGroup[T]) Do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*sfCall[T])
+	}
+	if c, ok := g.calls[key]; ok {
+		c.waiters++
+		g.mu.Unlock()
+		return g.wait(ctx, key, c)
+	}
+	workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	c := &sfCall[T]{
+		done:    make(chan struct{}),
+		waiters: 1,
+		cancel:  cancel,
+	}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			g.mu.Lock()
+			if g.calls[key] == c {
+				delete(g.calls, key)
+			}
+			g.mu.Unlock()
+			close(c.done)
+		}()
+		c.val, c.err = fn(workCtx)
+	}()
+
+	return g.wait(ctx, key, c)
+}
+
+func (g *singleflightGroup[T]) wait(ctx context.Context, key string, c *sfCall[T]) (T, error) {
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		g.mu.Lock()
+		c.waiters--
+		shouldCancel := c.waiters == 0
+		if shouldCancel && g.calls[key] == c {
+			delete(g.calls, key)
+		}
+		g.mu.Unlock()
+		if shouldCancel {
+			c.cancel()
+		}
+		var zero T
+		return zero, ctx.Err()
+	}
+}
+
+// TMDBInfo holds verified canonical metadata returned by TMDB search.
+type TMDBInfo struct {
+	TMDBID           string          `json:"tmdb_id"`
+	MediaType        model.MediaType `json:"media_type"`
+	Title            string          `json:"title"`
+	OriginalTitle    string          `json:"original_title"`
+	Year             string          `json:"year"`
+	GenreIDs         []int           `json:"genre_ids"`
+	OriginCountry    []string        `json:"origin_country"`
+	OriginalLanguage string          `json:"original_language"`
+	Overview         string          `json:"overview,omitempty"`
+}
+
+// TMDBSeasonInfo describes a single season returned by TMDB /3/tv/{id}.
+type TMDBSeasonInfo struct {
+	SeasonNumber int    `json:"season_number"`
+	Name         string `json:"name"`
+	EpisodeCount int    `json:"episode_count"`
+	AirDate      string `json:"air_date"`
+}
+
+// TMDBTVDetails holds detailed season and airing metadata for a TV/Anime series from TMDB.
+type TMDBTVDetails struct {
+	TMDBID           string           `json:"tmdb_id"`
+	Name             string           `json:"name"`
+	OriginalName     string           `json:"original_name"`
+	FirstAirDate     string           `json:"first_air_date"`
+	Status           string           `json:"status"`
+	InProduction     bool             `json:"in_production"`
+	NumberOfSeasons  int              `json:"number_of_seasons"`
+	NumberOfEpisodes int              `json:"number_of_episodes"`
+	GenreIDs         []int            `json:"genre_ids"`
+	OriginCountry    []string         `json:"origin_country"`
+	OriginalLanguage string           `json:"original_language"`
+	LastAirSeason    int              `json:"last_air_season"`
+	LastAirEpisode   int              `json:"last_air_episode"`
+	LastAirDate      string           `json:"last_air_date"`
+	Seasons          []TMDBSeasonInfo `json:"seasons"`
+}
+
+type tmdbSearchCacheEntry struct {
+	info      *TMDBInfo // nil represents a cached negative miss
+	expiresAt time.Time
+}
+
+// TMDBClient queries TMDB v3 search APIs to verify and enrich media identities.
+type TMDBClient struct {
+	cfgMgr       *config.Manager
+	httpClient   *http.Client
+	retryBackoff time.Duration
+	retryWait    func(context.Context, time.Duration) error
+
+	clientMu      sync.Mutex
+	cachedClient  *http.Client
+	cachedProxy   string
+	cachedTimeout int
+
+	cacheMu     sync.RWMutex
+	store       *store.Store
+	searchCache map[string]tmdbSearchCacheEntry
+	searchSF    singleflightGroup[*TMDBInfo]
+	tvDetailSF  singleflightGroup[*TMDBTVDetails]
+}
+
+// NewTMDBClient creates an optional TMDB verification client.
+func NewTMDBClient(cfgMgr *config.Manager, httpClient *http.Client) *TMDBClient {
+	return &TMDBClient{
+		cfgMgr:       cfgMgr,
+		httpClient:   httpClient,
+		retryBackoff: tmdbDefaultBackoff,
+		searchCache:  make(map[string]tmdbSearchCacheEntry),
+	}
+}
+
+func (c *TMDBClient) waitRetry(ctx context.Context, d time.Duration) error {
+	if c.retryWait != nil {
+		return c.retryWait(ctx, d)
+	}
+	return sleepWithContext(ctx, d)
+}
+
+// SetStore attaches an optional SQLite Store so SearchAndVerify persists
+// positive (24h) and negative (30m) results in kv_cache across restarts.
+func (c *TMDBClient) SetStore(st *store.Store) {
+	if c == nil {
+		return
+	}
+	c.cacheMu.Lock()
+	c.store = st
+	c.cacheMu.Unlock()
+}
+
+func (c *TMDBClient) getStore() *store.Store {
+	c.cacheMu.RLock()
+	st := c.store
+	c.cacheMu.RUnlock()
+	return st
+}
+
+func cloneTMDBInfo(in *TMDBInfo) *TMDBInfo {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.GenreIDs) > 0 {
+		cp.GenreIDs = append([]int(nil), in.GenreIDs...)
+	}
+	if len(in.OriginCountry) > 0 {
+		cp.OriginCountry = append([]string(nil), in.OriginCountry...)
+	}
+	return &cp
+}
+
+func cloneTMDBTVDetails(in *TMDBTVDetails) *TMDBTVDetails {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.GenreIDs) > 0 {
+		cp.GenreIDs = append([]int(nil), in.GenreIDs...)
+	}
+	if len(in.OriginCountry) > 0 {
+		cp.OriginCountry = append([]string(nil), in.OriginCountry...)
+	}
+	if len(in.Seasons) > 0 {
+		cp.Seasons = append([]TMDBSeasonInfo(nil), in.Seasons...)
+	}
+	return &cp
+}
+
+func buildTMDBSearchCacheKey(baseURL, lang string, isMovie bool, title, year string) string {
+	kind := "tv"
+	if isMovie {
+		kind = "movie"
+	}
+	h := sha256.New()
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(baseURL))))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(lang))))
+	h.Write([]byte("|"))
+	h.Write([]byte(kind))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(title))))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.TrimSpace(year)))
+	return "tmdb:search:v1:" + hex.EncodeToString(h.Sum(nil))
+}
+
+func (c *TMDBClient) getSearchMemCache(key string) (*TMDBInfo, bool) {
+	c.cacheMu.RLock()
+	entry, ok := c.searchCache[key]
+	c.cacheMu.RUnlock()
+	if !ok || time.Now().After(entry.expiresAt) {
+		return nil, false
+	}
+	return cloneTMDBInfo(entry.info), true
+}
+
+func (c *TMDBClient) putSearchMemCache(key string, info *TMDBInfo, ttl time.Duration) {
+	now := time.Now()
+	c.cacheMu.Lock()
+	if c.searchCache == nil {
+		c.searchCache = make(map[string]tmdbSearchCacheEntry)
+	}
+	if _, exists := c.searchCache[key]; !exists && len(c.searchCache) >= tmdbSearchMemMaxEntries {
+		evictTarget := tmdbSearchMemMaxEntries / 10
+		if evictTarget < 1 {
+			evictTarget = 1
+		}
+		oldest := make([]cacheEvictCandidate, 0, evictTarget)
+		for k, v := range c.searchCache {
+			if now.After(v.expiresAt) {
+				delete(c.searchCache, k)
+				continue
+			}
+			oldest = pushOldestCandidate(oldest, evictTarget, k, v.expiresAt)
+		}
+		targetLen := tmdbSearchMemMaxEntries - evictTarget
+		if need := len(c.searchCache) - targetLen; need > 0 && len(oldest) > 0 {
+			if need < len(oldest) {
+				sort.Slice(oldest, func(i, j int) bool {
+					return oldest[i].exp.Before(oldest[j].exp)
+				})
+				oldest = oldest[:need]
+			}
+			for _, cand := range oldest {
+				delete(c.searchCache, cand.key)
+			}
+		}
+	}
+	c.searchCache[key] = tmdbSearchCacheEntry{
+		info:      cloneTMDBInfo(info),
+		expiresAt: now.Add(ttl),
+	}
+	c.cacheMu.Unlock()
+}
+
+func (c *TMDBClient) storeSearchResult(cacheKey string, info *TMDBInfo) {
+	st := c.getStore()
+	if info != nil {
+		c.putSearchMemCache(cacheKey, info, tmdbSearchPositiveTTL)
+		if st != nil {
+			if encoded, err := json.Marshal(info); err == nil {
+				_ = st.CacheSet(cacheKey, string(encoded), tmdbSearchPositiveTTL)
+			}
+		}
+		return
+	}
+	c.putSearchMemCache(cacheKey, nil, tmdbSearchNegativeTTL)
+	if st != nil {
+		_ = st.CacheSet(cacheKey, tmdbNegativeSentinel, tmdbSearchNegativeTTL)
+	}
+}
+
+type tmdbSearchResponse struct {
+	Results []tmdbSearchItem `json:"results"`
+}
+
+type tmdbSearchItem struct {
+	ID               int      `json:"id"`
+	Title            string   `json:"title"`          // movie
+	OriginalTitle    string   `json:"original_title"` // movie
+	Name             string   `json:"name"`           // tv
+	OriginalName     string   `json:"original_name"`  // tv
+	ReleaseDate      string   `json:"release_date"`   // movie
+	FirstAirDate     string   `json:"first_air_date"` // tv
+	GenreIDs         []int    `json:"genre_ids"`
+	OriginCountry    []string `json:"origin_country"`
+	OriginalLanguage string   `json:"original_language"`
+	Overview         string   `json:"overview"`
+	Popularity       float64  `json:"popularity"`
+}
+
+func (it tmdbSearchItem) displayTitle(isMovie bool) string {
+	if isMovie {
+		if it.Title != "" {
+			return it.Title
+		}
+		return it.Name
+	}
+	if it.Name != "" {
+		return it.Name
+	}
+	return it.Title
+}
+
+func (it tmdbSearchItem) origTitle(isMovie bool) string {
+	if isMovie {
+		if it.OriginalTitle != "" {
+			return it.OriginalTitle
+		}
+		return it.OriginalName
+	}
+	if it.OriginalName != "" {
+		return it.OriginalName
+	}
+	return it.OriginalTitle
+}
+
+func (it tmdbSearchItem) year(isMovie bool) string {
+	date := it.FirstAirDate
+	if isMovie {
+		date = it.ReleaseDate
+	}
+	if len(date) >= 4 {
+		return date[:4]
+	}
+	return ""
+}
+
+// SearchAndVerify queries TMDB search/movie or search/tv, verifies title similarity,
+// and returns canonical metadata (automatically marking TV with genre 16 as anime).
+// Returns (nil, nil) if TMDB API key is not configured or no verified candidate matches.
+func (c *TMDBClient) SearchAndVerify(ctx context.Context, title, year string, mediaType model.MediaType) (*TMDBInfo, error) {
+	info, _, err := c.searchAndVerify(ctx, title, year, mediaType, false)
+	return info, err
+}
+
+func (c *TMDBClient) searchAndVerify(ctx context.Context, title, year string, mediaType model.MediaType, bypassCache bool) (*TMDBInfo, bool, error) {
+	if c == nil || c.cfgMgr == nil {
+		return nil, false, nil
+	}
+	cfg := c.cfgMgr.ReadOnly().TMDB
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, false, nil
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil, false, nil
+	}
+
+	domain := strings.TrimSpace(cfg.Domain)
+	if domain == "" {
+		domain = "api.tmdb.org"
+	}
+	baseURL := strings.TrimRight(domain, "/")
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "https://" + baseURL
+	}
+
+	lang := strings.TrimSpace(cfg.Language)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+
+	isMovie := mediaType == model.MediaTypeMovie
+	searchPath := "/3/search/tv"
+	if isMovie {
+		searchPath = "/3/search/movie"
+	}
+	trimYear := strings.TrimSpace(year)
+	cacheKey := buildTMDBSearchCacheKey(baseURL, lang, isMovie, title, trimYear)
+
+	if !bypassCache {
+		if info, hit := c.getSearchMemCache(cacheKey); hit {
+			return info, false, nil
+		}
+		if st := c.getStore(); st != nil {
+			if raw, ok := st.CacheGet(cacheKey); ok {
+				if raw == tmdbNegativeSentinel {
+					c.putSearchMemCache(cacheKey, nil, tmdbSearchNegativeTTL)
+					return nil, false, nil
+				}
+				var cached TMDBInfo
+				if err := json.Unmarshal([]byte(raw), &cached); err == nil && cached.TMDBID != "" {
+					c.putSearchMemCache(cacheKey, &cached, tmdbSearchPositiveTTL)
+					return cloneTMDBInfo(&cached), false, nil
+				}
+			}
+		}
+	}
+
+	fetch := func(callCtx context.Context) (*TMDBInfo, error) {
+		if !bypassCache {
+			if info, hit := c.getSearchMemCache(cacheKey); hit {
+				return info, nil
+			}
+		}
+		hc := c.clientFor(cfg)
+		results, err := c.doSearch(callCtx, hc, baseURL, searchPath, apiKey, lang, title)
+		if err != nil {
+			return nil, err
+		}
+
+		best := selectVerifiedTMDB(title, trimYear, isMovie, results)
+		// When searching CJK/non-Latin shows by English alias (e.g. "Renegade Immortal" -> "仙逆"),
+		// zh-CN results only carry Chinese name/original_name. Verify via en-US and map back by TMDB ID.
+		if best == nil && len(results) > 0 && !containsCJK(title) && !strings.EqualFold(lang, "en-US") {
+			enResults, enErr := c.doSearch(callCtx, hc, baseURL, searchPath, apiKey, "en-US", title)
+			if enErr != nil {
+				return nil, enErr
+			}
+			if len(enResults) > 0 {
+				if enBest := selectVerifiedTMDB(title, trimYear, isMovie, enResults); enBest != nil {
+					for i := range results {
+						if results[i].ID == enBest.ID {
+							best = &results[i]
+							break
+						}
+					}
+					if best == nil {
+						best = enBest
+					}
+				}
+			}
+		}
+		if best == nil {
+			c.storeSearchResult(cacheKey, nil)
+			return nil, nil
+		}
+
+		resolvedType := mediaType
+		if isMovie {
+			resolvedType = model.MediaTypeMovie
+		} else {
+			resolvedType = model.MediaTypeTV
+			if hasGenre(best.GenreIDs, 16) {
+				resolvedType = model.MediaTypeAnime
+			}
+		}
+
+		info := &TMDBInfo{
+			TMDBID:           strconv.Itoa(best.ID),
+			MediaType:        resolvedType,
+			Title:            best.displayTitle(isMovie),
+			OriginalTitle:    best.origTitle(isMovie),
+			Year:             best.year(isMovie),
+			GenreIDs:         append([]int(nil), best.GenreIDs...),
+			OriginCountry:    append([]string(nil), best.OriginCountry...),
+			OriginalLanguage: strings.ToLower(strings.TrimSpace(best.OriginalLanguage)),
+			Overview:         best.Overview,
+		}
+		c.storeSearchResult(cacheKey, info)
+		return info, nil
+	}
+
+	if bypassCache {
+		info, err := fetch(ctx)
+		return cloneTMDBInfo(info), true, err
+	}
+
+	info, err := c.searchSF.Do(ctx, cacheKey, fetch)
+	if err != nil {
+		return nil, true, err
+	}
+	return cloneTMDBInfo(info), true, nil
+}
+
+func (c *TMDBClient) doTMDBGetJSON(ctx context.Context, hc *http.Client, reqURL, apiKey, errLabel string, notFoundOK bool, dst any) (int, error) {
+	backoff := c.retryBackoff
+	if backoff <= 0 {
+		backoff = tmdbDefaultBackoff
+	}
+	prefix := "tmdb: "
+	if errLabel != "" {
+		prefix = "tmdb: " + errLabel + " "
+	}
+
+	for attempt := 0; attempt <= tmdbMaxRetries; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return 0, fmt.Errorf("%sbuild request: %w", prefix, scrubTMDBSecretErr(err, apiKey))
+		}
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := hc.Do(req)
+		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, context.Canceled) && attempt < tmdbMaxRetries {
+				wait := backoff * time.Duration(attempt+1)
+				if wait > tmdbMaxRetryAfter {
+					wait = tmdbMaxRetryAfter
+				}
+				if wErr := c.waitRetry(ctx, wait); wErr != nil {
+					return 0, wErr
+				}
+				continue
+			}
+			return 0, fmt.Errorf("%srequest failed: %w", prefix, scrubTMDBSecretErr(err, apiKey))
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			retryAfter := resp.Header.Get("Retry-After")
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, tmdbDrainTailBytes))
+			_ = resp.Body.Close()
+			if attempt < tmdbMaxRetries {
+				wait := backoff * time.Duration(attempt+1)
+				if wait > tmdbMaxRetryAfter {
+					wait = tmdbMaxRetryAfter
+				}
+				if ra, ok := parseRetryAfter(retryAfter, tmdbMaxRetryAfter); ok {
+					wait = ra
+				}
+				if wErr := c.waitRetry(ctx, wait); wErr != nil {
+					return resp.StatusCode, wErr
+				}
+				continue
+			}
+			return resp.StatusCode, fmt.Errorf("%sHTTP %d", prefix, resp.StatusCode)
+		}
+
+		if resp.StatusCode == http.StatusNotFound && notFoundOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, tmdbDrainTailBytes))
+			_ = resp.Body.Close()
+			return http.StatusNotFound, nil
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, tmdbDrainTailBytes))
+			_ = resp.Body.Close()
+			return resp.StatusCode, fmt.Errorf("%sHTTP %d", prefix, resp.StatusCode)
+		}
+
+		dec := json.NewDecoder(io.LimitReader(resp.Body, tmdbMaxBodyBytes))
+		decErr := dec.Decode(dst)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, tmdbDrainTailBytes))
+		_ = resp.Body.Close()
+		if decErr != nil {
+			return resp.StatusCode, fmt.Errorf("%sdecode response: %w", prefix, scrubTMDBSecretErr(decErr, apiKey))
+		}
+		return resp.StatusCode, nil
+	}
+	return 0, fmt.Errorf("%srequest failed", prefix)
+}
+
+func (c *TMDBClient) doSearch(ctx context.Context, hc *http.Client, baseURL, searchPath, apiKey, lang, title string) ([]tmdbSearchItem, error) {
+	q := url.Values{}
+	q.Set("api_key", apiKey)
+	q.Set("language", lang)
+	q.Set("query", title)
+	q.Set("include_adult", "false")
+
+	reqURL := baseURL + searchPath + "?" + q.Encode()
+	var parsed tmdbSearchResponse
+	if _, err := c.doTMDBGetJSON(ctx, hc, reqURL, apiKey, "", false, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.Results, nil
+}
+
+type tmdbTVDetailsResp struct {
+	ID               int      `json:"id"`
+	Name             string   `json:"name"`
+	OriginalName     string   `json:"original_name"`
+	FirstAirDate     string   `json:"first_air_date"`
+	Status           string   `json:"status"`
+	InProduction     bool     `json:"in_production"`
+	NumberOfSeasons  int      `json:"number_of_seasons"`
+	NumberOfEpisodes int      `json:"number_of_episodes"`
+	OriginCountry    []string `json:"origin_country"`
+	OriginalLanguage string   `json:"original_language"`
+	Genres           []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	} `json:"genres"`
+	LastEpisodeToAir *struct {
+		SeasonNumber  int    `json:"season_number"`
+		EpisodeNumber int    `json:"episode_number"`
+		AirDate       string `json:"air_date"`
+	} `json:"last_episode_to_air"`
+	Seasons []TMDBSeasonInfo `json:"seasons"`
+}
+
+// GetTVDetails fetches full season/episode counts and airing status from TMDB /3/tv/{id}.
+// Returns (nil, nil) if TMDB API key is not configured or tmdbID is invalid.
+func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDetails, error) {
+	if c == nil || c.cfgMgr == nil {
+		return nil, nil
+	}
+	cfg := c.cfgMgr.ReadOnly().TMDB
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, nil
+	}
+	tmdbID = strings.TrimSpace(tmdbID)
+	if tmdbID == "" {
+		return nil, nil
+	}
+	if _, err := strconv.Atoi(tmdbID); err != nil {
+		return nil, nil
+	}
+
+	domain := strings.TrimSpace(cfg.Domain)
+	if domain == "" {
+		domain = "api.tmdb.org"
+	}
+	baseURL := strings.TrimRight(domain, "/")
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "https://" + baseURL
+	}
+	lang := strings.TrimSpace(cfg.Language)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+
+	sfKey := strings.ToLower(baseURL) + "|" + strings.ToLower(lang) + "|" + tmdbID
+	details, err := c.tvDetailSF.Do(ctx, sfKey, func(callCtx context.Context) (*TMDBTVDetails, error) {
+		q := url.Values{}
+		q.Set("api_key", apiKey)
+		q.Set("language", lang)
+
+		reqURL := fmt.Sprintf("%s/3/tv/%s?%s", baseURL, url.PathEscape(tmdbID), q.Encode())
+		var parsed tmdbTVDetailsResp
+		statusCode, err := c.doTMDBGetJSON(callCtx, c.clientFor(cfg), reqURL, apiKey, "tv detail", true, &parsed)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		genreIDs := make([]int, 0, len(parsed.Genres))
+		for _, g := range parsed.Genres {
+			if g.ID > 0 {
+				genreIDs = append(genreIDs, g.ID)
+			}
+		}
+		d := &TMDBTVDetails{
+			TMDBID:           strconv.Itoa(parsed.ID),
+			Name:             strings.TrimSpace(parsed.Name),
+			OriginalName:     strings.TrimSpace(parsed.OriginalName),
+			FirstAirDate:     strings.TrimSpace(parsed.FirstAirDate),
+			Status:           strings.TrimSpace(parsed.Status),
+			InProduction:     parsed.InProduction,
+			NumberOfSeasons:  parsed.NumberOfSeasons,
+			NumberOfEpisodes: parsed.NumberOfEpisodes,
+			GenreIDs:         genreIDs,
+			OriginCountry:    append([]string(nil), parsed.OriginCountry...),
+			OriginalLanguage: strings.ToLower(strings.TrimSpace(parsed.OriginalLanguage)),
+			Seasons:          append([]TMDBSeasonInfo(nil), parsed.Seasons...),
+		}
+		if d.TMDBID == "0" || d.TMDBID == "" {
+			d.TMDBID = tmdbID
+		}
+		if parsed.LastEpisodeToAir != nil {
+			d.LastAirSeason = parsed.LastEpisodeToAir.SeasonNumber
+			d.LastAirEpisode = parsed.LastEpisodeToAir.EpisodeNumber
+			d.LastAirDate = strings.TrimSpace(parsed.LastEpisodeToAir.AirDate)
+		}
+		return d, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneTMDBTVDetails(details), nil
+}
+
+var reTMDBAPIKeyQuery = regexp.MustCompile(`(?i)([?&]api_key=)[^&\s"']+`)
+
+func scrubTMDBSecretString(s, secret string) string {
+	s = reTMDBAPIKeyQuery.ReplaceAllString(s, "${1}***")
+	if secret != "" {
+		s = strings.ReplaceAll(s, secret, "***")
+		if escaped := url.QueryEscape(secret); escaped != "" && escaped != secret {
+			s = strings.ReplaceAll(s, escaped, "***")
+		}
+	}
+	return s
+}
+
+func scrubTMDBSecretErr(err error, secret string) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		return &url.Error{
+			Op:  urlErr.Op,
+			URL: scrubTMDBSecretString(urlErr.URL, secret),
+			Err: scrubTMDBSecretErr(urlErr.Err, secret),
+		}
+	}
+	msg := err.Error()
+	redacted := scrubTMDBSecretString(msg, secret)
+	if redacted == msg {
+		return err
+	}
+	return errors.New(redacted)
+}
+
+func (c *TMDBClient) clientFor(cfg config.TMDBConfig) *http.Client {
+	if c.httpClient != nil {
+		return c.httpClient
+	}
+	timeout := cfg.TimeoutSeconds
+	if timeout <= 0 {
+		timeout = 15
+	}
+	proxyStr := strings.TrimSpace(cfg.Proxy)
+
+	c.clientMu.Lock()
+	defer c.clientMu.Unlock()
+	if c.cachedClient != nil && c.cachedProxy == proxyStr && c.cachedTimeout == timeout {
+		return c.cachedClient
+	}
+	if c.cachedClient != nil {
+		c.cachedClient.CloseIdleConnections()
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	if proxyStr != "" {
+		if pu, err := url.Parse(proxyStr); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	c.cachedClient = &http.Client{
+		Timeout:   time.Duration(timeout) * time.Second,
+		Transport: tr,
+	}
+	c.cachedProxy = proxyStr
+	c.cachedTimeout = timeout
+	return c.cachedClient
+}
+
+func selectVerifiedTMDB(queryTitle, queryYear string, isMovie bool, items []tmdbSearchItem) *tmdbSearchItem {
+	type scored struct {
+		item       *tmdbSearchItem
+		titleScore float64
+		yearMatch  bool
+	}
+	var matched []scored
+	for i := range items {
+		it := &items[i]
+		sim := maxTitleSimilarity(queryTitle, it.displayTitle(isMovie), it.origTitle(isMovie))
+		if sim < 0.80 {
+			continue
+		}
+		yMatch := queryYear != "" && it.year(isMovie) == queryYear
+		matched = append(matched, scored{
+			item:       it,
+			titleScore: sim,
+			yearMatch:  yMatch,
+		})
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	if queryYear != "" {
+		var dated []scored
+		for _, m := range matched {
+			if m.yearMatch {
+				dated = append(dated, m)
+			}
+		}
+		if len(dated) > 0 {
+			matched = dated
+		} else if isMovie {
+			// For movies with an explicit year, avoid matching a different release year.
+			return nil
+		}
+	}
+
+	best := matched[0]
+	for _, cand := range matched[1:] {
+		if cand.titleScore > best.titleScore {
+			best = cand
+		} else if cand.titleScore == best.titleScore && cand.item.Popularity > best.item.Popularity {
+			best = cand
+		}
+	}
+	return best.item
+}
+
+func maxTitleSimilarity(query string, candidates ...string) float64 {
+	nq := NormalizeTitle(query)
+	if nq == "" {
+		return 0
+	}
+	best := 0.0
+	for _, cand := range candidates {
+		nc := NormalizeTitle(cand)
+		if nc == "" {
+			continue
+		}
+		if nq == nc {
+			return 1.0
+		}
+		sim := runeSimilarity(nq, nc)
+		if sim > best {
+			best = sim
+		}
+	}
+	return best
+}
+
+// runeSimilarity returns 1 - levenshtein(a,b)/max(len(a),len(b)) in [0, 1].
+func runeSimilarity(a, b string) float64 {
+	ra := []rune(a)
+	rb := []rune(b)
+	return runeSimilarityRunes(ra, rb, nil, nil)
+}
+
+// runeSimilarityRunes computes rune-level similarity using optional reusable scratch buffers.
+func runeSimilarityRunes(ra, rb []rune, prevBuf, currBuf *[]int) float64 {
+	la, lb := len(ra), len(rb)
+	if la == 0 || lb == 0 {
+		return 0
+	}
+	var prev, curr []int
+	if prevBuf != nil && currBuf != nil {
+		if cap(*prevBuf) < lb+1 {
+			*prevBuf = make([]int, lb+1)
+		} else {
+			*prevBuf = (*prevBuf)[:lb+1]
+		}
+		if cap(*currBuf) < lb+1 {
+			*currBuf = make([]int, lb+1)
+		} else {
+			*currBuf = (*currBuf)[:lb+1]
+		}
+		prev = *prevBuf
+		curr = *currBuf
+	} else {
+		prev = make([]int, lb+1)
+		curr = make([]int, lb+1)
+	}
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	maxLen := la
+	if lb > maxLen {
+		maxLen = lb
+	}
+	return 1.0 - float64(prev[lb])/float64(maxLen)
+}
+
+func hasGenre(genres []int, target int) bool {
+	for _, g := range genres {
+		if g == target {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyCountry(countries []string, targets ...string) bool {
+	for _, c := range countries {
+		cu := strings.ToUpper(strings.TrimSpace(c))
+		for _, t := range targets {
+			if cu == t {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isChineseLang(lang string) bool {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "zh", "cn", "bo", "za", "zh-cn", "zh-tw", "zh-hk":
+		return true
+	default:
+		return false
+	}
+}
+
+// InferSecondaryCategory maps TMDB genres/countries/language to Emby-friendly Chinese secondary categories
+// following config/default-category.yaml.
+func InferSecondaryCategory(mediaType model.MediaType, genreIDs []int, originCountry []string, originalLanguage string) string {
+	switch mediaType {
+	case model.MediaTypeMovie:
+		if hasGenre(genreIDs, 99) && hasGenre(genreIDs, 10402) {
+			return "演唱会"
+		}
+		if hasGenre(genreIDs, 16) {
+			return "动画电影"
+		}
+		if isChineseLang(originalLanguage) || hasAnyCountry(originCountry, "CN", "TW", "HK") {
+			return "华语电影"
+		}
+		return "外语电影"
+
+	case model.MediaTypeAnime:
+		if hasAnyCountry(originCountry, "CN", "TW", "HK") || isChineseLang(originalLanguage) {
+			return "国漫"
+		}
+		return "动漫"
+
+	case model.MediaTypeTV:
+		if hasGenre(genreIDs, 99) {
+			return "纪录片"
+		}
+		if hasGenre(genreIDs, 10762) {
+			return "儿童"
+		}
+		if hasGenre(genreIDs, 10764) || hasGenre(genreIDs, 10767) {
+			return "综艺"
+		}
+		if hasAnyCountry(originCountry, "CN", "TW", "HK") || isChineseLang(originalLanguage) {
+			return "国产剧"
+		}
+		if hasAnyCountry(originCountry, "US", "FR", "GB", "DE", "ES", "IT", "NL", "PT", "RU", "UK", "CA", "AU") {
+			return "欧美剧"
+		}
+		if hasAnyCountry(originCountry, "JP", "KP", "KR", "TH", "IN", "SG") {
+			return "日韩剧"
+		}
+		return "未分类"
+
+	default:
+		return ""
+	}
+}
+
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}

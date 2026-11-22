@@ -1,0 +1,29 @@
+# Git & CI
+.git/
+.github/
+.gitignore
+
+# Local runtime config, databases & build artifacts
+bin/
+build/
+config/
+configs/
+dist/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+*.local.yaml
+*.local.yml
+.env
+.env.*
+
+# Branding, docs & IDE
+branding/
+*.md
+LICENSE
+.DS_Store
+.idea/
+.vscode/

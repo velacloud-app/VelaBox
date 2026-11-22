@@ -1,0 +1,1853 @@
+package organizer
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	stdpath "path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"velabox/internal/ai"
+	"velabox/internal/config"
+	"velabox/internal/model"
+	"velabox/internal/qb"
+	"velabox/internal/store"
+)
+
+// QBProvider abstracts qBittorrent operations needed by the organizer.
+type QBProvider interface {
+	ListTorrents(ctx context.Context) ([]model.QBTorrent, error)
+	GetTorrentFiles(ctx context.Context, hash string) ([]model.QBTorrentFile, error)
+	MapPath(qbPath string) (string, error)
+}
+
+// EmbyProvider abstracts Emby operations needed by the organizer.
+type EmbyProvider interface {
+	SyncLibrary(ctx context.Context, st *store.Store) ([]model.EmbyItem, error)
+	RefreshByMedia(ctx context.Context, mediaType model.MediaType, title, year string) error
+	RefreshLibrary(ctx context.Context) error
+}
+
+// Service coordinates media recognition, Emby-aligned path planning, safe file transfer,
+// subscription episode reconciliation, and Emby library refreshes.
+type Service struct {
+	cfgMgr          *config.Manager
+	st              *store.Store
+	ai              *ai.Analyzer
+	emby            EmbyProvider
+	qb              QBProvider
+	aiOrgMu         sync.Mutex
+	syncDownloadsMu sync.Mutex
+	syncDirsMu      sync.Mutex
+}
+
+// NewService constructs an Emby-aware organizer service.
+func NewService(
+	cfgMgr *config.Manager,
+	st *store.Store,
+	aiAnalyzer *ai.Analyzer,
+	embyClient EmbyProvider,
+	qbProv QBProvider,
+) *Service {
+	if aiAnalyzer == nil {
+		aiAnalyzer = ai.NewAnalyzer(cfgMgr, st)
+	}
+	return &Service{
+		cfgMgr: cfgMgr,
+		st:     st,
+		ai:     aiAnalyzer,
+		emby:   embyClient,
+		qb:     qbProv,
+	}
+}
+
+const (
+	organizeRecordBatchSize  = 100
+	maxTargetedEmbyRefreshes = 10
+)
+
+type tryMediaRefresher interface {
+	TryRefreshByMedia(ctx context.Context, mediaType model.MediaType, title, year string) (bool, error)
+}
+
+type itemRefresher interface {
+	RefreshItem(ctx context.Context, itemID string) error
+}
+
+// dirEntryInfoFunc wraps fs.DirEntry.Info so unit tests can assert zero lstat syscalls
+// on already-organized files during WalkDir scans.
+var dirEntryInfoFunc = func(d fs.DirEntry) (fs.FileInfo, error) {
+	return d.Info()
+}
+
+type refreshTarget struct {
+	itemID    string
+	mediaType model.MediaType
+	title     string
+	year      string
+}
+
+type organizeContext struct {
+	embyItems  []model.EmbyItem
+	embyIdx    *ai.EmbyIndex
+	plannerIdx *PlannerIndex
+	activeSubs []model.Subscription
+	aiSubIdx   *ai.SubIndex
+	subIdx     *subReconcileIndex
+}
+
+type organizedSourceCache struct {
+	st       *store.Store
+	prefix   string
+	loaded   bool
+	fallback bool
+	set      map[string]struct{}
+}
+
+func (c *organizedSourceCache) has(path string) bool {
+	if c == nil || c.st == nil {
+		return false
+	}
+	if !c.loaded {
+		c.loaded = true
+		set, err := c.st.ListOrganizedSources(c.prefix)
+		if err != nil {
+			c.fallback = true
+		} else {
+			c.set = set
+		}
+	}
+	if c.fallback {
+		already, _ := c.st.HasOrganizedSource(path)
+		return already
+	}
+	_, ok := c.set[path]
+	return ok
+}
+
+func (c *organizedSourceCache) add(path string) {
+	if c == nil || path == "" || !c.loaded || c.fallback {
+		return
+	}
+	if c.set == nil {
+		c.set = make(map[string]struct{})
+	}
+	c.set[path] = struct{}{}
+}
+
+func organizedPrefixForDir(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	sep := string(filepath.Separator)
+	if !strings.HasSuffix(clean, sep) {
+		clean += sep
+	}
+	return clean
+}
+
+type bufferedOrganizeRecord struct {
+	summaryIdx int
+	rec        *model.OrganizeRecord
+}
+
+type organizeRecordBuffer struct {
+	st  *store.Store
+	buf []bufferedOrganizeRecord
+}
+
+func (b *organizeRecordBuffer) add(summary *model.OrganizeRunSummary, rec model.OrganizeRecord, persist bool) {
+	summary.Records = append(summary.Records, rec)
+	if !persist || b == nil || b.st == nil {
+		return
+	}
+	cp := rec
+	b.buf = append(b.buf, bufferedOrganizeRecord{
+		summaryIdx: len(summary.Records) - 1,
+		rec:        &cp,
+	})
+	if len(b.buf) >= organizeRecordBatchSize {
+		b.flush(summary)
+	}
+}
+
+func (b *organizeRecordBuffer) flush(summary *model.OrganizeRunSummary) {
+	if b == nil || b.st == nil || len(b.buf) == 0 {
+		return
+	}
+	ptrs := make([]*model.OrganizeRecord, len(b.buf))
+	for i := range b.buf {
+		ptrs[i] = b.buf[i].rec
+	}
+	if err := b.st.AddOrganizeRecordsBatch(ptrs); err == nil && summary != nil {
+		for _, item := range b.buf {
+			if item.summaryIdx >= 0 && item.summaryIdx < len(summary.Records) {
+				summary.Records[item.summaryIdx].ID = item.rec.ID
+			}
+		}
+	}
+	b.buf = b.buf[:0]
+}
+
+// AnalyzePreview runs AI/heuristic identification and plans the Emby target path without touching disk.
+func (s *Service) AnalyzePreview(ctx context.Context, filename, parentDir string) (model.AIAnalysisResult, string, error) {
+	cfg := s.getConfig()
+	orgCtx := s.loadContext(cfg, true)
+
+	analysis, aiErr := s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, orgCtx.embyIdx, orgCtx.aiSubIdx)
+	if !analysis.IsMedia {
+		return analysis, "", aiErr
+	}
+
+	ext := filepath.Ext(strings.TrimSpace(filename))
+	if ext == "" {
+		ext = ".mkv"
+	}
+	targetPath, secCat, planErr := PlanTargetPathWithIndex(cfg.Organizer, analysis, ext, orgCtx.plannerIdx)
+	if planErr != nil {
+		if aiErr != nil {
+			return analysis, "", fmt.Errorf("%w (ai error: %v)", planErr, aiErr)
+		}
+		return analysis, "", planErr
+	}
+	if secCat != "" && analysis.SecondaryCategory == "" {
+		analysis.SecondaryCategory = secCat
+	}
+	if aiErr != nil {
+		note := fmt.Sprintf("AI降级(%v)", aiErr)
+		if strings.TrimSpace(analysis.Reason) == "" {
+			analysis.Reason = note
+		} else {
+			analysis.Reason = analysis.Reason + "; " + note
+		}
+	}
+	return analysis, targetPath, nil
+}
+
+// SyncCompletedDownloads organizes completed unorganized qBittorrent downloads into Emby folders
+// while strictly protecting seeding source files (protectSource=true).
+func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*model.OrganizeRunSummary, error) {
+	if s.st == nil {
+		return nil, errors.New("organizer: store is nil")
+	}
+	s.syncDownloadsMu.Lock()
+	defer s.syncDownloadsMu.Unlock()
+
+	cfg := s.getConfig()
+	dryRun = dryRun || cfg.Organizer.DryRun
+	summary := &model.OrganizeRunSummary{
+		RunID:     newRunID(),
+		Trigger:   "qb_completed",
+		DryRun:    dryRun,
+		StartedAt: time.Now(),
+	}
+
+	tasks, err := s.st.ListUnorganizedCompletedDownloads()
+	if err != nil {
+		return nil, fmt.Errorf("organizer: list completed downloads: %w", err)
+	}
+	if len(tasks) == 0 {
+		summary.FinishedAt = time.Now()
+		return summary, nil
+	}
+
+	var orgCtx *organizeContext
+	ensureContext := func() *organizeContext {
+		if orgCtx == nil {
+			orgCtx = s.loadContext(cfg, false)
+		}
+		return orgCtx
+	}
+
+	ignoreMatch := newIgnoreMatcher(cfg.Organizer.IgnoredPaths, cfg.Organizer.IgnoredFiles, nil)
+	organizedThisRun := make(map[string]struct{})
+	pendingSubReconciles := make(map[int64][]int)
+	sidecarCache := NewSidecarCache()
+	recBuf := &organizeRecordBuffer{st: s.st}
+	defer func() {
+		recBuf.flush(summary)
+		s.flushPendingSubReconciles(pendingSubReconciles)
+	}()
+
+	minBytes := cfg.Organizer.MinFileSizeMB * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+
+	type eligibleDownloadFile struct {
+		path string
+		size int64
+	}
+
+	var refreshTargets []refreshTarget
+	for _, task := range tasks {
+		if ctx.Err() != nil {
+			break
+		}
+
+		// Defensively skip brush torrents so brush traffic is never organized into Emby.
+		if strings.EqualFold(strings.TrimSpace(task.Source), "brush") {
+			if !dryRun {
+				_ = s.st.MarkDownloadOrganized(task.Hash, true, "skipped: brush torrent")
+			}
+			summary.Skipped++
+			continue
+		}
+
+		files, resolveErr := s.resolveDownloadFiles(ctx, task)
+		if resolveErr != nil && len(files) == 0 {
+			if !dryRun {
+				_ = s.st.MarkDownloadOrganized(task.Hash, false, resolveErr.Error())
+			}
+			summary.Failed++
+			continue
+		}
+
+		eligible := make([]eligibleDownloadFile, 0, len(files))
+		checkPaths := make([]string, 0, len(files))
+		for _, rf := range files {
+			if ctx.Err() != nil {
+				break
+			}
+			srcFile := rf.path
+			if !IsVideoFile(srcFile) {
+				continue
+			}
+			if ignoreMatch.matchFile(srcFile) {
+				continue
+			}
+			fileSize := rf.size
+			if !rf.hasSize {
+				fi, statErr := os.Stat(srcFile)
+				if statErr != nil || !fi.Mode().IsRegular() {
+					continue
+				}
+				fileSize = fi.Size()
+			}
+			if minBytes > 0 && fileSize < minBytes {
+				continue
+			}
+			eligible = append(eligible, eligibleDownloadFile{path: srcFile, size: fileSize})
+			if _, ok := organizedThisRun[srcFile]; !ok {
+				checkPaths = append(checkPaths, srcFile)
+			}
+		}
+
+		var organizedSet map[string]struct{}
+		var batchFallback bool
+		if ctx.Err() == nil && len(checkPaths) > 0 {
+			var batchErr error
+			organizedSet, batchErr = s.st.HasOrganizedSourcesBatch(checkPaths)
+			if batchErr != nil {
+				batchFallback = true
+			}
+		}
+
+		taskFailures := 0
+		taskHandled := 0
+		var firstErrMsg string
+
+		for _, ef := range eligible {
+			if ctx.Err() != nil {
+				break
+			}
+			srcFile := ef.path
+			fileSize := ef.size
+
+			summary.Scanned++
+
+			alreadyOrganized := false
+			if _, ok := organizedThisRun[srcFile]; ok {
+				alreadyOrganized = true
+			} else if batchFallback {
+				alreadyOrganized, _ = s.st.HasOrganizedSource(srcFile)
+			} else if _, ok := organizedSet[srcFile]; ok {
+				alreadyOrganized = true
+			}
+			if alreadyOrganized {
+				summary.Skipped++
+				taskHandled++
+				continue
+			}
+
+			octx := ensureContext()
+			filename := filepath.Base(srcFile)
+			parentDir := effectiveParentDir(srcFile)
+			analysis, aiErr := s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
+			if analysis.UsedAI {
+				summary.AICalls++
+			}
+			applyDownloadTaskHints(&analysis, task)
+
+			if !analysis.IsMedia {
+				summary.Skipped++
+				continue
+			}
+
+			targetPath, secCat, matchedEmbyID, planErr := planTargetPathWithIndex(cfg.Organizer, analysis, filepath.Ext(srcFile), octx.plannerIdx)
+			if planErr != nil {
+				rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, "", cfg.Organizer.TransferMode, analysis, secCat, "unknown", planErr.Error(), fileSize)
+				if aiErr != nil {
+					rec.Message = rec.Message + "; ai: " + aiErr.Error()
+				}
+				recBuf.add(summary, rec, !dryRun)
+				summary.Unknown++
+				taskFailures++
+				if firstErrMsg == "" {
+					firstErrMsg = planErr.Error()
+				}
+				continue
+			}
+
+			if dryRun {
+				mode := effectiveProtectedMode(cfg.Organizer.TransferMode)
+				rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, targetPath, mode, analysis, secCat, "dry_run", "dry run planned", fileSize)
+				recBuf.add(summary, rec, false)
+				summary.Organized++
+				taskHandled++
+				continue
+			}
+
+			// ALWAYS protect seeding sources for qBittorrent downloads!
+			actualMode, status, tErr := TransferFile(srcFile, targetPath, cfg.Organizer.TransferMode, true)
+			if tErr != nil {
+				rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, targetPath, cfg.Organizer.TransferMode, analysis, secCat, "failed", tErr.Error(), fileSize)
+				recBuf.add(summary, rec, true)
+				summary.Failed++
+				taskFailures++
+				if firstErrMsg == "" {
+					firstErrMsg = tErr.Error()
+				}
+				continue
+			}
+
+			sidecarMode := actualMode
+			if sidecarMode == "exists" || sidecarMode == "" {
+				sidecarMode = effectiveProtectedMode(cfg.Organizer.TransferMode)
+			}
+			_, _ = TransferSidecarsCached(srcFile, targetPath, sidecarMode, true, sidecarCache)
+
+			msg := "organized into emby folder"
+			if status == "skipped" {
+				msg = "identical target already exists"
+			}
+			rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, targetPath, actualMode, analysis, secCat, status, msg, fileSize)
+			recBuf.add(summary, rec, true)
+
+			if status == "success" || (status == "skipped" && actualMode == "exists") {
+				organizedThisRun[srcFile] = struct{}{}
+			}
+			if status == "success" {
+				summary.Organized++
+				refreshTargets = append(refreshTargets, refreshTarget{
+					itemID:    matchedEmbyID,
+					mediaType: analysis.MediaType,
+					title:     analysis.Title,
+					year:      analysis.Year,
+				})
+			} else {
+				summary.Skipped++
+			}
+			taskHandled++
+			s.reconcileSubscriptionsDeferred(analysis, octx.subIdx, pendingSubReconciles)
+		}
+
+		if !dryRun && ctx.Err() == nil {
+			if taskFailures == 0 && taskHandled > 0 {
+				_ = s.st.MarkDownloadOrganized(task.Hash, true, "")
+				_ = s.st.MarkSubscriptionDownloadStatusByHash(task.Hash, "organized", time.Now())
+			} else if taskFailures == 0 && taskHandled == 0 {
+				_ = s.st.MarkDownloadOrganized(task.Hash, true, "skipped: no eligible media files")
+			} else if taskFailures > 0 {
+				_ = s.st.MarkDownloadOrganized(task.Hash, false, firstErrMsg)
+			}
+		}
+	}
+
+	recBuf.flush(summary)
+	s.flushPendingSubReconciles(pendingSubReconciles)
+
+	if cfg.Emby.Enabled && cfg.Emby.AutoRefresh && !dryRun && len(refreshTargets) > 0 {
+		summary.EmbyRefreshed = s.refreshEmbyTargets(ctx, refreshTargets)
+	}
+
+	summary.FinishedAt = time.Now()
+	return summary, nil
+}
+
+// SyncDirectories walks configured SyncDirs (matching syncDirID or all enabled) and organizes new video files.
+func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun bool) (*model.OrganizeRunSummary, error) {
+	if s.st == nil {
+		return nil, errors.New("organizer: store is nil")
+	}
+	s.syncDirsMu.Lock()
+	defer s.syncDirsMu.Unlock()
+
+	cfg := s.getConfig()
+	dryRun = dryRun || cfg.Organizer.DryRun
+	summary := &model.OrganizeRunSummary{
+		RunID:     newRunID(),
+		Trigger:   "dir_sync",
+		DryRun:    dryRun,
+		StartedAt: time.Now(),
+	}
+
+	var dirs []config.SyncDirConfig
+	for _, sd := range cfg.Organizer.SyncDirs {
+		if syncDirID != "" {
+			if sd.ID == syncDirID {
+				dirs = append(dirs, sd)
+				break
+			}
+		} else if sd.Enabled {
+			dirs = append(dirs, sd)
+		}
+	}
+	if syncDirID != "" && len(dirs) == 0 {
+		return nil, fmt.Errorf("organizer: sync directory %q not found", syncDirID)
+	}
+	if len(dirs) == 0 {
+		summary.FinishedAt = time.Now()
+		return summary, nil
+	}
+
+	var orgCtx *organizeContext
+	ensureContext := func() *organizeContext {
+		if orgCtx == nil {
+			orgCtx = s.loadContext(cfg, false)
+		}
+		return orgCtx
+	}
+
+	pendingSubReconciles := make(map[int64][]int)
+	sidecarCache := NewSidecarCache()
+	recBuf := &organizeRecordBuffer{st: s.st}
+	defer func() {
+		recBuf.flush(summary)
+		s.flushPendingSubReconciles(pendingSubReconciles)
+	}()
+
+	minBytes := cfg.Organizer.MinFileSizeMB * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+
+	var refreshTargets []refreshTarget
+	for _, sd := range dirs {
+		if ctx.Err() != nil {
+			break
+		}
+		if strings.TrimSpace(sd.SourceDir) == "" {
+			continue
+		}
+		planCfg := resolveSyncDirPlanConfig(cfg.Organizer, sd.TargetDir)
+		orgCache := &organizedSourceCache{st: s.st, prefix: organizedPrefixForDir(sd.SourceDir)}
+		ignoreMatch := newIgnoreMatcher(cfg.Organizer.IgnoredPaths, cfg.Organizer.IgnoredFiles, sd.IgnoredKeywords)
+
+		mode := strings.TrimSpace(sd.Mode)
+		if mode == "" {
+			mode = cfg.Organizer.TransferMode
+		}
+		protectSource := !strings.EqualFold(mode, "move")
+
+		walkErr := filepath.WalkDir(sd.SourceDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if (path != sd.SourceDir && (strings.HasPrefix(name, ".") || name == cfg.Organizer.QuarantineDir)) || ignoreMatch.matchDir(path) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			ft := d.Type()
+			if ft&os.ModeSymlink != 0 || (ft != 0 && !ft.IsRegular()) {
+				return nil
+			}
+			if !IsVideoFile(path) {
+				return nil
+			}
+			if ignoreMatch.matchFile(path) {
+				return nil
+			}
+			if orgCache.has(path) {
+				summary.Scanned++
+				summary.Skipped++
+				return nil
+			}
+			fi, statErr := dirEntryInfoFunc(d)
+			if statErr != nil || !fi.Mode().IsRegular() {
+				return nil
+			}
+			if minBytes > 0 && fi.Size() < minBytes {
+				return nil
+			}
+
+			summary.Scanned++
+
+			octx := ensureContext()
+			filename := filepath.Base(path)
+			parentDir := effectiveParentDir(path)
+			var analysis model.AIAnalysisResult
+			if sd.UseAI {
+				analysis, _ = s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
+				if analysis.UsedAI {
+					summary.AICalls++
+				}
+			} else {
+				analysis, _ = s.ai.AnalyzeLocalWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
+			}
+
+			if !analysis.IsMedia {
+				summary.Skipped++
+				return nil
+			}
+
+			targetPath, secCat, matchedEmbyID, planErr := planTargetPathWithIndex(planCfg, analysis, filepath.Ext(path), octx.plannerIdx)
+			if planErr != nil {
+				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, "", mode, analysis, secCat, "unknown", planErr.Error(), fi.Size())
+				recBuf.add(summary, rec, !dryRun)
+				summary.Unknown++
+				return nil
+			}
+
+			if filepath.Clean(path) == filepath.Clean(targetPath) {
+				summary.Skipped++
+				return nil
+			}
+
+			if dryRun {
+				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, mode, analysis, secCat, "dry_run", "dry run planned", fi.Size())
+				recBuf.add(summary, rec, false)
+				summary.Organized++
+				return nil
+			}
+
+			actualMode, status, tErr := TransferFile(path, targetPath, mode, protectSource)
+			if tErr != nil {
+				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, mode, analysis, secCat, "failed", tErr.Error(), fi.Size())
+				recBuf.add(summary, rec, true)
+				summary.Failed++
+				return nil
+			}
+
+			sidecarMode := actualMode
+			if sidecarMode == "exists" || sidecarMode == "" {
+				sidecarMode = mode
+			}
+			_, _ = TransferSidecarsCached(path, targetPath, sidecarMode, protectSource, sidecarCache)
+
+			msg := "directory sync organized"
+			if status == "skipped" {
+				msg = "identical target already exists"
+			}
+			rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, actualMode, analysis, secCat, status, msg, fi.Size())
+			recBuf.add(summary, rec, true)
+
+			if status == "success" || (status == "skipped" && actualMode == "exists") {
+				orgCache.add(path)
+			}
+			if status == "success" {
+				summary.Organized++
+				refreshTargets = append(refreshTargets, refreshTarget{
+					itemID:    matchedEmbyID,
+					mediaType: analysis.MediaType,
+					title:     analysis.Title,
+					year:      analysis.Year,
+				})
+			} else {
+				summary.Skipped++
+			}
+			s.reconcileSubscriptionsDeferred(analysis, octx.subIdx, pendingSubReconciles)
+			return nil
+		})
+		if walkErr != nil && !errors.Is(walkErr, context.Canceled) {
+			recBuf.flush(summary)
+			s.flushPendingSubReconciles(pendingSubReconciles)
+			return summary, walkErr
+		}
+	}
+
+	recBuf.flush(summary)
+	s.flushPendingSubReconciles(pendingSubReconciles)
+
+	if cfg.Emby.Enabled && cfg.Emby.AutoRefresh && !dryRun && len(refreshTargets) > 0 {
+		summary.EmbyRefreshed = s.refreshEmbyTargets(ctx, refreshTargets)
+	}
+
+	summary.FinishedAt = time.Now()
+	return summary, nil
+}
+
+// RunAIOrganize performs a consistent SQLite backup (aborting immediately on failure when !dryRun),
+// scans targetDir (defaulting to UnknownPath) using AI + Emby context, organizes videos into proper Emby folders,
+// quarantines misplaced old files inside Emby/unknown roots instead of deleting them, and writes a JSON audit report.
+func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bool) (*model.OrganizeRunSummary, error) {
+	if s.st == nil {
+		return nil, errors.New("organizer: store is nil")
+	}
+	if !s.aiOrgMu.TryLock() {
+		return nil, errors.New("organizer: AI organize run already in progress")
+	}
+	defer s.aiOrgMu.Unlock()
+
+	cfg := s.getConfig()
+	dryRun = dryRun || cfg.Organizer.DryRun
+	targetDir = strings.TrimSpace(targetDir)
+	if targetDir == "" {
+		targetDir = strings.TrimSpace(cfg.Organizer.UnknownPath)
+	}
+	if targetDir == "" {
+		return nil, errors.New("organizer: targetDir and organizer.unknown_path are both empty")
+	}
+	allowedTargets := allowedAIOrganizeRoots(cfg.Organizer)
+	if !isAllowedTargetDir(targetDir, allowedTargets) {
+		return nil, fmt.Errorf("organizer: targetDir %q is outside configured media/sync directories", targetDir)
+	}
+
+	runID := newRunID()
+	summary := &model.OrganizeRunSummary{
+		RunID:     runID,
+		Trigger:   "ai_organize",
+		DryRun:    dryRun,
+		StartedAt: time.Now(),
+	}
+
+	auditBase := filepath.Join(cfg.Server.DataDir, "backups", "ai-organize")
+
+	// Mandatory Step 1: Consistent SQLite backup BEFORE touching any files when !dryRun.
+	if !dryRun {
+		retain := cfg.Organizer.BackupRetainCount
+		if retain <= 0 {
+			retain = 3
+		}
+		backupPath, err := s.st.BackupConsistent(ctx, auditBase, runID, retain)
+		if err != nil {
+			return nil, fmt.Errorf("organizer: pre-run SQLite backup failed (aborted safely): %w", err)
+		}
+		summary.BackupPath = backupPath
+	}
+
+	var orgCtx *organizeContext
+	ensureContext := func() *organizeContext {
+		if orgCtx != nil {
+			return orgCtx
+		}
+		orgCtx = s.loadContext(cfg, false)
+		if len(orgCtx.embyItems) == 0 && s.emby != nil && cfg.Emby.Enabled {
+			var syncStore *store.Store
+			if !dryRun {
+				syncStore = s.st
+			}
+			if synced, syncErr := s.emby.SyncLibrary(ctx, syncStore); syncErr == nil && len(synced) > 0 {
+				filter := newExcludedPathFilter(cfg.Organizer.UnknownPath, cfg.Organizer.QuarantineDir)
+				filtered := make([]model.EmbyItem, 0, len(synced))
+				for _, it := range synced {
+					if it.Path != "" && filter.isExcluded(it.Path) {
+						continue
+					}
+					filtered = append(filtered, it)
+				}
+				orgCtx.embyItems = filtered
+				orgCtx.embyIdx = ai.BuildEmbyIndex(filtered)
+				orgCtx.plannerIdx = BuildPlannerIndexPreFiltered(cfg.Organizer, filtered)
+			}
+		}
+		return orgCtx
+	}
+
+	quarantineRoots := buildRootPairs(configuredQuarantineRoots(cfg.Organizer))
+	ignoreMatch := newIgnoreMatcher(cfg.Organizer.IgnoredPaths, cfg.Organizer.IgnoredFiles, nil)
+	pendingSubReconciles := make(map[int64][]int)
+	orgCache := &organizedSourceCache{st: s.st, prefix: organizedPrefixForDir(targetDir)}
+	sidecarCache := NewSidecarCache()
+	recBuf := &organizeRecordBuffer{st: s.st}
+	defer func() {
+		recBuf.flush(summary)
+		s.flushPendingSubReconciles(pendingSubReconciles)
+	}()
+
+	minBytes := cfg.Organizer.MinFileSizeMB * 1024 * 1024
+	if minBytes < 0 {
+		minBytes = 0
+	}
+
+	quarantineSubdir := strings.TrimSpace(cfg.Organizer.QuarantineDir)
+	if quarantineSubdir == "" {
+		quarantineSubdir = ".ai-organize-quarantine"
+	}
+
+	var refreshTargets []refreshTarget
+	walkErr := filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if (path != targetDir && (name == quarantineSubdir || strings.HasPrefix(name, "."))) || ignoreMatch.matchDir(path) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ft := d.Type()
+		if ft&os.ModeSymlink != 0 || (ft != 0 && !ft.IsRegular()) {
+			return nil
+		}
+		if !IsVideoFile(path) {
+			return nil
+		}
+		if ignoreMatch.matchFile(path) {
+			return nil
+		}
+		containingRoot := findRootContainingPairs(path, quarantineRoots)
+		if containingRoot == "" && orgCache.has(path) {
+			summary.Scanned++
+			summary.Skipped++
+			return nil
+		}
+		fi, statErr := dirEntryInfoFunc(d)
+		if statErr != nil || !fi.Mode().IsRegular() {
+			return nil
+		}
+		if minBytes > 0 && fi.Size() < minBytes {
+			return nil
+		}
+
+		summary.Scanned++
+
+		octx := ensureContext()
+		filename := filepath.Base(path)
+		parentDir := effectiveParentDir(path)
+		analysis, aiErr := s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
+		if analysis.UsedAI {
+			summary.AICalls++
+		}
+		if !analysis.IsMedia {
+			summary.Skipped++
+			return nil
+		}
+
+		dstPath, secCat, matchedEmbyID, planErr := planTargetPathWithIndex(cfg.Organizer, analysis, filepath.Ext(path), octx.plannerIdx)
+		if planErr != nil {
+			msg := planErr.Error()
+			if aiErr != nil {
+				msg = msg + "; ai: " + aiErr.Error()
+			}
+			rec := buildOrganizeRecord(runID, "ai_calibrate", "", path, "", cfg.Organizer.TransferMode, analysis, secCat, "unknown", msg, fi.Size())
+			recBuf.add(summary, rec, !dryRun)
+			summary.Unknown++
+			return nil
+		}
+
+		if filepath.Clean(path) == filepath.Clean(dstPath) {
+			summary.Skipped++
+			return nil
+		}
+
+		// When source will be quarantined, disallow softlink so QuarantineFile never leaves a dangling symlink.
+		transferMode := cfg.Organizer.TransferMode
+		if containingRoot != "" && strings.EqualFold(strings.TrimSpace(transferMode), "softlink") {
+			transferMode = "hardlink"
+		}
+
+		if dryRun {
+			rec := buildOrganizeRecord(runID, "ai_calibrate", "", path, dstPath, effectiveProtectedMode(transferMode), analysis, secCat, "dry_run", "dry run planned", fi.Size())
+			if containingRoot != "" {
+				if rel, rErr := filepath.Rel(containingRoot, path); rErr == nil {
+					rec.QuarantinePath = filepath.Join(containingRoot, quarantineSubdir, runID, rel)
+				}
+			}
+			recBuf.add(summary, rec, false)
+			summary.Organized++
+			return nil
+		}
+
+		// Protect source while publishing to the new target path; old copies are quarantined only after verification.
+		actualMode, status, tErr := TransferFile(path, dstPath, transferMode, true)
+		if tErr != nil {
+			rec := buildOrganizeRecord(runID, "ai_calibrate", "", path, dstPath, transferMode, analysis, secCat, "failed", tErr.Error(), fi.Size())
+			recBuf.add(summary, rec, true)
+			summary.Failed++
+			return nil
+		}
+
+		sidecarMode := actualMode
+		if sidecarMode == "exists" || sidecarMode == "" {
+			sidecarMode = effectiveProtectedMode(transferMode)
+		}
+		_, _ = TransferSidecarsCached(path, dstPath, sidecarMode, true, sidecarCache)
+
+		var qPath string
+		msg := "ai organized into emby folder"
+		if containingRoot != "" {
+			qp, qErr := QuarantineFile(containingRoot, quarantineSubdir, runID, path)
+			if qErr != nil {
+				msg = fmt.Sprintf("organized target ok; quarantine pending: %v", qErr)
+			} else {
+				qPath = qp
+				summary.Quarantined++
+				msg = "organized and misplaced old file quarantined"
+				// Best-effort quarantine of matching sidecars inside the same root.
+				quarantineMatchingSidecars(containingRoot, quarantineSubdir, runID, path, sidecarCache)
+			}
+		} else if status == "skipped" {
+			msg = "identical target already exists"
+		}
+
+		rec := buildOrganizeRecord(runID, "ai_calibrate", "", path, dstPath, actualMode, analysis, secCat, status, msg, fi.Size())
+		rec.QuarantinePath = qPath
+		recBuf.add(summary, rec, true)
+
+		if status == "success" || (status == "skipped" && actualMode == "exists") {
+			orgCache.add(path)
+		}
+		if status == "success" || qPath != "" {
+			summary.Organized++
+			refreshTargets = append(refreshTargets, refreshTarget{
+				itemID:    matchedEmbyID,
+				mediaType: analysis.MediaType,
+				title:     analysis.Title,
+				year:      analysis.Year,
+			})
+		} else {
+			summary.Skipped++
+		}
+		s.reconcileSubscriptionsDeferred(analysis, octx.subIdx, pendingSubReconciles)
+		return nil
+	})
+
+	recBuf.flush(summary)
+	s.flushPendingSubReconciles(pendingSubReconciles)
+
+	if walkErr != nil && !errors.Is(walkErr, context.Canceled) {
+		summary.FinishedAt = time.Now()
+		if !dryRun && cfg.Server.DataDir != "" {
+			_ = writeAuditReport(auditBase, runID, summary)
+		}
+		return summary, walkErr
+	}
+
+	if cfg.Emby.Enabled && cfg.Emby.AutoRefresh && !dryRun && len(refreshTargets) > 0 {
+		summary.EmbyRefreshed = s.refreshEmbyTargets(ctx, refreshTargets)
+	}
+
+	summary.FinishedAt = time.Now()
+	if !dryRun && cfg.Server.DataDir != "" {
+		if err := writeAuditReport(auditBase, runID, summary); err != nil {
+			return summary, fmt.Errorf("organizer: write audit report: %w", err)
+		}
+	}
+	return summary, nil
+}
+
+func (s *Service) getConfig() *config.Config {
+	if s.cfgMgr == nil {
+		return config.Default()
+	}
+	return s.cfgMgr.ReadOnly()
+}
+
+func (s *Service) loadContext(cfg *config.Config, forPreview bool) *organizeContext {
+	if cfg == nil {
+		cfg = s.getConfig()
+	}
+	ctx := &organizeContext{}
+	if s.st == nil {
+		ctx.embyIdx = ai.BuildEmbyIndex(nil)
+		ctx.aiSubIdx = ai.BuildSubIndex(nil)
+		ctx.plannerIdx = BuildPlannerIndexPreFiltered(cfg.Organizer, nil)
+		return ctx
+	}
+	rawItems, _ := s.st.ListEmbyItemSummaries()
+	filter := newExcludedPathFilter(cfg.Organizer.UnknownPath, cfg.Organizer.QuarantineDir)
+	embyItems := make([]model.EmbyItem, 0, len(rawItems))
+	for _, it := range rawItems {
+		if it.Path != "" && filter.isExcluded(it.Path) {
+			continue
+		}
+		embyItems = append(embyItems, it)
+	}
+	activeSubs, _ := s.st.ListSubscriptions("active")
+
+	ctx.embyItems = embyItems
+	ctx.embyIdx = ai.BuildEmbyIndex(embyItems)
+	ctx.plannerIdx = BuildPlannerIndexPreFiltered(cfg.Organizer, embyItems)
+	ctx.activeSubs = activeSubs
+	ctx.aiSubIdx = ai.BuildSubIndex(activeSubs)
+	if !forPreview {
+		ctx.subIdx = buildSubReconcileIndex(activeSubs)
+	}
+	return ctx
+}
+
+type resolvedDownloadFile struct {
+	path    string
+	size    int64
+	hasSize bool
+}
+
+func (s *Service) resolveDownloadFiles(ctx context.Context, task model.DownloadTask) ([]resolvedDownloadFile, error) {
+	var files []resolvedDownloadFile
+	var traversalErr error
+
+	// Prefer qBittorrent file listing when QBProvider is available.
+	if s.qb != nil && task.Hash != "" {
+		qbFiles, err := s.qb.GetTorrentFiles(ctx, task.Hash)
+		if err == nil && len(qbFiles) > 0 {
+			attemptedVideo := false
+			seenCompletedNonVideo := false
+			for _, qf := range qbFiles {
+				if qf.Priority == 0 || qf.Progress < 0.9999 {
+					continue
+				}
+				normRel := strings.ReplaceAll(qf.Name, "\\", "/")
+				if strings.HasPrefix(normRel, "/") || strings.ContainsRune(qf.Name, '\x00') || hasParentSegment(normRel) {
+					traversalErr = fmt.Errorf("%w: unsafe torrent file path %q", qb.ErrPathTraversal, qf.Name)
+					continue
+				}
+				// Filter non-video files BEFORE mapQBPath and os.Stat to avoid wasting syscalls on NFO/images/samples.
+				if !IsVideoFile(qf.Name) {
+					seenCompletedNonVideo = true
+					continue
+				}
+				attemptedVideo = true
+				raw := filepath.Join(task.SavePath, filepath.FromSlash(qf.Name))
+				mapped, mapErr := s.mapQBPath(raw)
+				if mapErr != nil {
+					if errors.Is(mapErr, qb.ErrPathTraversal) {
+						traversalErr = mapErr
+					}
+					continue
+				}
+				if fi, stErr := os.Stat(mapped); stErr == nil && fi.Mode().IsRegular() {
+					files = append(files, resolvedDownloadFile{
+						path:    mapped,
+						size:    fi.Size(),
+						hasSize: true,
+					})
+				}
+			}
+			if len(files) > 0 {
+				return files, traversalErr
+			}
+			if traversalErr != nil {
+				return nil, traversalErr
+			}
+			if !attemptedVideo && seenCompletedNonVideo {
+				return nil, nil
+			}
+		}
+	}
+
+	// Fallback to DownloadTask.ContentPath or SavePath/Name.
+	content := strings.TrimSpace(task.ContentPath)
+	if content == "" && task.SavePath != "" && task.Name != "" {
+		content = filepath.Join(task.SavePath, task.Name)
+	}
+	if content == "" {
+		return nil, errors.New("empty download content path")
+	}
+	mappedContent, mapErr := s.mapQBPath(content)
+	if mapErr != nil {
+		return nil, fmt.Errorf("map download path: %w", mapErr)
+	}
+	content = mappedContent
+
+	fi, err := os.Stat(content)
+	if err != nil {
+		return nil, fmt.Errorf("download path not accessible: %w", err)
+	}
+	if fi.Mode().IsRegular() {
+		if !IsVideoFile(content) {
+			return nil, nil
+		}
+		return []resolvedDownloadFile{{path: content, size: fi.Size(), hasSize: true}}, nil
+	}
+	if fi.IsDir() {
+		_ = filepath.WalkDir(content, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if !IsVideoFile(path) {
+				return nil
+			}
+			if dfi, iErr := d.Info(); iErr == nil && dfi.Mode().IsRegular() {
+				files = append(files, resolvedDownloadFile{path: path, size: dfi.Size(), hasSize: true})
+			}
+			return nil
+		})
+		return files, nil
+	}
+	return nil, errors.New("download content path is neither file nor directory")
+}
+
+func (s *Service) mapQBPath(raw string) (string, error) {
+	if s.qb != nil {
+		mapped, err := s.qb.MapPath(raw)
+		if err != nil {
+			if errors.Is(err, qb.ErrPathTraversal) {
+				return "", err
+			}
+		} else if mapped != "" {
+			return mapped, nil
+		}
+	}
+	// Apply config PathMappings directly via qb.MapToContainerPath if qbProv is nil or unmapped.
+	cfg := s.getConfig()
+	mapped, err := qb.MapToContainerPath(raw, cfg.QBittorrent.PathMappings)
+	if err != nil {
+		return "", err
+	}
+	return filepath.FromSlash(mapped), nil
+}
+
+func hasParentSegment(slashPath string) bool {
+	for _, seg := range strings.Split(slashPath, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+type subReconcileEntry struct {
+	subIdx  int
+	tmdbID  string
+	season  int
+	total   int
+	missing map[int]struct{}
+	done    bool
+}
+
+type subReconcileIndex struct {
+	subs        []model.Subscription
+	entries     []subReconcileEntry
+	byTMDB      map[string][]int
+	byNormTitle map[string][]int
+}
+
+func buildSubReconcileIndex(subs []model.Subscription) *subReconcileIndex {
+	if len(subs) == 0 {
+		return nil
+	}
+	idx := &subReconcileIndex{
+		subs:        subs,
+		entries:     make([]subReconcileEntry, 0, len(subs)),
+		byTMDB:      make(map[string][]int, len(subs)),
+		byNormTitle: make(map[string][]int, len(subs)),
+	}
+	for i := range subs {
+		sub := &subs[i]
+		if sub.State != "" && sub.State != "active" {
+			continue
+		}
+		if sub.MediaType == model.MediaTypeMovie {
+			continue
+		}
+		var miss map[int]struct{}
+		if len(sub.MissingEpisodes) > 0 {
+			miss = make(map[int]struct{}, len(sub.MissingEpisodes))
+			for _, ep := range sub.MissingEpisodes {
+				miss[ep] = struct{}{}
+			}
+		}
+		ei := len(idx.entries)
+		idx.entries = append(idx.entries, subReconcileEntry{
+			subIdx:  i,
+			tmdbID:  sub.TMDBID,
+			season:  sub.Season,
+			total:   sub.TotalEpisodes,
+			missing: miss,
+		})
+		if sub.TMDBID != "" {
+			idx.byTMDB[sub.TMDBID] = append(idx.byTMDB[sub.TMDBID], ei)
+		}
+		nSub := ai.NormalizeTitle(sub.Title)
+		if nSub != "" {
+			idx.byNormTitle[nSub] = append(idx.byNormTitle[nSub], ei)
+		}
+		nOrig := ai.NormalizeTitle(sub.OriginalTitle)
+		if nOrig != "" && nOrig != nSub {
+			idx.byNormTitle[nOrig] = append(idx.byNormTitle[nOrig], ei)
+		}
+	}
+	return idx
+}
+
+func (s *Service) reconcileSubscriptions(analysis model.AIAnalysisResult, subs []model.Subscription) {
+	s.reconcileSubscriptionsWithIndex(analysis, buildSubReconcileIndex(subs))
+}
+
+func (s *Service) reconcileSubscriptionsWithIndex(analysis model.AIAnalysisResult, subIdx *subReconcileIndex) {
+	s.reconcileSubscriptionsDeferred(analysis, subIdx, nil)
+}
+
+func (s *Service) reconcileSubscriptionsDeferred(analysis model.AIAnalysisResult, subIdx *subReconcileIndex, pending map[int64][]int) {
+	if s.st == nil || analysis.MediaType == model.MediaTypeMovie || analysis.Episode <= 0 || subIdx == nil || len(subIdx.entries) == 0 {
+		return
+	}
+
+	endEp := analysis.Episode
+	if analysis.EndEpisode > endEp {
+		endEp = analysis.EndEpisode
+	}
+	eps := make([]int, 0, endEp-analysis.Episode+1)
+	for ep := analysis.Episode; ep <= endEp; ep++ {
+		eps = append(eps, ep)
+	}
+
+	var seen map[int]struct{}
+	var candidates []int
+	addCand := func(ei int, fromTitle bool) {
+		e := &subIdx.entries[ei]
+		if e.done {
+			return
+		}
+		if fromTitle && analysis.TMDBID != "" && e.tmdbID != "" {
+			// TMDB match is handled exclusively by byTMDB; conflicting TMDB never matches by title.
+			return
+		}
+		if e.season > 0 && analysis.Season > 0 && e.season != analysis.Season {
+			return
+		}
+		if len(candidates) == 0 {
+			candidates = append(candidates, ei)
+			return
+		}
+		if seen == nil {
+			if candidates[0] == ei {
+				return
+			}
+			seen = make(map[int]struct{}, 4)
+			seen[candidates[0]] = struct{}{}
+		}
+		if _, dup := seen[ei]; dup {
+			return
+		}
+		seen[ei] = struct{}{}
+		candidates = append(candidates, ei)
+	}
+
+	if analysis.TMDBID != "" {
+		for _, ei := range subIdx.byTMDB[analysis.TMDBID] {
+			addCand(ei, false)
+		}
+	}
+	normTitle := ai.NormalizeTitle(analysis.Title)
+	normEng := ai.NormalizeTitle(analysis.EnglishTitle)
+	if normTitle != "" {
+		for _, ei := range subIdx.byNormTitle[normTitle] {
+			addCand(ei, true)
+		}
+	}
+	if normEng != "" && normEng != normTitle {
+		for _, ei := range subIdx.byNormTitle[normEng] {
+			addCand(ei, true)
+		}
+	}
+
+	for _, ei := range candidates {
+		e := &subIdx.entries[ei]
+		if len(e.missing) == 0 || !containsAnyInt(e.missing, eps) {
+			continue
+		}
+		sub := &subIdx.subs[e.subIdx]
+		if pending != nil {
+			pending[sub.ID] = append(pending[sub.ID], eps...)
+		} else if err := s.st.SubtractSubscriptionEpisodes(sub.ID, eps); err != nil {
+			continue
+		}
+		for _, ep := range eps {
+			delete(e.missing, ep)
+		}
+		remaining := make([]int, 0, len(e.missing))
+		for _, ep := range sub.MissingEpisodes {
+			if _, ok := e.missing[ep]; ok {
+				remaining = append(remaining, ep)
+			}
+		}
+		sub.MissingEpisodes = remaining
+		if len(e.missing) == 0 && e.total > 0 {
+			e.done = true
+			sub.State = "completed"
+			sub.LastSearchStatus = "completed"
+		}
+	}
+}
+
+func (s *Service) flushPendingSubReconciles(pending map[int64][]int) {
+	if s.st == nil || len(pending) == 0 {
+		return
+	}
+	for subID, eps := range pending {
+		if len(eps) > 0 {
+			_ = s.st.SubtractSubscriptionEpisodes(subID, eps)
+		}
+		delete(pending, subID)
+	}
+}
+
+func containsAnyInt(set map[int]struct{}, vals []int) bool {
+	for _, v := range vals {
+		if _, ok := set[v]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) refreshEmbyTargets(ctx context.Context, targets []refreshTarget) bool {
+	if s.emby == nil || !s.getConfig().Emby.Enabled || len(targets) == 0 {
+		return false
+	}
+	seen := make(map[string]int, len(targets))
+	unique := make([]refreshTarget, 0, len(targets))
+	for _, t := range targets {
+		key := string(t.mediaType) + "|" + ai.NormalizeTitle(t.title) + "|" + t.year
+		if idx, ok := seen[key]; ok {
+			if unique[idx].itemID == "" && t.itemID != "" {
+				unique[idx].itemID = t.itemID
+			}
+			continue
+		}
+		seen[key] = len(unique)
+		unique = append(unique, t)
+	}
+	if len(unique) == 0 {
+		return false
+	}
+
+	if len(unique) > maxTargetedEmbyRefreshes {
+		return s.emby.RefreshLibrary(ctx) == nil
+	}
+
+	itemRef, canRefreshByID := s.emby.(itemRefresher)
+	tryRef, canTryRefresh := s.emby.(tryMediaRefresher)
+
+	refreshed := false
+	needFullFallback := false
+	for _, t := range unique {
+		if canRefreshByID && t.itemID != "" {
+			if err := itemRef.RefreshItem(ctx, t.itemID); err == nil {
+				refreshed = true
+				continue
+			}
+			// Cached Emby item ID may be stale; fall through to search/full-refresh path.
+		}
+		if canTryRefresh {
+			found, err := tryRef.TryRefreshByMedia(ctx, t.mediaType, t.title, t.year)
+			if err != nil || !found {
+				needFullFallback = true
+				break
+			}
+			refreshed = true
+		} else {
+			if err := s.emby.RefreshByMedia(ctx, t.mediaType, t.title, t.year); err != nil {
+				needFullFallback = true
+			} else {
+				refreshed = true
+			}
+		}
+	}
+
+	if needFullFallback {
+		if err := s.emby.RefreshLibrary(ctx); err == nil {
+			refreshed = true
+		}
+	}
+	return refreshed
+}
+
+func applyDownloadTaskHints(analysis *model.AIAnalysisResult, task model.DownloadTask) {
+	if analysis == nil {
+		return
+	}
+	if !analysis.IsMedia {
+		return
+	}
+	if analysis.TMDBID == "" && task.TMDBID != "" {
+		analysis.TMDBID = task.TMDBID
+	}
+	if analysis.Year == "" && task.Year != "" {
+		analysis.Year = task.Year
+	}
+	if analysis.Title == "" && task.Title != "" {
+		analysis.Title = task.Title
+	}
+	if analysis.MediaType == "" || analysis.MediaType == model.MediaTypeOther {
+		if task.MediaType != "" && task.MediaType != model.MediaTypeOther {
+			analysis.MediaType = task.MediaType
+		}
+	}
+	if analysis.Season == 0 && task.Season > 0 && analysis.MediaType != model.MediaTypeMovie {
+		analysis.Season = task.Season
+	}
+}
+
+func buildOrganizeRecord(
+	runID, sourceType, torrentHash, srcPath, dstPath, transferMode string,
+	analysis model.AIAnalysisResult,
+	secCat, status, msg string,
+	size int64,
+) model.OrganizeRecord {
+	if secCat == "" {
+		secCat = analysis.SecondaryCategory
+	}
+	return model.OrganizeRecord{
+		RunID:        runID,
+		SourceType:   sourceType,
+		TorrentHash:  torrentHash,
+		SourcePath:   srcPath,
+		TargetPath:   dstPath,
+		TransferMode: transferMode,
+		MediaType:    analysis.MediaType,
+		Title:        analysis.Title,
+		Year:         analysis.Year,
+		TMDBID:       analysis.TMDBID,
+		Season:       analysis.Season,
+		Episode:      analysis.Episode,
+		SecondaryCat: secCat,
+		UsedAI:       analysis.UsedAI,
+		AIConfidence: analysis.Confidence,
+		Status:       status,
+		Message:      msg,
+		FileSize:     size,
+		CreatedAt:    time.Now(),
+	}
+}
+
+func effectiveProtectedMode(mode string) string {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" || m == "move" {
+		return "hardlink"
+	}
+	return m
+}
+
+func configuredQuarantineRoots(cfg config.OrganizerConfig) []string {
+	var roots []string
+	for _, r := range []string{cfg.MoviePath, cfg.TVPath, cfg.AnimePath, cfg.EducationPath, cfg.UnknownPath} {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		clean := filepath.Clean(r)
+		dup := false
+		for _, existing := range roots {
+			if existing == clean {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			roots = append(roots, clean)
+		}
+	}
+	return roots
+}
+
+func allowedAIOrganizeRoots(cfg config.OrganizerConfig) []string {
+	candidates := []string{
+		cfg.MoviePath,
+		cfg.TVPath,
+		cfg.AnimePath,
+		cfg.EducationPath,
+		cfg.UnknownPath,
+	}
+	for _, sd := range cfg.SyncDirs {
+		if strings.TrimSpace(sd.SourceDir) != "" {
+			candidates = append(candidates, sd.SourceDir)
+		}
+		if strings.TrimSpace(sd.TargetDir) != "" {
+			candidates = append(candidates, sd.TargetDir)
+		}
+	}
+	var roots []string
+	seen := make(map[string]struct{}, len(candidates))
+	for _, r := range candidates {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		clean := filepath.Clean(r)
+		if _, dup := seen[clean]; !dup {
+			seen[clean] = struct{}{}
+			roots = append(roots, clean)
+		}
+	}
+	return roots
+}
+
+func isAllowedTargetDir(targetDir string, allowedRoots []string) bool {
+	absTarget, err := filepath.Abs(filepath.Clean(targetDir))
+	if err != nil {
+		return false
+	}
+	realTarget, targetResolved := evalSymlinksClean(absTarget)
+	for _, root := range allowedRoots {
+		absRoot, err := filepath.Abs(filepath.Clean(root))
+		if err != nil {
+			continue
+		}
+		if absTarget != absRoot && !IsPathInside(absRoot, absTarget) {
+			continue
+		}
+		if targetResolved {
+			if realRoot, rootResolved := evalSymlinksClean(absRoot); rootResolved {
+				if realTarget != realRoot && !IsPathInside(realRoot, realTarget) {
+					continue
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func evalSymlinksClean(p string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	return filepath.Clean(resolved), true
+}
+
+func resolveSyncDirPlanConfig(base config.OrganizerConfig, rawTargetDir string) config.OrganizerConfig {
+	planCfg := base
+	td := strings.TrimSpace(rawTargetDir)
+	if td == "" {
+		return planCfg
+	}
+	cleanTD := filepath.Clean(td)
+
+	movieInside := IsPathInside(cleanTD, base.MoviePath)
+	tvInside := IsPathInside(cleanTD, base.TVPath)
+	animeInside := IsPathInside(cleanTD, base.AnimePath)
+	if movieInside || tvInside || animeInside {
+		if !movieInside {
+			planCfg.MoviePath = filepath.Join(cleanTD, "movies")
+		}
+		if !tvInside {
+			planCfg.TVPath = filepath.Join(cleanTD, "tv")
+		}
+		if !animeInside && strings.TrimSpace(base.AnimePath) != "" {
+			planCfg.AnimePath = filepath.Join(cleanTD, "anime")
+		}
+		return planCfg
+	}
+
+	for _, r := range []string{base.MoviePath, base.TVPath, base.AnimePath} {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		cleanR := filepath.Clean(r)
+		if cleanTD == cleanR || IsPathInside(cleanR, cleanTD) {
+			planCfg.MoviePath = cleanTD
+			planCfg.TVPath = cleanTD
+			planCfg.AnimePath = cleanTD
+			return planCfg
+		}
+	}
+
+	switch strings.ToLower(filepath.Base(cleanTD)) {
+	case "movie", "movies", "film", "films", "电影",
+		"tv", "tvshows", "series", "剧集", "电视剧",
+		"anime", "动漫", "番剧", "国漫":
+		planCfg.MoviePath = cleanTD
+		planCfg.TVPath = cleanTD
+		planCfg.AnimePath = cleanTD
+	default:
+		planCfg.MoviePath = filepath.Join(cleanTD, "movies")
+		planCfg.TVPath = filepath.Join(cleanTD, "tv")
+		planCfg.AnimePath = filepath.Join(cleanTD, "anime")
+	}
+	return planCfg
+}
+
+var (
+	reSeasonOnlyWord  = regexp.MustCompile(`(?i)^Season[\s._\-]*\d{1,2}$`)
+	reSeasonOnlyShort = regexp.MustCompile(`(?i)^S\d{1,2}$`)
+	reSeasonOnlyCN    = regexp.MustCompile(`^第[\s]*[零一二两三四五六七八九十百\d]+[\s]*[季部]$`)
+	reSeasonOnlySpec  = regexp.MustCompile(`(?i)^Specials?$`)
+)
+
+func isSeasonOnlyDirName(name string) bool {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return false
+	}
+	return reSeasonOnlyWord.MatchString(n) ||
+		reSeasonOnlyShort.MatchString(n) ||
+		reSeasonOnlyCN.MatchString(n) ||
+		reSeasonOnlySpec.MatchString(n)
+}
+
+func effectiveParentDir(srcFile string) string {
+	dir := filepath.Dir(filepath.Clean(srcFile))
+	parent := filepath.Base(dir)
+	if parent == "" || parent == "." || parent == string(filepath.Separator) {
+		return ""
+	}
+	if isSeasonOnlyDirName(parent) {
+		grandparent := filepath.Base(filepath.Dir(dir))
+		if grandparent != "" && grandparent != "." && grandparent != string(filepath.Separator) && grandparent != parent {
+			return grandparent + " " + parent
+		}
+	}
+	return parent
+}
+
+type compiledIgnoredPath struct {
+	matchRoot bool
+	anchored  bool
+	clean     string
+	prefix    string
+	middle    string
+	suffix    string
+}
+
+type compiledIgnoredKeyword struct {
+	kw      string
+	isASCII bool
+}
+
+// ignoreMatcher precompiles configured ignoredPaths and ignoredFiles/keywords once per batch walk
+// so WalkDir can prune ignored directories immediately via filepath.SkipDir and match files with minimal allocations.
+type ignoreMatcher struct {
+	paths    []compiledIgnoredPath
+	keywords []compiledIgnoredKeyword
+}
+
+func newIgnoreMatcher(ignoredPaths, ignoredFiles, extraKeywords []string) *ignoreMatcher {
+	m := &ignoreMatcher{}
+	if len(ignoredPaths) > 0 {
+		m.paths = make([]compiledIgnoredPath, 0, len(ignoredPaths))
+		for _, raw := range ignoredPaths {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				continue
+			}
+			p = strings.ReplaceAll(p, "\\", "/")
+			cleanP := strings.ToLower(stdpath.Clean(p))
+			if cleanP == "." {
+				continue
+			}
+			if cleanP == "/" {
+				m.paths = append(m.paths, compiledIgnoredPath{matchRoot: true})
+				continue
+			}
+			cleanP = strings.TrimRight(cleanP, "/")
+			anchored := strings.HasPrefix(cleanP, "/") || (len(cleanP) >= 2 && cleanP[1] == ':')
+			m.paths = append(m.paths, compiledIgnoredPath{
+				anchored: anchored,
+				clean:    cleanP,
+				prefix:   cleanP + "/",
+				middle:   "/" + cleanP + "/",
+				suffix:   "/" + cleanP,
+			})
+		}
+	}
+	kwCap := len(ignoredFiles) + len(extraKeywords)
+	if kwCap > 0 {
+		m.keywords = make([]compiledIgnoredKeyword, 0, kwCap)
+		addKW := func(raw string) {
+			kw := strings.ToLower(strings.TrimSpace(raw))
+			if kw == "" {
+				return
+			}
+			m.keywords = append(m.keywords, compiledIgnoredKeyword{
+				kw:      kw,
+				isASCII: isASCIIString(kw),
+			})
+		}
+		for _, raw := range ignoredFiles {
+			addKW(raw)
+		}
+		for _, raw := range extraKeywords {
+			addKW(raw)
+		}
+	}
+	return m
+}
+
+func normalizeSlashLower(fullPath string) string {
+	return strings.ToLower(stdpath.Clean(strings.ReplaceAll(filepath.ToSlash(fullPath), "\\", "/")))
+}
+
+func (m *ignoreMatcher) matchNormalizedPath(cleanFullSlash string) bool {
+	for i := range m.paths {
+		cp := &m.paths[i]
+		if cp.matchRoot {
+			if strings.HasPrefix(cleanFullSlash, "/") {
+				return true
+			}
+			continue
+		}
+		if cp.anchored {
+			if cleanFullSlash == cp.clean || strings.HasPrefix(cleanFullSlash, cp.prefix) {
+				return true
+			}
+			continue
+		}
+		if cleanFullSlash == cp.clean ||
+			strings.HasPrefix(cleanFullSlash, cp.prefix) ||
+			strings.Contains(cleanFullSlash, cp.middle) ||
+			strings.HasSuffix(cleanFullSlash, cp.suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchDir reports whether a directory matches any configured ignoredPaths rule
+// (meaning WalkDir can prune the entire subtree via filepath.SkipDir).
+func (m *ignoreMatcher) matchDir(dirPath string) bool {
+	if m == nil || len(m.paths) == 0 {
+		return false
+	}
+	return m.matchNormalizedPath(normalizeSlashLower(dirPath))
+}
+
+// matchFile reports whether a file matches any configured ignoredPaths or filename keyword rule.
+func (m *ignoreMatcher) matchFile(fullPath string) bool {
+	if m == nil || (len(m.paths) == 0 && len(m.keywords) == 0) {
+		return false
+	}
+	if len(m.paths) > 0 && m.matchNormalizedPath(normalizeSlashLower(fullPath)) {
+		return true
+	}
+	if len(m.keywords) > 0 {
+		lowerName := strings.ToLower(filepath.Base(fullPath))
+		for i := range m.keywords {
+			ck := &m.keywords[i]
+			if matchCompiledKeyword(lowerName, ck.kw, ck.isASCII) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchCompiledKeyword(lowerName, kw string, isASCII bool) bool {
+	if !isASCII {
+		return strings.Contains(lowerName, kw)
+	}
+	offset := 0
+	for offset <= len(lowerName)-len(kw) {
+		idx := strings.Index(lowerName[offset:], kw)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(kw)
+		leftOK := pos == 0 || !isASCIIAlnum(lowerName[pos-1])
+		rightOK := end == len(lowerName) || !isASCIIAlnum(lowerName[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = pos + 1
+	}
+	return false
+}
+
+func shouldIgnorePath(fullPath string, ignoredPaths, ignoredFiles, extraKeywords []string) bool {
+	return newIgnoreMatcher(ignoredPaths, ignoredFiles, extraKeywords).matchFile(fullPath)
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func quarantineMatchingSidecars(mediaRoot, quarantineSubdir, runID, oldVideoPath string, cache *SidecarCache) {
+	dir := filepath.Dir(oldVideoPath)
+	base := filepath.Base(oldVideoPath)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	matched, err := cache.matchSidecars(dir, stem)
+	if err != nil || len(matched) == 0 {
+		return
+	}
+	for _, name := range matched {
+		if _, qErr := QuarantineFile(mediaRoot, quarantineSubdir, runID, filepath.Join(dir, name)); qErr == nil {
+			cache.removeFile(dir, name)
+		}
+	}
+}
+
+func writeAuditReport(auditBase, runID string, summary *model.OrganizeRunSummary) error {
+	runDir := filepath.Join(auditBase, runID)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		return err
+	}
+	reportPath := filepath.Join(runDir, "report.json")
+	tmp, err := os.CreateTemp(runDir, ".report-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	bw := bufio.NewWriterSize(tmp, 64*1024)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(summary); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, reportPath); err != nil {
+		return err
+	}
+	tmpPath = ""
+	return nil
+}
+
+func newRunID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%s", time.Now().UTC().Format("20060102-150405"), hex.EncodeToString(b[:]))
+}

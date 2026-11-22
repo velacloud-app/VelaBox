@@ -1,0 +1,198 @@
+package server
+
+import (
+	"context"
+	"time"
+
+	"velabox/internal/config"
+	"velabox/internal/embyaudit"
+	"velabox/internal/model"
+)
+
+// MTeamService defines M-Team PT site operations exposed to the HTTP API.
+type MTeamService interface {
+	TestConnection(ctx context.Context) (bool, string, error)
+	Search(ctx context.Context, keyword string, categories []string, page int) ([]model.MTeamTorrent, int, error)
+	FetchLargePacks(ctx context.Context, minGB float64, categories []string) ([]model.MTeamTorrent, error)
+	BuildLargePackRSSXML(torrents []model.MTeamTorrent) ([]byte, error)
+	GenDownloadURL(ctx context.Context, torrentIDOrURL string) (string, error)
+	DownloadTorrentBytes(ctx context.Context, downloadURL string) ([]byte, error)
+}
+
+// BrushService defines M-Team automated brushing & cleanup operations.
+type BrushService interface {
+	ListTasks() ([]model.BrushTask, error)
+	GetTask(id int64) (*model.BrushTask, error)
+	SaveTask(task *model.BrushTask) (int64, error)
+	DeleteTask(id int64) error
+	RunTask(ctx context.Context, taskID int64) (any, error)
+	CheckAndClean(ctx context.Context) (any, error)
+	ListTorrents(taskID int64) ([]model.BrushTorrent, error)
+	ListTorrentsDetailed(ctx context.Context, taskID int64, status string, limit int) ([]model.BrushTorrent, error)
+	GetStats(ctx context.Context) (*model.BrushStats, error)
+}
+
+// DownloadService defines qBittorrent download management & auto-remove operations.
+type DownloadService interface {
+	GetStatus(ctx context.Context) (any, error)
+	ListTorrents(ctx context.Context) ([]model.QBTorrent, error)
+	ListSyncedTasks(limit int) ([]model.DownloadTask, error)
+	SyncTorrents(ctx context.Context) (any, error)
+	SyncCategories(ctx context.Context) (int, error)
+	SubmitURL(ctx context.Context, url, title string, mediaType model.MediaType, isBrush bool) (*model.DownloadTask, error)
+	SubmitTorrentBytes(ctx context.Context, filename string, data []byte, title string, mediaType model.MediaType, isBrush bool) (*model.DownloadTask, error)
+	Control(ctx context.Context, hash, action string, deleteFiles, force bool) error
+	RunAutoRemove(ctx context.Context) (any, error)
+}
+
+// SubscribeService defines Douban sync & media subscription search operations.
+type SubscribeService interface {
+	SyncDouban(ctx context.Context) (any, error)
+	SearchDouban(ctx context.Context, keyword string) ([]model.DoubanItem, error)
+	List(state string) ([]model.Subscription, error)
+	Get(id int64) (*model.Subscription, error)
+	Save(sub *model.Subscription) (int64, error)
+	Delete(id int64) error
+	SearchOne(ctx context.Context, subID int64) (any, error)
+	SearchAll(ctx context.Context) (any, error)
+	ListUnavailable() (any, error)
+	ListHistory(status, mediaType string, limit int) ([]model.SubscriptionDownload, error)
+	DeleteHistory(id int64) error
+	ResubscribeFromHistory(id int64) (*model.Subscription, error)
+}
+
+// EmbyService defines Emby media server sync & refresh operations.
+type EmbyService interface {
+	TestConnection(ctx context.Context) (string, error)
+	GetCounts(ctx context.Context) (*model.EmbyCounts, error)
+	GetLibraries(ctx context.Context) ([]model.EmbyLibrary, error)
+	ListItems(itemType string, limit int) ([]model.EmbyItem, error)
+	SyncLibrary(ctx context.Context) ([]model.EmbyItem, error)
+	RefreshLibrary(ctx context.Context) error
+}
+
+// OrganizerService defines AI media analysis & file organization operations.
+type OrganizerService interface {
+	AnalyzePreview(ctx context.Context, filename, parentDir string) (model.AIAnalysisResult, string, error)
+	SyncCompletedDownloads(ctx context.Context, dryRun bool) (*model.OrganizeRunSummary, error)
+	SyncDirectories(ctx context.Context, syncDirID string, dryRun bool) (*model.OrganizeRunSummary, error)
+	RunAIOrganize(ctx context.Context, targetDir string, dryRun bool) (*model.OrganizeRunSummary, error)
+	ListRecords(limit int) ([]model.OrganizeRecord, error)
+}
+
+// EmbyAuditService defines AI Emby library analysis, M-Team supplement, and education organization operations.
+type EmbyAuditService interface {
+	GetLatestReport() (*model.EmbyAuditReport, error)
+	GetStatus() embyaudit.AuditRunStatus
+	StartAnalyzeAsync(opts embyaudit.AnalyzeOptions) (embyaudit.AuditRunStatus, error)
+	AnalyzeLibrary(ctx context.Context, opts embyaudit.AnalyzeOptions) (*model.EmbyAuditReport, error)
+	SearchMTeamForMissing(ctx context.Context, req embyaudit.MTeamCheckRequest) (*embyaudit.MTeamCheckResult, error)
+	SupplementSeries(ctx context.Context, req embyaudit.SupplementRequest) (*embyaudit.SupplementResult, error)
+	SupplementBatch(ctx context.Context, reqs []embyaudit.SupplementRequest) ([]embyaudit.SupplementResult, error)
+	ApplyEducationTags(ctx context.Context, req embyaudit.ApplyEducationTagsRequest) (*embyaudit.ApplyEducationTagsResult, error)
+	OrganizeEducationResources(ctx context.Context, req embyaudit.OrganizeEducationRequest) (*embyaudit.OrganizeEducationResult, error)
+}
+
+// Optional pagination extension interfaces implemented by production adapters
+// to execute SQL-level LIMIT/OFFSET + COUNT queries while keeping base mocks lightweight.
+
+type MTeamSearchWithSizeService interface {
+	SearchWithSize(ctx context.Context, keyword string, categories []string, page, pageSize int) ([]model.MTeamTorrent, int, error)
+}
+
+type BrushPagedService interface {
+	ListTorrentsDetailedPaged(ctx context.Context, taskID int64, status string, limit, offset int) ([]model.BrushTorrent, int, error)
+}
+
+type DownloadPagedService interface {
+	ListSyncedTasksPaged(limit, offset int, keyword, organizedFilter string) ([]model.DownloadTask, int, error)
+}
+
+type SubscribePagedService interface {
+	ListPaged(state, searchStatus, keyword string, limit, offset int) ([]model.Subscription, int, model.SubscriptionStats, error)
+	ListHistoryPaged(status, mediaType string, limit, offset int) ([]model.SubscriptionDownload, int, model.SubscriptionHistoryStats, error)
+}
+
+type EmbyPagedService interface {
+	ListItemsPaged(itemType, keyword string, limit, offset int) ([]model.EmbyItem, int, error)
+}
+
+type OrganizerPagedService interface {
+	ListRecordsPaged(status, keyword string, limit, offset int) ([]model.OrganizeRecord, int, error)
+}
+
+// DashboardDownloadStats holds aggregated download task counters for the dashboard.
+type DashboardDownloadStats struct {
+	SyncedTasks     int
+	OrganizedTasks  int
+	PendingOrganize int
+}
+
+// DashboardBrushStats holds aggregated brush task and active torrent counters for the dashboard.
+type DashboardBrushStats struct {
+	TaskCount      int
+	ActiveTasks    int
+	ActiveTorrents int
+	UploadBytes    int64
+	DownloadBytes  int64
+	DownloadCount  int64
+	RemoveCount    int64
+}
+
+// DashboardOrganizeStats holds aggregated recent organize record counters for the dashboard.
+type DashboardOrganizeStats struct {
+	RecentTotal   int
+	RecentSuccess int
+	RecentFailed  int
+	RecentAIUsed  int
+}
+
+// Optional fast dashboard summary, category pushdown, and raw report interfaces implemented by
+// production adapters to avoid full-table scans and redundant JSON round-trips.
+
+type DownloadDashboardService interface {
+	GetDashboardStats() (DashboardDownloadStats, error)
+}
+
+type DownloadDashboardTransferService interface {
+	GetTransferSummary(ctx context.Context) (any, error)
+}
+
+type DownloadCategoryTorrentsService interface {
+	ListTorrentsByCategory(ctx context.Context, category string) ([]model.QBTorrent, error)
+}
+
+type BrushDashboardService interface {
+	GetDashboardStats() (DashboardBrushStats, error)
+}
+
+type SubscribeDashboardService interface {
+	GetDashboardStats() (model.SubscriptionStats, error)
+}
+
+type OrganizerDashboardService interface {
+	GetRecentDashboardStats(limit int) (DashboardOrganizeStats, error)
+}
+
+type EmbyAuditETagService interface {
+	GetLatestReportETag() (string, error)
+}
+
+type EmbyAuditRawReportService interface {
+	GetLatestReportRaw() (string, []byte, error)
+}
+
+// Dependencies wires all optional module services into the HTTP server.
+// Any nil service is handled gracefully by returning HTTP 503 on its routes.
+type Dependencies struct {
+	MTeam             MTeamService
+	Brush             BrushService
+	Download          DownloadService
+	Subscribe         SubscribeService
+	Emby              EmbyService
+	EmbyAudit         EmbyAuditService
+	Organizer         OrganizerService
+	Version           string
+	DashboardCacheTTL time.Duration
+	OnConfigUpdate    func(cfg config.Config)
+}

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320" role="img" aria-label="VelaBox">
+  <g transform="translate(46 8) scale(0.715)">
+    <path fill="#123747" d="M50 70 C87 81 119 99 141 119 L151 232 L115 132 L85 132 L134 267 L20 259 C61 204 69 148 50 70 Z"/>
+    <path fill="#26B8AB" d="M114 16 C153 37 186 64 211 89 L151 232 C153 156 139 86 114 16 Z"/>
+    <path fill="#26B8AB" d="M231 112 C263 157 286 202 300 251 L127 303 L138 267 L162 267 Z"/>
+  </g>
+  <rect x="40" y="244" width="240" height="60" rx="13" fill="#123747" stroke="#26B8AB" stroke-opacity="0.2" stroke-width="2"/>
+  <circle cx="76" cy="274" r="10.5" fill="#26B8AB"/>
+  <rect x="112" y="256" width="96" height="15" rx="4" fill="#FFFFFF"/>
+  <rect x="112" y="277" width="96" height="15" rx="4" fill="#FFFFFF"/>
+  <path fill="#FFFFFF" d="M233 262.8 C233 260.0 236.1 258.3 238.5 259.7 L254.6 270.8 C256.9 272.3 256.9 275.7 254.6 277.2 L238.5 288.3 C236.1 289.7 233 288.0 233 285.2 Z"/>
+</svg>

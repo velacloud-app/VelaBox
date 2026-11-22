@@ -1,0 +1,1574 @@
+package server
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func extractUIParts(t *testing.T) (htmlDoc, markup, script string) {
+	t.Helper()
+	htmlDoc = string(indexHTML)
+	if len(htmlDoc) == 0 {
+		t.Fatal("embedded indexHTML is empty")
+	}
+	start := strings.Index(htmlDoc, "<script>")
+	end := strings.LastIndex(htmlDoc, "</script>")
+	if start < 0 || end <= start {
+		t.Fatal("could not locate <script>...</script> in index.html")
+	}
+	markup = htmlDoc[:start]
+	script = htmlDoc[start+len("<script>") : end]
+	return htmlDoc, markup, script
+}
+
+func TestUIEmbeddedHTMLStructure(t *testing.T) {
+	htmlDoc, markup, script := extractUIParts(t)
+	if !strings.HasPrefix(strings.TrimSpace(htmlDoc), "<!DOCTYPE html>") {
+		t.Error("index.html should start with <!DOCTYPE html>")
+	}
+	if strings.Count(htmlDoc, "<script>") != 1 || strings.Count(htmlDoc, "</script>") != 1 {
+		t.Errorf("expected exactly 1 inline <script> block, got open=%d close=%d",
+			strings.Count(htmlDoc, "<script>"), strings.Count(htmlDoc, "</script>"))
+	}
+	if len(strings.TrimSpace(script)) == 0 {
+		t.Error("inline <script> block is empty")
+	}
+
+	// Verify no duplicate HTML id="..." attributes.
+	idRe := regexp.MustCompile(`\bid="([^"]+)"`)
+	seen := make(map[string]int)
+	for _, m := range idRe.FindAllStringSubmatch(markup, -1) {
+		seen[m[1]]++
+		if seen[m[1]] > 1 {
+			t.Errorf("duplicate HTML element id=%q", m[1])
+		}
+	}
+	if len(seen) < 100 {
+		t.Errorf("unexpectedly low number of HTML IDs: %d", len(seen))
+	}
+}
+
+func TestUIJavaScriptSyntax(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node binary not found in PATH; skipping JS syntax check")
+	}
+	_, _, script := extractUIParts(t)
+	tmpFile := filepath.Join(t.TempDir(), "velabox_ui.js")
+	if err := os.WriteFile(tmpFile, []byte(script), 0o600); err != nil {
+		t.Fatalf("write temp js: %v", err)
+	}
+	cmd := exec.Command(nodeBin, "--check", tmpFile)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("node --check failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestUIDOMIDIntegrity(t *testing.T) {
+	_, markup, script := extractUIParts(t)
+
+	idRe := regexp.MustCompile(`\bid="([^"]+)"`)
+	htmlIDs := make(map[string]bool)
+	for _, m := range idRe.FindAllStringSubmatch(markup, -1) {
+		htmlIDs[m[1]] = true
+	}
+
+	// Match static ID lookups like getElementById('foo'), setV('bar', ...), getV('baz'), openModal('x').
+	// Note: require ')' or ',' after closing quote so dynamic prefix concatenations ('mt-pane-' + s) are excluded.
+	refRe := regexp.MustCompile(`\b(?:getElementById|setV|setC|getV|getN|getI|getC|openModal|closeModal)\('([a-zA-Z0-9_-]+)'\s*[,)]`)
+	missing := make(map[string]bool)
+	for _, m := range refRe.FindAllStringSubmatch(script, -1) {
+		id := m[1]
+		if !htmlIDs[id] {
+			missing[id] = true
+		}
+	}
+	for id := range missing {
+		t.Errorf("JS references missing DOM id=%q", id)
+	}
+
+	// Verify all dynamically composed pane IDs exist.
+	dynamicIDs := []string{
+		"tab-dashboard", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-config",
+		"mt-pane-search", "mt-pane-tasks", "mt-pane-torrents",
+		"sub-pane-list", "sub-pane-unavailable", "sub-pane-history", "sub-pane-douban",
+		"cfg-panel-server", "cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
+		"cfg-panel-emby", "cfg-panel-ai", "cfg-panel-brush", "cfg-panel-json",
+	}
+	for _, id := range dynamicIDs {
+		if !htmlIDs[id] {
+			t.Errorf("expected dynamic target element id=%q in HTML", id)
+		}
+	}
+}
+
+func TestUIInlineEventHandlersDefined(t *testing.T) {
+	_, markup, script := extractUIParts(t)
+
+	fnDefRe := regexp.MustCompile(`(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(`)
+	defined := make(map[string]bool)
+	for _, m := range fnDefRe.FindAllStringSubmatch(script, -1) {
+		defined[m[1]] = true
+	}
+
+	builtins := map[string]bool{
+		"if": true, "confirm": true, "prompt": true, "alert": true,
+		"document": true, "event": true, "window": true,
+	}
+
+	attrRe := regexp.MustCompile(`\bon(?:click|change|input|keydown)="([^"]+)"`)
+	callRe := regexp.MustCompile(`(?:^|[;)\s])([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(`)
+
+	for label, src := range map[string]string{"HTML": markup, "JS template": script} {
+		for _, attr := range attrRe.FindAllStringSubmatch(src, -1) {
+			expr := attr[1]
+			for _, call := range callRe.FindAllStringSubmatch(expr, -1) {
+				fn := call[1]
+				if builtins[fn] {
+					continue
+				}
+				if !defined[fn] {
+					t.Errorf("undefined inline handler %q in %s attribute: %q", fn, label, expr)
+				}
+			}
+		}
+	}
+
+	// Ensure modal backdrops no longer use raw onclick="if(event.target===this)closeModal..."
+	if strings.Contains(markup, "if(event.target===this)closeModal") {
+		t.Error("modal backdrop still uses raw onclick close (vulnerable to drag-out text selection close)")
+	}
+}
+
+func TestUIContractInvariants(t *testing.T) {
+	htmlDoc, markup, script := extractUIParts(t)
+
+	// [C1] loadQBStatus must read transfer_info, never st.transfer.
+	if !strings.Contains(script, "st.transfer_info") {
+		t.Error("[C1] loadQBStatus should use st.transfer_info")
+	}
+	badTransferRe := regexp.MustCompile(`\bst\.transfer\b`)
+	if badTransferRe.MatchString(script) {
+		t.Error("[C1] found legacy st.transfer reference in script")
+	}
+
+	// [C2] Config guard + disabled save button.
+	if !strings.Contains(markup, `id="cfg-save-btn" onclick="saveConfig()" disabled`) {
+		t.Error("[C2] #cfg-save-btn must start disabled before config loads")
+	}
+	if !strings.Contains(script, "配置尚未加载，请先点击「重新加载」") {
+		t.Error("[C2] missing guard error message when !state.configObj")
+	}
+
+	// [C3] API key synchronization after config save.
+	if !strings.Contains(script, "payload?.server?.api_key") {
+		t.Error("[C3] saveConfig should capture payload?.server?.api_key before PUT")
+	}
+
+	// [H1 + H2] Index-based qB controls, recheck, delete_files, force retry.
+	if strings.Contains(script, "controlQB('${esc(") {
+		t.Error("[H1] inline hash string interpolation in controlQB onclick must be removed")
+	}
+	for _, needle := range []string{
+		"controlQBByIdx(${idx},'resume')",
+		"controlQBByIdx(${idx},'pause')",
+		"controlQBByIdx(${idx},'recheck')",
+		"controlQBByIdx(${idx},'delete',false)",
+		"controlQBByIdx(${idx},'delete',true)",
+		"该种子受防误删保护（尚未入库 Emby），确定要强制删除吗？",
+	} {
+		if !strings.Contains(script, needle) {
+			t.Errorf("[H1/H2] expected %q in script", needle)
+		}
+	}
+
+	// [H3] quickAction array handling + activeTab refresh.
+	if !strings.Contains(script, "Array.isArray(res)") {
+		t.Error("[H3] quickAction must handle Array.isArray(res)")
+	}
+	if !strings.Contains(script, "state.activeTab !== 'dashboard'") {
+		t.Error("[H3] quickAction must refresh active tab when not on dashboard")
+	}
+
+	// [H4] Config saving lock & sidebar bidirectional sync.
+	if !strings.Contains(script, "configSaving") {
+		t.Error("[H4] missing state.configSaving serialization lock")
+	}
+	if !strings.Contains(script, "syncSidebarTogglesFromConfig") {
+		t.Error("[H4] missing bidirectional sidebar toggle sync helper")
+	}
+
+	// [H5 + M10] CSS switch & span-2 layout.
+	if strings.Contains(markup, "rp-switch rp-field") {
+		t.Error("[H5] found broken 'rp-switch rp-field' class combination in HTML")
+	}
+	if !strings.Contains(htmlDoc, ".span-2 { grid-column: 1 / -1; }") {
+		t.Error("[H5] .span-2 must span full grid width (1 / -1)")
+	}
+	if !strings.Contains(htmlDoc, "position: relative;\n      display: inline-flex;\n      flex-direction: row;") {
+		t.Error("[H5] .rp-switch must set position: relative and flex-direction: row")
+	}
+
+	// [H6] searchMTeamFromCmd resets subtab and page.
+	if !strings.Contains(script, "switchMTeamSub('search')") {
+		t.Error("[H6] searchMTeamFromCmd must switch to 'search' subtab")
+	}
+
+	// [H7] Reset qb-add-modal.
+	if !strings.Contains(script, "function resetQBAddModal()") {
+		t.Error("[H7] missing resetQBAddModal()")
+	}
+
+	// [H8] Prevent 401 toast storm & avoid wiping open apikey-modal.
+	if !strings.Contains(script, "state.authPrompted") {
+		t.Error("[H8] missing state.authPrompted guard")
+	}
+	if !strings.Contains(script, "!el.classList.contains('open')") {
+		t.Error("[H8] openModal('apikey-modal') must not overwrite input when already open")
+	}
+
+	// [M1] Clipboard fallback.
+	if !strings.Contains(script, ".catch(() => prompt('请复制大包 RSS 链接:', url))") {
+		t.Error("[M1] copyLargePackRSS must catch clipboard writeText rejection")
+	}
+
+	// [M2] Deduplicated brush stats rendering.
+	if !strings.Contains(script, "function renderBrushStats(st)") {
+		t.Error("[M2] missing extracted renderBrushStats(st)")
+	}
+	if strings.Contains(script, "if (sub === 'tasks') { loadBrushStats(); loadBrushTasks(); }") {
+		t.Error("[M2] switchMTeamSub('tasks') still double-fetches /api/v1/brush/stats")
+	}
+
+	// [M3] Integer input attributes and Math.trunc.
+	if !strings.Contains(markup, `id="br-torrent-task-id" placeholder="按任务ID筛选" min="1" step="1"`) {
+		t.Error("[M3] #br-torrent-task-id must have min='1' step='1'")
+	}
+	if !strings.Contains(markup, `id="cfg-br-interval" step="1" min="60"`) {
+		t.Error("[M3] #cfg-br-interval must have step='1' min='60'")
+	}
+	if strings.Count(script, "Math.trunc") < 10 {
+		t.Errorf("[M3] expected Math.trunc for integer fields across searchMTeam/saveBrushTask/saveSubscription/collectConfigFromForm, found %d", strings.Count(script, "Math.trunc"))
+	}
+
+	// [M7] loadLargePacks summary & page reset.
+	if !strings.Contains(markup, `id="mt-keyword"`) || !strings.Contains(markup, `oninput="resetMTeamPage()"`) {
+		t.Error("[M7] #mt-keyword and #mt-cats must reset #mt-page on input")
+	}
+
+	// [M8 + M9] Episode formatting, non-media analysis, quarantine/message/unknown/organize_error.
+	for _, needle := range []string{
+		"function formatEpisodeTag(",
+		"a.is_media === false",
+		"a.reason",
+		"r.quarantine_path",
+		"未识别 ${res.unknown || 0}",
+		"t.organize_error",
+	} {
+		if !strings.Contains(script, needle) {
+			t.Errorf("[M8/M9] expected %q in script", needle)
+		}
+	}
+
+	// [M11 + M13 + M14 + L1-L9] Search/filter controls, themes, segmented overflow, Enter handlers.
+	for _, needle := range []string{
+		`id="emby-item-q"`,
+		`id="qb-filter-state"`,
+		`id="modal-apikey-input" placeholder="输入 API Key（无鉴权可留空）" onkeydown="if(event.key==='Enter')saveApiKeyModal()"`,
+		`id="qb-filter-cat" placeholder="分类" style="width:100px;" onkeydown="if(event.key==='Enter')loadQBTorrents()"`,
+		`id="org-parent" placeholder="例如：诛仙 第四季" onkeydown="if(event.key==='Enter')analyzePreview()"`,
+		"--rp-logo-dark: #89b4fa;",
+		"overflow-x: auto;",
+		"viewBox='0%200%2032%2032'",
+		`<rect x="40" y="244" width="240" height="60" rx="13" fill="var(--rp-logo-dark)"/>`,
+		"width: 22px;",
+	} {
+		if !strings.Contains(htmlDoc, needle) {
+			t.Errorf("[M11-L9] expected %q in index.html", needle)
+		}
+	}
+}
+
+func TestUIJavaScriptBehavior(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node binary not found in PATH; skipping JS behavioral tests")
+	}
+	_, markup, script := extractUIParts(t)
+
+	// Extract all element IDs from markup so our mock DOM pre-populates every element referenced by index.html.
+	idRe := regexp.MustCompile(`\bid="([^"]+)"`)
+	var ids []string
+	for _, m := range idRe.FindAllStringSubmatch(markup, -1) {
+		ids = append(ids, m[1])
+	}
+
+	harness := `
+const assert = require('assert');
+const vm = require('vm');
+const fs = require('fs');
+
+const allIds = ` + toJSStringArray(ids) + `;
+const scriptSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: (...c) => c.forEach(x => set.add(x)),
+    remove: (...c) => c.forEach(x => set.delete(x)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) { if (set.has(c)) set.delete(c); else set.add(c); }
+      else if (force) set.add(c);
+      else set.delete(c);
+    }
+  };
+}
+
+function makeEl(id) {
+  const attrs = {};
+  const listeners = {};
+  return {
+    id,
+    value: '',
+    checked: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    title: '',
+    className: '',
+    style: {},
+    dataset: {},
+    children: [],
+    offsetLeft: 0,
+    offsetWidth: 50,
+    offsetHeight: 32,
+    scrollTop: 0,
+    classList: makeClassList(),
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    getAttribute: (k) => attrs[k] ?? null,
+    appendChild: (c) => { return c; },
+    remove: () => {},
+    focus: () => {},
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 100, height: 32 }),
+    addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+    _listeners: listeners,
+    _attrs: attrs
+  };
+}
+
+const elements = {};
+for (const id of allIds) elements[id] = makeEl(id);
+elements['cfg-save-btn'].disabled = true;
+elements['mt-page'].value = '1';
+elements['org-dry-run'].checked = true;
+
+const toasts = [];
+elements['toast-container'].appendChild = (el) => { toasts.push({ text: el.textContent, cls: el.className }); };
+
+const storage = new Map();
+const localStorage = {
+  getItem: (k) => storage.has(k) ? storage.get(k) : null,
+  setItem: (k, v) => storage.set(k, String(v)),
+  removeItem: (k) => storage.delete(k)
+};
+
+const docListeners = {};
+const document = {
+  hidden: false,
+  documentElement: { setAttribute: () => {} },
+  getElementById: (id) => elements[id] || null,
+  createElement: (tag) => makeEl(tag),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+};
+
+let nextTimerId = 1;
+const activeTimers = new Map();
+function mockSetTimeout(fn, delay) {
+  const id = nextTimerId++;
+  activeTimers.set(id, { fn, delay });
+  return id;
+}
+function mockClearTimeout(id) {
+  activeTimers.delete(id);
+}
+
+let fetchHandler = async (url, opts) => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
+const fetchCalls = [];
+async function fetch(url, opts) {
+  fetchCalls.push({ url, opts });
+  return fetchHandler(url, opts);
+}
+
+const confirmResponses = [];
+const confirmPrompts = [];
+function confirm(msg) {
+  confirmPrompts.push(msg);
+  return confirmResponses.length ? confirmResponses.shift() : true;
+}
+
+const promptCalls = [];
+function prompt(msg, val) {
+  promptCalls.push({ msg, val });
+  return val;
+}
+
+let clipboardShouldReject = false;
+const navigator = {
+  clipboard: {
+    writeText: (txt) => clipboardShouldReject ? Promise.reject(new Error('denied')) : Promise.resolve()
+  }
+};
+
+const ctx = {
+  console, Math, Number, String, Array, Object, Boolean, Date, JSON, Error, RegExp, Promise,
+  URLSearchParams, encodeURIComponent,
+  setTimeout: mockSetTimeout,
+  clearTimeout: mockClearTimeout,
+  requestAnimationFrame: () => 0,
+  document,
+  localStorage,
+  location: { origin: 'http://localhost:3000' },
+  window: {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {}
+  },
+  navigator,
+  fetch,
+  confirm,
+  prompt
+};
+vm.createContext(ctx);
+vm.runInContext(scriptSrc, ctx);
+const state = vm.runInContext('state', ctx);
+
+(async () => {
+  // Helper to reset recorded calls & toasts
+  const resetLogs = () => { toasts.length = 0; fetchCalls.length = 0; confirmPrompts.length = 0; promptCalls.length = 0; };
+
+  // 1. [C1] loadQBStatus reads transfer_info
+  resetLogs();
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({
+      code: 0,
+      data: { version: 'v4.6', transfer_info: { dl_info_speed: 2048, up_info_speed: 1048576 }, counts: { downloading: 1, seeding: 2, total: 5 } }
+    })
+  });
+  await ctx.loadQBStatus();
+  assert.strictEqual(elements['qb-tele-dl'].textContent, '2.00 KB/s', 'C1 dl speed');
+  assert.strictEqual(elements['qb-tele-up'].textContent, '1.00 MB/s', 'C1 up speed');
+  assert.strictEqual(elements['qb-tele-cnt'].textContent, '3 / 5', 'C1 counts');
+
+  // 2. [C2] saveConfig & switchCfgPanel('json') blocked when !state.configObj
+  resetLogs();
+  state.configObj = null;
+  ctx.syncConfigSaveBtn();
+  assert.strictEqual(elements['cfg-save-btn'].disabled, true, 'C2 save button disabled');
+  ctx.switchCfgPanel('json');
+  assert.strictEqual(state.cfgPanel, 'server', 'C2 refused switch to json');
+  assert(toasts.some(x => x.text.includes('配置尚未加载')), 'C2 toast on switchCfgPanel');
+  resetLogs();
+  await ctx.saveConfig();
+  assert.strictEqual(fetchCalls.length, 0, 'C2 saveConfig must not send PUT');
+  assert(toasts.some(x => x.text.includes('配置尚未加载')), 'C2 toast on saveConfig');
+
+  // 3. [C3] saveConfig syncs apiKey (set, keep on ***, clear on "")
+  resetLogs();
+  state.configObj = { server: { host: '0.0.0.0', port: 3000, api_key: '***' }, brush: { enabled: true }, organizer: { qb_completed_sync_enabled: false } };
+  ctx.fillConfigForm(state.configObj);
+  ctx.syncConfigSaveBtn();
+  elements['cfg-srv-apikey'].value = 'secret-new';
+  elements['cfg-srv-port'].value = '3000.9';
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/config' && opts.method === 'PUT') {
+      const sent = JSON.parse(opts.body);
+      assert.strictEqual(sent.server.port, 3000, 'M3 port truncated');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: Object.assign({}, sent, { server: Object.assign({}, sent.server, { api_key: '***' }) }) }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { modules: { brush: true }, brush: { active_tasks: 2 }, organizer: { qb_auto_organize: false } } }) };
+  };
+  await ctx.saveConfig();
+  assert.strictEqual(state.apiKey, 'secret-new', 'C3 updated state.apiKey');
+  assert.strictEqual(localStorage.getItem('velabox_api_key'), 'secret-new', 'C3 updated localStorage');
+  // Submit with '***' preserves existing key
+  elements['cfg-srv-apikey'].value = '***';
+  await ctx.saveConfig();
+  assert.strictEqual(state.apiKey, 'secret-new', 'C3 *** preserves apiKey');
+  // Submit with '' clears key
+  elements['cfg-srv-apikey'].value = '';
+  await ctx.saveConfig();
+  assert.strictEqual(state.apiKey, '', 'C3 empty clears state.apiKey');
+  assert.strictEqual(localStorage.getItem('velabox_api_key'), null, 'C3 empty removes localStorage key');
+
+  // 4. [H1 + H2] loadQBTorrents stores qbTorrents, index-based controlQBByIdx, protected force retry
+  resetLogs();
+  const weirdHash = "abc'\"\\123";
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/qb/torrents?')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [{ hash: weirdHash, name: 'Test', state: 'downloading', progress: 0.5, dlspeed: 0, upspeed: 0, ratio: 1, size: 100 }] }) };
+    }
+    if (url.includes('/delete')) {
+      const b = JSON.parse(opts.body);
+      if (!b.force) {
+        return { ok: false, status: 502, text: async () => JSON.stringify({ code: 502, message: 'torrent is protected from deletion' }) };
+      }
+      assert.strictEqual(b.delete_files, true, 'H2 delete_files preserved on force retry');
+      assert.strictEqual(b.force, true, 'H2 force true on retry');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  elements['qb-filter-state'].value = 'downloading';
+  await ctx.loadQBTorrents();
+  assert(fetchCalls[0].url.includes('state=downloading'), 'M11 state filter sent');
+  assert(!elements['qb-torrents-body'].innerHTML.includes(weirdHash), 'H1 hash not interpolated into HTML onclick');
+  assert(elements['qb-torrents-body'].innerHTML.includes("controlQBByIdx(0,'recheck')"), 'H2 recheck button rendered');
+  assert(elements['qb-torrents-body'].innerHTML.includes("controlQBByIdx(0,'delete',true)"), 'H2 delete with files rendered');
+  confirmResponses.push(true, true); // 1st: delete confirm, 2nd: force protected confirm
+  await ctx.controlQBByIdx(0, 'delete', true);
+  assert.strictEqual(confirmPrompts.length, 2, 'H2 prompted twice for protected torrent');
+  assert(confirmPrompts[1].includes('防误删保护'), 'H2 protected prompt shown');
+  assert(fetchCalls.some(c => c.url === '/api/v1/qb/status'), 'M6 controlQB refreshed loadQBStatus');
+
+  // 5. [H3] quickAction handles array response
+  resetLogs();
+  state.activeTab = 'subscribe';
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/subscriptions/search-all') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: [
+            { status: 'downloaded', downloaded: 2 },
+            { status: 'no_match', downloaded: 0 },
+            { status: 'error', downloaded: 0 }
+          ]
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.quickAction('/api/v1/subscriptions/search-all', '全部订阅搜种完成');
+  assert(elements['dash-action-result'].innerHTML.includes('总数: <strong>3</strong>'), 'H3 array total');
+  assert(elements['dash-action-result'].innerHTML.includes('已推送: <strong>2</strong>'), 'H3 array pushed');
+  assert(elements['dash-action-result'].innerHTML.includes('异常: <strong>1</strong>'), 'H3 array errors');
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/subscriptions')), 'H3 refreshed active tab');
+
+  // 6. [H4] toggleSidebarFlag serializes via configSaving, syncs configObj/form/json, and loadDashboard shows 已暂停
+  resetLogs();
+  let resolveSlowGet;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/config' && (!opts || !opts.method || opts.method === 'GET')) {
+      await new Promise(r => { resolveSlowGet = r; });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { brush: { enabled: false }, organizer: { qb_completed_sync_enabled: true } } }) };
+    }
+    if (url === '/api/v1/config' && opts.method === 'PUT') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: JSON.parse(opts.body) }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { modules: { brush: true }, brush: { active_tasks: 1 }, organizer: { qb_auto_organize: true } } }) };
+  };
+  const p1 = ctx.toggleSidebarFlag('brush');
+  const p2 = ctx.toggleSidebarFlag('organizer'); // should be dropped by configSaving lock
+  resolveSlowGet();
+  await Promise.all([p1, p2]);
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/config' && c.opts && c.opts.method === 'PUT').length, 1, 'H4 configSaving serialized rapid toggle clicks');
+  assert.strictEqual(state.configObj.brush.enabled, true, 'H4 configObj updated');
+  assert.strictEqual(elements['cfg-br-enabled'].checked, true, 'H4 config form synced');
+  assert(elements['cfg-json-text'].value.includes('"enabled": true'), 'H4 config json synced');
+
+  resetLogs();
+  elements['nav-qb-cnt'].textContent = '9';
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({
+      code: 0,
+      data: {
+        uptime_sec: 120,
+        modules: { brush: false },
+        brush: { active_tasks: 0, task_count: 1 },
+        qb: { connected: false, error: 'connection refused' },
+        emby: { connected: false, error: 'bad api key' },
+        organizer: { qb_auto_organize: false }
+      }
+    })
+  });
+  await ctx.loadDashboard();
+  assert.strictEqual(elements['quick-brush-sub'].textContent, '已暂停', 'H4 !mods.brush shows 已暂停');
+  assert.strictEqual(elements['stat-qb-meta'].textContent, 'connection refused', 'L dashboard qb error');
+  assert.strictEqual(elements['stat-emby-meta'].textContent, 'bad api key', 'L dashboard emby error');
+  assert.strictEqual(elements['nav-qb-cnt'].textContent, '0', 'L nav-qb-cnt reset on disconnect');
+
+  // 7. [H6] searchMTeamFromCmd switches to search subtab and resets mt-page to 1
+  resetLogs();
+  state.mteamSub = 'tasks';
+  elements['mt-page'].value = '5';
+  elements['cmd-input'].value = 'Dune';
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [], total: 0 } }) });
+  ctx.searchMTeamFromCmd();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(state.mteamSub, 'search', 'H6 switched to search subtab');
+  assert.strictEqual(elements['mt-page'].value, '1', 'H6 reset mt-page to 1');
+  assert.strictEqual(elements['mt-keyword'].value, 'Dune', 'H6 keyword filled');
+
+  // 8. [H7] openModal('qb-add-modal') resets fields
+  elements['qb-add-url'].value = 'magnet:?dirty';
+  elements['qb-add-title'].value = 'Dirty';
+  elements['qb-add-type'].value = 'anime';
+  elements['qb-add-brush'].checked = true;
+  ctx.openModal('qb-add-modal');
+  assert.strictEqual(elements['qb-add-url'].value, '', 'H7 url reset');
+  assert.strictEqual(elements['qb-add-title'].value, '', 'H7 title reset');
+  assert.strictEqual(elements['qb-add-type'].value, 'movie', 'H7 type reset');
+  assert.strictEqual(elements['qb-add-brush'].checked, false, 'H7 brush reset');
+
+  // 9. [H8] Parallel 401s emit only 1 auth toast and do not overwrite open apikey input
+  resetLogs();
+  state.authPrompted = false;
+  elements['apikey-modal'].classList.remove('open');
+  fetchHandler = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ code: 401, message: 'unauthorized' }) });
+  await Promise.allSettled([
+    ctx.loadDashboard(),
+    ctx.loadBrushTasks(),
+    ctx.loadSubscriptions(),
+    ctx.loadOrganizeRecords(),
+    ctx.loadConfig(),
+    ctx.loadQBTasks()
+  ]);
+  assert.strictEqual(toasts.length, 1, 'H8 only 1 auth toast across 6 parallel 401s, got: ' + JSON.stringify(toasts));
+  elements['modal-apikey-input'].value = 'user-typing';
+  ctx.openModal('apikey-modal');
+  assert.strictEqual(elements['modal-apikey-input'].value, 'user-typing', 'H8 openModal does not wipe open apikey input');
+  ctx.closeModal('apikey-modal');
+  assert.strictEqual(state.authPrompted, false, 'H8 closeModal resets authPrompted');
+
+  // 10. [M1] copyLargePackRSS clipboard rejection falls back to prompt
+  resetLogs();
+  clipboardShouldReject = true;
+  ctx.copyLargePackRSS();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(promptCalls.length, 1, 'M1 clipboard catch fallback to prompt');
+
+  // 11. [M2] switchMTeamSub('tasks') fetches /api/v1/brush/stats only ONCE
+  resetLogs();
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
+  ctx.switchMTeamSub('tasks');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/brush/stats').length, 1, 'M2 brush/stats fetched exactly once');
+
+  // 12. [M5] Partial errors surfaced in runBrushTask, searchOneSub, loadEmbyItems
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url.includes('/brush/tasks/1/run')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { fetched: 5, added: 1, errors: ['qb timeout'] } }) };
+    }
+    if (url.includes('/subscriptions/2/search')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'error', message: 'mteam 502' } }) };
+    }
+    if (url.startsWith('/api/v1/emby/items')) {
+      return { ok: false, status: 500, text: async () => JSON.stringify({ code: 500, message: 'db error' }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.runBrushTask(1);
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('qb timeout')), 'M5 runBrushTask surfaces errors');
+  resetLogs();
+  await ctx.searchOneSub(2);
+  assert(toasts.some(x => x.cls.includes('err') && x.text.includes('mteam 502')), 'M5 searchOneSub error toast');
+  resetLogs();
+  await ctx.loadEmbyItems();
+  assert(elements['emby-items-body'].innerHTML.includes('加载 Emby 索引失败'), 'M5 loadEmbyItems renders error');
+  assert(toasts.some(x => x.cls.includes('err')), 'M5 loadEmbyItems toasts error');
+
+  // 13. [M8 + M9] formatEpisodeTag, analyzePreview, loadOrganizeRecords, runOrganize, loadQBTasks
+  assert.strictEqual(ctx.formatEpisodeTag(1, 0, 0), 'S01', 'M8 omits E00');
+  assert.strictEqual(ctx.formatEpisodeTag(2, 1, 2), 'S02E01-E02', 'M8 range E01-E02');
+  assert.strictEqual(ctx.formatEpisodeTag(0, 0, 0), '', 'M8 empty when 0');
+  resetLogs();
+  elements['org-filename'].value = 'Sample.mkv';
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({
+      code: 0,
+      data: { analysis: { is_media: false, media_type: 'tv', title: 'Sample', season: 0, episode: 0, reason: 'sample video ignored' }, target_path: '' }
+    })
+  });
+  await ctx.analyzePreview();
+  assert(elements['pv-badges'].innerHTML.includes('非媒体文件'), 'M8 non-media badge');
+  assert(elements['pv-kvs'].innerHTML.includes('sample video ignored'), 'M8 reason displayed');
+
+  resetLogs();
+  elements['org-filename'].value = 'Show.Pack.mkv';
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    text: async () => JSON.stringify({
+      code: 0,
+      data: { analysis: { is_media: true, media_type: 'tv', title: 'MyShow', season: 0, episode: 0 }, target_path: '/media/tv/MyShow' }
+    })
+  });
+  await ctx.analyzePreview();
+  assert(!elements['pv-kvs'].innerHTML.includes('>电影<'), 'M8 tv with season=0 must not display 电影');
+
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/organizer/records')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [{ created_at: '2026-01-01T00:00:00Z', source_type: 'qb', title: 'X', season: 1, episode: 0, status: 'failed', source_path: '/src', target_path: '', quarantine_path: '/quar/x', message: 'disk full' }] }) };
+    }
+    if (url.startsWith('/api/v1/qb/tasks')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [{ name: 'T1', source: 'manual', progress: 1, state: 'uploading', organized: false, protected: true, organize_error: 'permission denied' }] }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { run_id: 'r1', scanned: 3, organized: 1, skipped: 0, quarantined: 1, unknown: 2, ai_calls: 1, failed: 0 } }) };
+  };
+  await ctx.loadOrganizeRecords();
+  assert(elements['org-records-body'].innerHTML.includes('/quar/x'), 'M9 quarantine_path shown');
+  assert(elements['org-records-body'].innerHTML.includes('disk full'), 'M9 message shown');
+  assert(!elements['org-records-body'].innerHTML.includes('S01E00'), 'M8 record omits E00');
+  await ctx.loadQBTasks();
+  assert(elements['qb-tasks-body'].innerHTML.includes('permission denied'), 'M9 organize_error shown');
+  await ctx.runOrganize('qb');
+  assert(elements['org-run-summary'].innerHTML.includes('未识别 2'), 'M9 unknown count shown');
+
+  // 14. [L] api() does not mutate opts.body; closeModal resets editing IDs
+  resetLogs();
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ok: true } }) });
+  const callerOpts = { method: 'POST', body: { hello: 'world' } };
+  await ctx.api('/api/v1/test', callerOpts);
+  assert.strictEqual(typeof callerOpts.body, 'object', 'L api() must not mutate opts.body');
+  state.editingBrushTaskId = 42;
+  state.editingSubId = 99;
+  ctx.closeModal('brush-modal');
+  ctx.closeModal('sub-add-modal');
+  assert.strictEqual(state.editingBrushTaskId, null, 'L closeModal resets editingBrushTaskId');
+  assert.strictEqual(state.editingSubId, null, 'L closeModal resets editingSubId');
+
+  // 15. Emby AI Library Audit: missing series, M-Team supplement, untagged education grouping & tag/organize actions
+  resetLogs();
+  elements['audit-opt-sync'].checked = true;
+  elements['audit-opt-mteam'].checked = true;
+  elements['edu-dry-run'].checked = true;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/emby/analysis/run' && opts.method === 'POST') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            id: 'audit-ui-1',
+            finished_at: '2026-11-22T12:00:00Z',
+            summary: {
+              total_items: 10, movie_count: 5, series_count: 2, complete_series_count: 1,
+              missing_series_count: 1, missing_season_count: 1, missing_episode_count: 3,
+              education_item_count: 3, education_group_count: 1, education_untagged_count: 3,
+              mteam_checked_count: 1, mteam_available_count: 1, used_ai: true, used_tmdb: true,
+              headline: '发现 1 部剧集缺集，3 项无 Tag 教育资源',
+              narrative: '《诛仙》缺失 3 集，馒头可一键补充；《新概念英语第一册》已按标题归组。',
+              recommendations: ['通过馒头补充《诛仙》', '为无 Tag 教育资源写入 Emby Tag']
+            },
+            missing_series: [{
+              emby_item_id: 'ser-1', title: '诛仙', year: '2022', media_type: 'anime',
+              tmdb_id: '206484', library_name: '动漫', existing_episodes: 10, missing_total: 3,
+              missing_summary: 'S01 缺 E03, E05-E06', analysis_source: 'tmdb',
+              seasons: [{ season: 1, expected_episodes: 13, missing_episodes: [3, 5, 6] }],
+              mteam_checked: true, mteam_available: true, mteam_message: '馒头找到 1 个可用种子',
+              mteam_candidates: [{ torrent_id: '9001', title: 'Jade.Dynasty.S01.Complete', size: 1073741824, seeders: 30, free: true, match_note: 'S01 全季包' }]
+            }],
+            education_groups: [{
+              group_key: '新概念英语第一册', title: '新概念英语第一册', subject: '语言学习', stage: '通用',
+              suggested_tags: ['教育', '语言学习', '新概念英语第一册'],
+              suggested_folder: '语言学习/新概念英语第一册',
+              item_count: 3, episode_count: 3, missing_tag_count: 3,
+              items: [{ emby_item_id: 'edu-1', title: '新概念英语第一册 第01课', item_type: 'Video', existing_tags: [], missing_tags: true, detect_method: 'ai', path: '/edu/01.mp4' }]
+            }]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/emby/analysis/supplement') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'downloaded', subscription_id: 12, downloaded: 1, message: '已通过馒头推送 1 个种子' } }) };
+    }
+    if (url === '/api/v1/emby/analysis/education/tag') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { dry_run: true, total: 3, applied: 3, failed: 0, items: [{ title: '新概念英语第一册 第01课', status: 'dry_run', tags: ['教育', '语言学习'] }] } }) };
+    }
+    if (url === '/api/v1/emby/analysis/education/organize') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { dry_run: true, education_root: '/media/education', scanned: 3, organized: 3, skipped: 0, failed: 0, items: [{ source_path: '/edu/01.mp4', target_path: '/media/education/语言学习/新概念英语第一册/01.mp4', status: 'dry_run' }] } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.runEmbyAudit();
+  assert(elements['audit-headline'].textContent.includes('发现 1 部剧集缺集'), 'Emby audit headline rendered');
+  assert(elements['audit-missing-body'].innerHTML.includes('诛仙'), 'Emby audit missing series rendered');
+  assert(elements['audit-missing-body'].innerHTML.includes('通过馒头补充'), 'M-Team supplement button rendered');
+  assert.strictEqual(state.auditEduDirty, true, 'Education pane deferred while missing subtab active');
+
+  ctx.openMissingCandidatesByIdx(0);
+  assert(elements['audit-mt-cands-body'].innerHTML.includes('Jade.Dynasty.S01.Complete'), 'M-Team candidate modal rendered');
+  await ctx.downloadAuditCandidateByIdx(0);
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/analysis/supplement'), 'Candidate download calls supplement API');
+
+  // Switching to education subtab renders deferred education groups without extra fetch
+  const callsBeforeEduSwitch = fetchCalls.length;
+  ctx.switchEmbySub('education');
+  assert.strictEqual(fetchCalls.length, callsBeforeEduSwitch, 'switchEmbySub(education) renders deferred report without extra fetch');
+  assert.strictEqual(state.auditEduDirty, false, 'Education pane marked clean after lazy render');
+  assert(elements['audit-edu-groups'].innerHTML.includes('新概念英语第一册'), 'Education title group rendered');
+  assert(elements['audit-edu-groups'].innerHTML.includes('3 项无 Tag'), 'Untagged count badge rendered');
+
+  await ctx.applyEduTagsByIdx(0);
+  assert(elements['edu-action-summary'].innerHTML.includes('预计写入 3'), 'Education tag dry-run summary rendered');
+  await ctx.organizeEduByIdx(0);
+  assert(elements['edu-action-summary'].innerHTML.includes('/media/education'), 'Education organize dry-run summary rendered');
+  state.embySub = 'missing';
+
+  // Verify AI timeout/retries/proxy fields round-trip in config form
+  state.configObj = { ai: { enabled: true, api_url: 'https://example.invalid/v1', api_key: '***', model: 'demo', timeout_seconds: 60, max_retries: 2, proxy: 'http://127.0.0.1:7890' } };
+  ctx.fillConfigForm(state.configObj);
+  assert.strictEqual(String(elements['cfg-ai-timeout'].value), '60', 'cfg-ai-timeout filled');
+  assert.strictEqual(String(elements['cfg-ai-retries'].value), '2', 'cfg-ai-retries filled');
+  assert.strictEqual(elements['cfg-ai-proxy'].value, 'http://127.0.0.1:7890', 'cfg-ai-proxy filled');
+  elements['cfg-ai-timeout'].value = '90';
+  elements['cfg-ai-retries'].value = '3';
+  elements['cfg-ai-proxy'].value = '';
+  const collectedCfg = ctx.collectConfigFromForm();
+  assert.strictEqual(collectedCfg.ai.timeout_seconds, 90, 'cfg-ai-timeout collected');
+  assert.strictEqual(collectedCfg.ai.max_retries, 3, 'cfg-ai-retries collected');
+  assert.strictEqual(collectedCfg.ai.proxy, '', 'cfg-ai-proxy collected');
+
+  // 16. Pagination behavior: server-paged endpoints, single-request stats, client-paged audit global index preservation
+  resetLogs();
+  state.pagers.embyItems.page = 1;
+  state.pagers.embyItems.pageSize = 20;
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/emby/items?')) {
+      const u = new URL('http://localhost' + url);
+      const p = Number(u.searchParams.get('page') || 1);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 'e-' + p, name: 'Film Page ' + p, item_type: 'Movie', year: '2025', episodes: [], tags: ['4K'] }],
+            total: 45, page: p, page_size: 20, total_pages: 3
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 10, title: 'SubPage1', media_type: 'movie', state: 'active', source: 'manual' }],
+            total: 25, page: 1, page_size: 20, total_pages: 2,
+            stats: { total: 40, active: 25, completed: 12, paused: 3 }
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.loadEmbyItems();
+  assert(elements['emby-items-body'].innerHTML.includes('Film Page 1'), 'Emby items page 1 rendered');
+  assert(elements['emby-items-pager'].innerHTML.includes('共 <strong>45</strong> 条'), 'Emby pager shows total 45');
+  assert(elements['emby-items-pager'].innerHTML.includes("goPagerPage('embyItems',2)"), 'Emby pager page 2 button rendered');
+  ctx.goPagerPage('embyItems', 2);
+  await new Promise(r => setImmediate(r));
+  assert(elements['emby-items-body'].innerHTML.includes('Film Page 2'), 'Emby items navigated to page 2');
+
+  resetLogs();
+  elements['sub-state-filter'].value = 'active';
+  await ctx.loadSubscriptions();
+  assert.strictEqual(fetchCalls.filter(c => c.url.startsWith('/api/v1/subscriptions?')).length, 1, 'Subscriptions paged loads stats in 1 request');
+  assert.strictEqual(elements['sub-stat-active'].textContent, 25, 'Subscription active stat populated from paged stats');
+  assert(elements['sub-stat-total-meta'].textContent.includes('总订阅 40'), 'Subscription total stat populated from paged stats');
+
+  // Client-side pagination on Emby missing series preserves global idx on page 2
+  const manyMissing = Array.from({ length: 25 }, (_, i) => ({
+    emby_item_id: 'ms-' + i, title: 'Series #' + i, media_type: 'tv',
+    missing_summary: 'S01 缺 E01', existing_episodes: 5, missing_total: 1,
+    seasons: [{ season: 1, expected_episodes: 6, missing_episodes: [1] }]
+  }));
+  state.embyAuditReport = { id: 'rep-big', summary: {}, missing_series: manyMissing, education_groups: [] };
+  elements['audit-missing-filter'].value = 'all';
+  state.pagers.auditMiss.page = 1;
+  state.pagers.auditMiss.pageSize = 10;
+  ctx.renderAuditMissing(true);
+  assert(elements['audit-missing-body'].innerHTML.includes('Series #0'), 'Audit missing page 1 has #0');
+  assert(!elements['audit-missing-body'].innerHTML.includes('Series #10'), 'Audit missing page 1 stops before #10');
+  ctx.goPagerPage('auditMiss', 2);
+  assert(elements['audit-missing-body'].innerHTML.includes('Series #10'), 'Audit missing page 2 has #10');
+  assert(elements['audit-missing-body'].innerHTML.includes("supplementMissingByIdx(10, 'subscribe_only')"), 'Audit missing page 2 uses global idx 10');
+
+  // 17. Performance optimizations: deduplicated audit poll, lazy sub-tabs, reqSeq guard, debounced edu search, summary_only sync
+  // 17a. Deduplicated scheduleEmbyAuditPoll + visibilitychange + in-flight poll guard
+  resetLogs();
+  activeTimers.clear();
+  state.activeTab = 'emby';
+  state.embyAuditRunning = true;
+  document.hidden = false;
+  ctx.scheduleEmbyAuditPoll(2000);
+  const firstPollTimer = state.embyAuditPollTimer;
+  assert(firstPollTimer !== null, 'scheduleEmbyAuditPoll registers timer on emby tab');
+  ctx.scheduleEmbyAuditPoll(2000);
+  assert.notStrictEqual(state.embyAuditPollTimer, firstPollTimer, 'second scheduleEmbyAuditPoll replaces prior timer');
+  assert(!activeTimers.has(firstPollTimer), 'prior poll timer cleared');
+  assert.strictEqual(activeTimers.size, 1, 'exactly 1 active poll timer after multiple schedule calls');
+
+  // Hidden document cancels timer, visibilitychange back to visible reschedules
+  document.hidden = true;
+  (docListeners['visibilitychange'] || []).forEach(fn => fn());
+  assert.strictEqual(state.embyAuditPollTimer, null, 'document hidden stops audit poll timer');
+  assert.strictEqual(activeTimers.size, 0, 'no active timers while hidden');
+  document.hidden = false;
+  (docListeners['visibilitychange'] || []).forEach(fn => fn());
+  assert(state.embyAuditPollTimer !== null, 'visibilitychange to visible resumes audit poll timer');
+
+  // Switching away from emby tab stops audit poll timer
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
+  ctx.switchTab('mteam');
+  assert.strictEqual(state.embyAuditPollTimer, null, 'switching away from emby stops audit poll timer');
+
+  // Overlapping in-flight pollEmbyAuditStatus guard
+  resetLogs();
+  state.activeTab = 'emby';
+  state.embyAuditRunning = true;
+  state.embyAuditPolling = false;
+  let resolvePoll;
+  fetchHandler = async () => {
+    await new Promise(r => { resolvePoll = r; });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { running: true, phase: 'working' } }) };
+  };
+  const pollP1 = ctx.pollEmbyAuditStatus();
+  const pollP2 = ctx.pollEmbyAuditStatus(); // should return immediately due to embyAuditPolling guard
+  resolvePoll();
+  await Promise.all([pollP1, pollP2]);
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/emby/analysis/status').length, 1, 'overlapping pollEmbyAuditStatus only sends 1 fetch');
+  ctx.stopEmbyAuditPoll();
+  state.embyAuditRunning = false;
+
+  // 17b. Lazy sub-tab loading & no /healthz spam on tab switch
+  resetLogs();
+  state.activeTab = 'mteam';
+  state.mteamSub = 'search';
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
+  ctx.refreshCurrentTab();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.length, 0, 'refreshCurrentTab on mteam/search fires 0 unnecessary requests (no /healthz, no brush tasks/stats)');
+
+  resetLogs();
+  state.activeTab = 'emby';
+  state.embySub = 'missing';
+  ctx.loadEmbyTab();
+  await new Promise(r => setImmediate(r));
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'loadEmbyTab on missing subtab skips /api/v1/emby/items');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'loadEmbyTab on missing subtab skips /api/v1/organizer/records');
+  resetLogs();
+  ctx.switchEmbySub('items');
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'switchEmbySub(items) lazy-loads /api/v1/emby/items');
+  resetLogs();
+  ctx.switchEmbySub('records');
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'switchEmbySub(records) lazy-loads /api/v1/organizer/records');
+
+  // 17c. summary_only=true in syncEmby and qbAction('/api/v1/qb/sync')
+  resetLogs();
+  state.embySub = 'missing';
+  await ctx.syncEmby();
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/sync?summary_only=true'), 'syncEmby uses summary_only=true');
+  resetLogs();
+  await ctx.qbAction('/api/v1/qb/sync', '同步完成');
+  assert(fetchCalls.some(c => c.url === '/api/v1/qb/sync?summary_only=true'), 'qbAction rewrites /api/v1/qb/sync to summary_only=true');
+
+  // 17d. reqSeq stale out-of-order response protection on paginated loader
+  resetLogs();
+  let resolveSlowPage1;
+  fetchHandler = async (url) => {
+    const u = new URL('http://localhost' + url);
+    const p = Number(u.searchParams.get('page') || 1);
+    if (p === 1) {
+      await new Promise(r => { resolveSlowPage1 = r; });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [{ id: 'stale-1', name: 'STALE PAGE 1', item_type: 'Movie', episodes: [], tags: [] }], total: 40, page: 1, page_size: 20, total_pages: 2 } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [{ id: 'fresh-2', name: 'FRESH PAGE 2', item_type: 'Movie', episodes: [], tags: [] }], total: 40, page: 2, page_size: 20, total_pages: 2 } }) };
+  };
+  state.pagers.embyItems.page = 1;
+  const req1 = ctx.loadEmbyItems(true);
+  state.pagers.embyItems.page = 2;
+  const req2 = ctx.loadEmbyItems(true);
+  await req2;
+  assert(elements['emby-items-body'].innerHTML.includes('FRESH PAGE 2'), 'page 2 rendered immediately');
+  resolveSlowPage1();
+  await req1;
+  assert(elements['emby-items-body'].innerHTML.includes('FRESH PAGE 2'), 'reqSeq kept FRESH PAGE 2 after slow page 1 resolved');
+  assert(!elements['emby-items-body'].innerHTML.includes('STALE PAGE 1'), 'reqSeq discarded STALE PAGE 1 response');
+
+  // 17e. Debounced edu search + lazy g._hay computation
+  activeTimers.clear();
+  state.embySub = 'missing';
+  const eduReport = {
+    id: 'rep-edu-deb',
+    summary: { education_group_count: 2 },
+    missing_series: [],
+    education_groups: [
+      { group_key: 'k1', title: '高等数学微积分', subject: '数学', suggested_tags: ['数学'], items: [{ title: '第01讲' }], item_count: 1, missing_tag_count: 1 },
+      { group_key: 'k2', title: '英语口语训练', subject: '语言', suggested_tags: ['英语'], items: [{ title: 'Lesson 1' }], item_count: 1, missing_tag_count: 1 }
+    ]
+  };
+  state.embyAuditReport = eduReport;
+  ctx.renderEmbyAudit(eduReport);
+  assert.strictEqual(eduReport.education_groups[0]._hay, undefined, 'renderEmbyAudit does NOT eagerly build g._hay');
+  assert.strictEqual(state.auditEduDirty, true, 'renderEmbyAudit defers hidden education pane');
+  elements['edu-search-q'].value = '微积分';
+  ctx.debouncedRenderAuditEdu();
+  const firstEduTimerCount = activeTimers.size;
+  ctx.debouncedRenderAuditEdu(); // cancels previous debounce timer
+  assert.strictEqual(firstEduTimerCount, 1, 'debounce schedules 1 timer');
+  assert.strictEqual(activeTimers.size, 1, 'second keystroke replaces debounce timer');
+  // Execute the single pending debounce callback
+  const pendingTimers = Array.from(activeTimers.values());
+  activeTimers.clear();
+  pendingTimers.forEach(t => t.fn());
+  assert(typeof eduReport.education_groups[0]._hay === 'string' && eduReport.education_groups[0]._hay.includes('微积分'), 'g._hay computed lazily on first education filter');
+  assert(elements['audit-edu-groups'].innerHTML.includes('高等数学微积分'), 'debounced edu search rendered matching group');
+  assert(!elements['audit-edu-groups'].innerHTML.includes('英语口语训练'), 'debounced edu search filtered out non-matching group');
+  elements['edu-search-q'].value = '';
+
+  // 18. Round 2 UI Performance: dashboardDirty 10s cache + reqSeq, lazy subscribe panes, lazy concurrent EmbyAudit, in-place toggles
+  // 18a. dashboardDirty + dashboardLoadedAt 10s skip & nextReqSeq('dashboard') stale-response guard
+  resetLogs();
+  state.activeTab = 'dashboard';
+  state.dashboardDirty = true;
+  state.dashboardLoadedAt = 0;
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/dashboard') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { uptime_sec: 300, modules: { brush: true }, brush: { active_tasks: 1, task_count: 1 }, qb: { connected: true, synced_tasks: 5 }, organizer: { qb_auto_organize: true } } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.loadDashboard();
+  assert.strictEqual(state.dashboardDirty, false, 'loadDashboard clears dashboardDirty');
+  assert(state.dashboardLoadedAt > 0, 'loadDashboard records dashboardLoadedAt');
+
+  resetLogs();
+  ctx.switchTab('mteam');
+  resetLogs();
+  ctx.switchTab('dashboard');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/dashboard').length, 0, 'switchTab(dashboard) within 10s skips /api/v1/dashboard when clean');
+
+  state.dashboardDirty = true;
+  resetLogs();
+  ctx.switchTab('dashboard');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/dashboard').length, 1, 'switchTab(dashboard) reloads when dashboardDirty=true');
+
+  // Stale dashboard response discarded by nextReqSeq('dashboard')
+  resetLogs();
+  let resolveSlowDash;
+  let dashCallNo = 0;
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/dashboard') {
+      dashCallNo++;
+      if (dashCallNo === 1) {
+        await new Promise(r => { resolveSlowDash = r; });
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { uptime_sec: 10, qb: { connected: true, synced_tasks: 111 } } }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { uptime_sec: 20, qb: { connected: true, synced_tasks: 222 } } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  const dashP1 = ctx.loadDashboard();
+  const dashP2 = ctx.loadDashboard();
+  await dashP2;
+  assert.strictEqual(String(elements['nav-qb-cnt'].textContent), '222', 'fresh dashboard rendered');
+  resolveSlowDash();
+  await dashP1;
+  assert.strictEqual(String(elements['nav-qb-cnt'].textContent), '222', 'stale dashboard response ignored by reqSeq');
+
+  // 18b. Lazy loadSubscribeTab + subLoaded/subDirty + gated mutation refresh
+  resetLogs();
+  state.activeTab = 'subscribe';
+  state.subPane = 'list';
+  state.subLoaded = { list: false, unavailable: false, history: false };
+  state.subDirty = { list: false, unavailable: false, history: false };
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/subscriptions/unavailable')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [], no_resource_count: 0 } }) };
+    }
+    if (url.startsWith('/api/v1/subscriptions/history')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [], total: 0, page: 1, page_size: 20, total_pages: 0, stats: {} } }) };
+    }
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [], total: 0, page: 1, page_size: 20, total_pages: 0, stats: { total: 0, active: 0, completed: 0 } } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { deleted: 5 } }) };
+  };
+  await ctx.loadSubscribeTab();
+  assert.strictEqual(fetchCalls.length, 1, 'lazy loadSubscribeTab only fetches active subPane (list)');
+  assert(fetchCalls[0].url.startsWith('/api/v1/subscriptions?'), 'fetched only list pane');
+  assert.strictEqual(state.subLoaded.list, true, 'subLoaded.list marked true');
+  assert.strictEqual(state.subLoaded.unavailable, false, 'subLoaded.unavailable remains false');
+  assert.strictEqual(state.subLoaded.history, false, 'subLoaded.history remains false');
+
+  // Switching to unavailable loads it once; switching back to clean list does 0 fetches
+  resetLogs();
+  ctx.switchSubPane('unavailable');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/subscriptions/unavailable').length, 1, 'switchSubPane(unavailable) lazy-loads unavailable');
+  resetLogs();
+  ctx.switchSubPane('list');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.length, 0, 'switchSubPane(list) skips fetch when loaded & clean');
+
+  // Mutation on list refreshes list immediately and marks unavailable dirty WITHOUT fetching unavailable while hidden
+  resetLogs();
+  confirmResponses.push(true);
+  await ctx.deleteSub(5);
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/subscriptions?')), 'deleteSub refreshes active list pane');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/subscriptions/unavailable')), 'deleteSub does NOT fetch hidden unavailable pane');
+  assert.strictEqual(state.subDirty.unavailable, true, 'deleteSub marks hidden unavailable pane dirty');
+  resetLogs();
+  ctx.switchSubPane('unavailable');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/subscriptions/unavailable').length, 1, 'switchSubPane(unavailable) reloads when dirty');
+
+  // 18c. EmbyAudit lazy fetch when on records/items + concurrent Promise.all + gated hidden-pane mutation refreshes
+  resetLogs();
+  state.activeTab = 'emby';
+  state.embySub = 'records';
+  state.embyAuditLoaded = false;
+  state.embyAuditDirty = false;
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
+  ctx.loadEmbyTab();
+  await new Promise(r => setImmediate(r));
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadEmbyTab on records skips /api/v1/emby/analysis');
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis/status'), 'loadEmbyTab on records skips /api/v1/emby/analysis/status');
+  assert.strictEqual(state.embyAuditDirty, true, 'loadEmbyTab on records marks embyAuditDirty=true');
+
+  // Verify loadEmbyAudit issues analysis and status CONCURRENTLY via Promise.all
+  resetLogs();
+  let resolveRep, resolveSt;
+  const startedUrls = [];
+  fetchHandler = async (url) => {
+    startedUrls.push(url);
+    if (url === '/api/v1/emby/analysis') {
+      await new Promise(r => { resolveRep = r; });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: eduReport }) };
+    }
+    if (url === '/api/v1/emby/analysis/status') {
+      await new Promise(r => { resolveSt = r; });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { running: false } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  ctx.switchEmbySub('missing');
+  assert(startedUrls.includes('/api/v1/emby/analysis') && startedUrls.includes('/api/v1/emby/analysis/status'),
+    'loadEmbyAudit launches /analysis and /analysis/status concurrently via Promise.all');
+  resolveRep();
+  resolveSt();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(state.embyAuditLoaded, true, 'embyAuditLoaded set after concurrent load');
+
+  // Gated hidden-pane refreshes: applyEduTags (!dry_run) on education pane must NOT fetch /emby/items
+  resetLogs();
+  state.activeTab = 'emby';
+  state.embySub = 'education';
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/emby/analysis/education/tag') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { dry_run: false, total: 1, applied: 1, failed: 0, items: [] } }) };
+    }
+    if (url === '/api/v1/emby/analysis/education/organize') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { dry_run: false, scanned: 1, organized: 1, skipped: 0, failed: 0, items: [] } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.runApplyEduTags(['k1'], false, false, '数学');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'runApplyEduTags does NOT fetch hidden /api/v1/emby/items');
+  resetLogs();
+  await ctx.runOrganizeEdu(['k1'], false, '数学');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'runOrganizeEdu does NOT fetch hidden /api/v1/organizer/records');
+
+  // 18d. In-place toggleAllMissingChecks & in-place toggleEduGroupExpand (no full innerHTML rebuild)
+  state.embySub = 'missing';
+  state.embyAuditReport = {
+    id: 'rep-inplace',
+    summary: { missing_series_count: 2, education_group_count: 2 },
+    missing_series: [
+      { emby_item_id: 'm1', title: 'Show 1', media_type: 'tv', missing_summary: 'S01E01', seasons: [{ season: 1, missing_episodes: [1] }] },
+      { emby_item_id: 'm2', title: 'Show 2', media_type: 'tv', missing_summary: 'S01E02', seasons: [{ season: 1, missing_episodes: [2] }] }
+    ],
+    education_groups: [
+      { group_key: 'eg1', title: '物理课程', subject: '物理', suggested_tags: ['物理'], item_count: 1, missing_tag_count: 1, items: [{ title: '第1课', item_type: 'Video', existing_tags: [], path: '/edu/1.mp4' }] },
+      { group_key: 'eg2', title: '化学课程', subject: '化学', suggested_tags: ['化学'], item_count: 1, missing_tag_count: 1, items: [{ title: '第1课', item_type: 'Video', existing_tags: [], path: '/edu/2.mp4' }] }
+    ]
+  };
+  state.auditSelectedMissing = {};
+  state.auditExpandedEdu = {};
+  ctx.renderAuditMissing(true);
+  const missBodyBefore = elements['audit-missing-body'].innerHTML;
+  assert(missBodyBefore.includes('audit-miss-chk'), 'renderAuditMissing attaches .audit-miss-chk class');
+  const mockChks = [{ checked: false }, { checked: false }];
+  elements['audit-missing-body'].querySelectorAll = (sel) => sel === '.audit-miss-chk' ? mockChks : [];
+  let missBodyRebuilt = false;
+  let missBodyVal = missBodyBefore;
+  Object.defineProperty(elements['audit-missing-body'], 'innerHTML', {
+    configurable: true,
+    get: () => missBodyVal,
+    set: (v) => { missBodyRebuilt = true; missBodyVal = v; }
+  });
+  ctx.toggleAllMissingChecks(true);
+  assert.strictEqual(missBodyRebuilt, false, 'toggleAllMissingChecks must NOT rebuild audit-missing-body.innerHTML');
+  assert.strictEqual(mockChks[0].checked, true, 'checkbox 0 patched checked=true in-place');
+  assert.strictEqual(mockChks[1].checked, true, 'checkbox 1 patched checked=true in-place');
+  assert.strictEqual(elements['audit-missing-sel-cnt'].textContent, '已选 2 项', 'selection counter updated in-place');
+  ctx.toggleAllMissingChecks(false);
+  assert.strictEqual(missBodyRebuilt, false, 'unchecking all also does NOT rebuild innerHTML');
+  assert.strictEqual(mockChks[0].checked, false, 'checkbox 0 patched checked=false in-place');
+  assert.strictEqual(elements['audit-missing-sel-cnt'].textContent, '', 'selection counter cleared in-place');
+  delete elements['audit-missing-body'].innerHTML;
+  elements['audit-missing-body'].innerHTML = missBodyVal;
+
+  // In-place toggleEduGroupExpand
+  state.embySub = 'education';
+  ctx.renderAuditEducation(true);
+  const eduHtmlBefore = elements['audit-edu-groups'].innerHTML;
+  assert(eduHtmlBefore.includes('data-edu-items="0"') && eduHtmlBefore.includes('data-edu-toggle="0"'), 'edu card renders in-place expand slot & button markers');
+  const mockSlot0 = { innerHTML: '' };
+  const mockBtn0 = { textContent: '展开明细 (1)' };
+  elements['audit-edu-groups'].querySelector = (sel) => {
+    if (sel === '[data-edu-items="0"]') return mockSlot0;
+    if (sel === '[data-edu-toggle="0"]') return mockBtn0;
+    return null;
+  };
+  let eduRebuilt = false;
+  let eduVal = eduHtmlBefore;
+  Object.defineProperty(elements['audit-edu-groups'], 'innerHTML', {
+    configurable: true,
+    get: () => eduVal,
+    set: (v) => { eduRebuilt = true; eduVal = v; }
+  });
+  ctx.toggleEduGroupExpand(0);
+  assert.strictEqual(eduRebuilt, false, 'toggleEduGroupExpand must NOT rebuild audit-edu-groups.innerHTML');
+  assert(mockSlot0.innerHTML.includes('第1课'), 'expand slot populated in-place');
+  assert.strictEqual(mockBtn0.textContent, '收起明细', 'expand button label updated to 收起明细 in-place');
+  ctx.toggleEduGroupExpand(0);
+  assert.strictEqual(eduRebuilt, false, 'collapsing also does NOT rebuild audit-edu-groups.innerHTML');
+  assert.strictEqual(mockSlot0.innerHTML, '', 'expand slot cleared in-place');
+  assert.strictEqual(mockBtn0.textContent, '展开明细 (1)', 'expand button label restored in-place');
+  delete elements['audit-edu-groups'].innerHTML;
+  elements['audit-edu-groups'].innerHTML = eduVal;
+
+  // 19. Round 3 UI Performance & Correctness fixes
+  // 19a. All 4 always-visible Subscribe KPI cards hydrated immediately from GET /api/v1/subscriptions stats in 1 request,
+  //      and loadSubscribeTab() handles subPane === 'douban' cleanly.
+  resetLogs();
+  state.activeTab = 'subscribe';
+  state.subPane = 'list';
+  state.subLoaded = { list: false, unavailable: false, history: false };
+  state.subDirty = { list: false, unavailable: false, history: false };
+  elements['sub-state-filter'].value = '';
+  elements['sub-filter-q'].value = '';
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 1, title: '三体', media_type: 'tv', state: 'active', source: 'douban' }],
+            total: 1, page: 1, page_size: 20, total_pages: 1,
+            stats: {
+              total: 15, active: 9, completed: 5, paused: 1,
+              unavailable_total: 4, no_resource: 2, error_count: 1, unsearched: 1,
+              history_downloading: 3, history_completed: 2, history_organized: 8
+            }
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.loadSubscribeTab();
+  assert.strictEqual(fetchCalls.length, 1, 'R3-A#3 hydrates all 4 Subscribe KPI cards in 1 request');
+  assert.strictEqual(String(elements['sub-stat-active'].textContent), '9', 'R3-A#3 active KPI');
+  assert.strictEqual(elements['sub-stat-total-meta'].textContent, '总订阅 15 · 已完成 5', 'R3-A#3 total meta');
+  assert.strictEqual(String(elements['sub-stat-unavail'].textContent), '4', 'R3-A#3 unavailable KPI hydrated from list stats');
+  assert.strictEqual(elements['sub-stat-unavail-meta'].textContent, '确认无源 2 · 异常 1 · 待搜 1', 'R3-A#3 unavailable meta hydrated');
+  assert.strictEqual(String(elements['sub-stat-downloading'].textContent), '3', 'R3-A#3 downloading KPI hydrated');
+  assert.strictEqual(String(elements['sub-stat-done'].textContent), '10', 'R3-A#3 done KPI (organized+completed) hydrated');
+  assert.strictEqual(elements['sub-stat-done-meta'].textContent, '已入库 8 · 待整理 2', 'R3-A#3 done meta hydrated');
+
+  // subPane === 'douban' skips reload when clean, and refreshes KPIs when dirty
+  resetLogs();
+  state.subPane = 'douban';
+  await ctx.loadSubscribeTab();
+  assert.strictEqual(fetchCalls.length, 0, 'loadSubscribeTab on clean douban pane fires 0 requests');
+  state.subDirty.list = true;
+  await ctx.loadSubscribeTab();
+  assert.strictEqual(fetchCalls.length, 1, 'loadSubscribeTab on dirty douban pane refreshes KPIs via 1 subscriptions request');
+  assert(fetchCalls[0].url.startsWith('/api/v1/subscriptions?'), 'dirty douban pane refreshes subscriptions KPIs');
+  assert.strictEqual(state.subDirty.list, false, 'dirty flag cleared after douban KPI refresh');
+
+  // 19b. Emby audit modal targets series by stable emby_item_id even after renderAuditMissing() removes/shifts items in auditMissingFiltered
+  resetLogs();
+  state.activeTab = 'emby';
+  state.embySub = 'missing';
+  state.embyAuditReport = {
+    id: 'rep-modal-id',
+    summary: { missing_series_count: 2 },
+    missing_series: [
+      {
+        emby_item_id: 'ser-A', title: '剧集A', year: '2024', media_type: 'tv',
+        missing_summary: 'S01 缺 E02', existing_episodes: 1, missing_total: 1,
+        seasons: [{ season: 1, expected_episodes: 2, missing_episodes: [2] }],
+        mteam_checked: true, mteam_available: true, mteam_message: '2 个候选',
+        mteam_candidates: [
+          { torrent_id: 't-A1', title: 'Series.A.S01E02', size: 1000, seeders: 10, free: true },
+          { torrent_id: 't-A2', title: 'Series.A.S01.Complete', size: 2000, seeders: 20, free: true }
+        ]
+      },
+      {
+        emby_item_id: 'ser-B', title: '剧集B', year: '2025', media_type: 'tv',
+        missing_summary: 'S01 缺 E01', existing_episodes: 0, missing_total: 1,
+        seasons: [{ season: 1, expected_episodes: 1, missing_episodes: [1] }],
+        mteam_checked: true, mteam_available: true, mteam_message: '1 个候选',
+        mteam_candidates: [{ torrent_id: 't-B1', title: 'Series.B.S01E01', size: 500, seeders: 5, free: false }]
+      }
+    ],
+    education_groups: []
+  };
+  elements['audit-missing-filter'].value = 'unsub';
+  ctx.renderAuditMissing(true);
+  assert.strictEqual(state.auditMissingFiltered.length, 2, 'both ser-A and ser-B visible under unsub filter');
+  ctx.openMissingCandidatesByIdx(0);
+  assert.strictEqual(state.auditModalSeriesId, 'ser-A', 'modal tracks stable emby_item_id=ser-A');
+
+  const modalPayloads = [];
+  fetchHandler = async (url, opts) => {
+    modalPayloads.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+    if (url === '/api/v1/emby/analysis/mteam-check') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { available: false, candidates: [], message: '暂无匹配' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'downloaded', message: 'ok' } }) };
+  };
+  // Download candidate 0 for ser-A -> sets supplement_status='downloaded' and re-renders auditMissingFiltered under 'unsub' filter,
+  // which REMOVES ser-A and shifts ser-B into auditMissingFiltered[0]!
+  await ctx.downloadAuditCandidateByIdx(0);
+  assert.strictEqual(state.auditMissingFiltered.length, 1, 'ser-A removed from unsub filtered list');
+  assert.strictEqual(state.auditMissingFiltered[0].emby_item_id, 'ser-B', 'ser-B shifted to positional index 0');
+
+  // Subsequent modal actions MUST STILL target ser-A (NOT ser-B)!
+  await ctx.recheckModalMissingMTeam();
+  assert.strictEqual(modalPayloads[modalPayloads.length - 1].body.emby_item_id, 'ser-A', 'recheckModalMissingMTeam still targets ser-A after filter shift');
+  state.auditModalCandidates = [{ torrent_id: 't-A2', title: 'Series.A.S01.Complete', size: 2000 }];
+  await ctx.downloadAuditCandidateByIdx(0);
+  assert.strictEqual(modalPayloads[modalPayloads.length - 1].body.emby_item_id, 'ser-A', 'second downloadAuditCandidateByIdx still targets ser-A');
+  await ctx.supplementModalSeries('subscribe_only');
+  assert.strictEqual(modalPayloads[modalPayloads.length - 1].body.emby_item_id, 'ser-A', 'supplementModalSeries still targets ser-A even after ser-B occupies index 0');
+  elements['audit-missing-filter'].value = 'all';
+
+  // 19c. Returning to tab-emby on records while embyAuditRunning resumes polling, completion cleans state,
+  //      poll error retries 3 times before clearing busy, and loadEmbyAudit error does NOT set embyAuditLoaded=true.
+  resetLogs();
+  activeTimers.clear();
+  state.activeTab = 'emby';
+  state.embySub = 'records';
+  state.embyAuditRunning = true;
+  state.embyAuditPollTimer = null;
+  state.embyAuditPolling = false;
+  state.embyAuditPollErrors = 0;
+  document.hidden = false;
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
+  ctx.loadEmbyTab();
+  await new Promise(r => setImmediate(r));
+  assert(state.embyAuditPollTimer !== null, 'R3-A#2 loadEmbyTab on records resumes audit polling when embyAuditRunning=true');
+  const firstResumeTimer = activeTimers.get(state.embyAuditPollTimer);
+  assert.strictEqual(firstResumeTimer.delay, 500, 'R3-A#2 resumes poll with 500ms delay');
+
+  // Transient poll errors retry up to 3 times before clearing embyAuditRunning + warning toast
+  resetLogs();
+  activeTimers.clear();
+  state.embyAuditPollTimer = null;
+  state.embyAuditPolling = false;
+  state.embyAuditRunning = true;
+  state.embyAuditPollErrors = 0;
+  fetchHandler = async () => ({ ok: false, status: 502, text: async () => JSON.stringify({ code: 502, message: 'bad gateway' }) });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await ctx.pollEmbyAuditStatus();
+    assert.strictEqual(state.embyAuditRunning, true, 'R3-A#2 keeps embyAuditRunning=true on transient poll error #' + attempt);
+    assert.strictEqual(state.embyAuditPollErrors, attempt, 'R3-A#2 increments embyAuditPollErrors to ' + attempt);
+    assert(state.embyAuditPollTimer !== null, 'R3-A#2 schedules retry timer on error #' + attempt);
+    activeTimers.clear();
+    state.embyAuditPollTimer = null;
+  }
+  await ctx.pollEmbyAuditStatus();
+  assert.strictEqual(state.embyAuditRunning, false, 'R3-A#2 clears embyAuditRunning after exceeding 3 consecutive retries');
+  assert.strictEqual(state.embyAuditPollErrors, 0, 'R3-A#2 resets embyAuditPollErrors after giving up');
+  assert(toasts.some(x => x.cls.includes('warn')), 'R3-A#2 shows warning toast after poll retries exhausted');
+
+  // Async poll completion resets audit selections/expansions, refreshes status & libraries, and marks dashboard dirty
+  resetLogs();
+  activeTimers.clear();
+  state.activeTab = 'emby';
+  state.embySub = 'records';
+  state.embyAuditRunning = true;
+  state.embyAuditPolling = false;
+  state.dashboardDirty = false;
+  state.auditSelectedMissing = { 'm1': true };
+  state.auditSelectedEdu = { 'k1': true };
+  state.auditExpandedEdu = { 'k1': true };
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/emby/analysis/status') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { running: false } }) };
+    }
+    if (url === '/api/v1/emby/analysis') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: eduReport }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.pollEmbyAuditStatus();
+  assert.strictEqual(state.embyAuditRunning, false, 'R3-A#2 completion clears embyAuditRunning');
+  assert.strictEqual(Object.keys(state.auditSelectedMissing).length, 0, 'R3-A#2 completion clears auditSelectedMissing');
+  assert.strictEqual(Object.keys(state.auditSelectedEdu).length, 0, 'R3-A#2 completion clears auditSelectedEdu');
+  assert.strictEqual(Object.keys(state.auditExpandedEdu).length, 0, 'R3-A#2 completion clears auditExpandedEdu');
+  assert.strictEqual(state.dashboardDirty, true, 'R3-A#2 completion marks dashboardDirty');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/status'), 'R3-A#2 completion refreshes /api/v1/emby/status');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/libraries'), 'R3-A#2 completion refreshes /api/v1/emby/libraries');
+
+  // Failed /api/v1/emby/analysis fetch in loadEmbyAudit must NOT mark embyAuditLoaded=true or clear embyAuditDirty
+  resetLogs();
+  state.embyAuditLoaded = false;
+  state.embyAuditDirty = true;
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/emby/analysis') {
+      return { ok: false, status: 500, text: async () => JSON.stringify({ code: 500, message: 'sqlite busy' }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { running: false } }) };
+  };
+  await ctx.loadEmbyAudit();
+  assert.strictEqual(state.embyAuditLoaded, false, 'R3-A#2 failed loadEmbyAudit must NOT cache embyAuditLoaded=true');
+  assert.strictEqual(state.embyAuditDirty, true, 'R3-A#2 failed loadEmbyAudit keeps embyAuditDirty=true');
+
+  // 19d. Shared reqSeq('mteam') guards searchMTeam() vs loadLargePacks() out-of-order responses and resets mt-page
+  resetLogs();
+  elements['mt-keyword'].value = 'SlowSearch';
+  elements['mt-page'].value = '3';
+  let resolveSlowSearch;
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/mteam/search') {
+      await new Promise(r => { resolveSlowSearch = r; });
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: { items: [{ id: 's-stale', title: 'STALE SEARCH RESULT', size: 1024, seeders: 1, leechers: 0 }], total: 1, page: 3, page_size: 20 }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/mteam/large-packs')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: { items: [{ id: 'lp-fresh', title: 'FRESH LARGE PACK', size: 107374182400, seeders: 50, leechers: 2, free: true }], count: 1, min_gb: 50 }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  const searchP = ctx.searchMTeam();
+  const largeP = ctx.loadLargePacks();
+  await largeP;
+  assert.strictEqual(state.mteamMode, 'large_packs', 'R3-A#9 loadLargePacks won and set mteamMode=large_packs');
+  assert.strictEqual(elements['mt-page'].value, '1', 'R3-A#9 loadLargePacks reset mt-page to 1');
+  assert(elements['mt-results'].innerHTML.includes('FRESH LARGE PACK'), 'R3-A#9 large pack rendered');
+  resolveSlowSearch();
+  await searchP;
+  assert.strictEqual(state.mteamMode, 'large_packs', 'R3-A#9 stale searchMTeam did NOT clobber mteamMode');
+  assert.strictEqual(elements['mt-page'].value, '1', 'R3-A#9 stale searchMTeam did NOT clobber mt-page');
+  assert(elements['mt-results'].innerHTML.includes('FRESH LARGE PACK'), 'R3-A#9 stale searchMTeam did NOT clobber table DOM');
+  assert(!elements['mt-results'].innerHTML.includes('STALE SEARCH RESULT'), 'R3-A#9 stale search result discarded');
+
+  // Reverse race: slow loadLargePacks resolving after newer searchMTeam is discarded
+  resetLogs();
+  let resolveSlowLP;
+  elements['mt-page'].value = '2';
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/mteam/large-packs')) {
+      await new Promise(r => { resolveSlowLP = r; });
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ code: 0, data: { items: [{ id: 'lp-stale', title: 'STALE LARGE PACK', size: 5000, seeders: 2, leechers: 0 }], count: 1 } })
+      };
+    }
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify({ code: 0, data: { items: [{ id: 's-fresh', title: 'FRESH SEARCH HIT', size: 2048, seeders: 9, leechers: 1 }], total: 1, page: 2, page_size: 20 } })
+    };
+  };
+  const slowLargeP = ctx.loadLargePacks();
+  const fastSearchP = ctx.searchMTeam();
+  await fastSearchP;
+  assert.strictEqual(state.mteamMode, 'search', 'R3-A#9 newer searchMTeam set mteamMode=search');
+  assert(elements['mt-results'].innerHTML.includes('FRESH SEARCH HIT'), 'R3-A#9 newer search result rendered');
+  resolveSlowLP();
+  await slowLargeP;
+  assert.strictEqual(state.mteamMode, 'search', 'R3-A#9 stale loadLargePacks did NOT clobber mteamMode');
+  assert.strictEqual(elements['mt-page'].value, '2', 'R3-A#9 stale loadLargePacks did NOT clobber mt-page');
+  assert(elements['mt-results'].innerHTML.includes('FRESH SEARCH HIT'), 'R3-A#9 stale loadLargePacks did NOT clobber search results');
+  assert(!elements['mt-results'].innerHTML.includes('STALE LARGE PACK'), 'R3-A#9 stale large pack discarded');
+
+  console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+`
+
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, "ui_script.js")
+	harnessPath := filepath.Join(tmpDir, "ui_harness.js")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	if err := os.WriteFile(harnessPath, []byte(harness), 0o600); err != nil {
+		t.Fatalf("write harness: %v", err)
+	}
+
+	cmd := exec.Command(nodeBin, harnessPath, scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("JS behavioral tests failed: %v\n%s", err, string(out))
+	}
+	if !strings.Contains(string(out), "ALL JS BEHAVIORAL ASSERTIONS PASSED") {
+		t.Fatalf("unexpected node output:\n%s", string(out))
+	}
+}
+
+func toJSStringArray(items []string) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, s := range items {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		b.WriteString(strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`))
+		b.WriteByte('"')
+	}
+	b.WriteByte(']')
+	return b.String()
+}
