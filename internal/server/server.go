@@ -2254,8 +2254,14 @@ func (s *Server) handleSubList(w http.ResponseWriter, r *http.Request) {
 			case "paused":
 				stats.Paused++
 			}
-			if state != "" && sub.State != state {
-				continue
+			if state != "" {
+				if state == "unfinished" {
+					if sub.State == "completed" {
+						continue
+					}
+				} else if sub.State != state {
+					continue
+				}
 			}
 			if searchStatus != "" {
 				if searchStatus == "unsearched" {
@@ -2276,15 +2282,22 @@ func (s *Server) handleSubList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	list, err := s.deps.Subscribe.List(state)
+	listState := state
+	if listState == "unfinished" {
+		listState = ""
+	}
+	list, err := s.deps.Subscribe.List(listState)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("list subscriptions failed: %v", err))
 		return
 	}
-	if searchStatus != "" || keyword != "" {
+	if state == "unfinished" || searchStatus != "" || keyword != "" {
 		lowerKW := strings.ToLower(keyword)
 		filtered := make([]model.Subscription, 0, len(list))
 		for _, sub := range list {
+			if state == "unfinished" && sub.State == "completed" {
+				continue
+			}
 			if searchStatus != "" {
 				if searchStatus == "unsearched" {
 					if sub.LastSearchStatus != "" {
@@ -2336,6 +2349,18 @@ func (s *Server) handleSubSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if sub.Source == "" {
 		sub.Source = "manual"
+	}
+	if sub.State == "completed" {
+		if sub.CompletedAt.IsZero() {
+			sub.CompletedAt = time.Now()
+		}
+		if sub.LastSearchStatus == "" {
+			sub.LastSearchStatus = "completed"
+		}
+		if sub.LastSearchMessage == "" {
+			sub.LastSearchMessage = "已手动标记为已完成"
+		}
+		sub.MissingEpisodes = nil
 	}
 	id, err := s.deps.Subscribe.Save(&sub)
 	if err != nil {
@@ -2413,10 +2438,16 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		sub.TotalEpisodes != existing.TotalEpisodes ||
 		sub.StartEpisode != existing.StartEpisode
 
-	reactivated := existing.State == "completed" && sub.State == "active"
-	if reactivated || criteriaChanged {
+	manuallyCompleted := existing.State != "completed" && sub.State == "completed"
+	reactivated := existing.State == "completed" && sub.State != "completed"
+	if manuallyCompleted {
+		sub.CompletedAt = time.Now()
+		sub.LastSearchStatus = "completed"
+		sub.LastSearchMessage = "已手动标记为已完成"
+		sub.MissingEpisodes = nil
+	} else if reactivated || criteriaChanged {
 		sub.CompletedAt = time.Time{}
-		if sub.LastSearchStatus == "completed" {
+		if reactivated || sub.LastSearchStatus == "completed" {
 			sub.LastSearchStatus = ""
 			sub.LastSearchMessage = ""
 		}
@@ -2425,7 +2456,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	if sub.MediaType == model.MediaTypeMovie {
 		sub.Season = 0
 		sub.MissingEpisodes = nil
-	} else {
+	} else if !manuallyCompleted {
 		if sub.MediaType != existing.MediaType || sub.Season != existing.Season || sub.StartEpisode != existing.StartEpisode {
 			sub.MissingEpisodes = nil
 		} else if sub.TotalEpisodes > existing.TotalEpisodes {

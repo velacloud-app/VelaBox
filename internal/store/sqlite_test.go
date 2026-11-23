@@ -503,6 +503,24 @@ func TestStorePaginationQueries(t *testing.T) {
 	if err != nil || subTotal != 2 || len(subPage) != 1 || subStats.Total != 4 || subStats.Active != 2 || subStats.Completed != 1 || subStats.Paused != 1 {
 		t.Fatalf("ListSubscriptionsPaged: total=%d len=%d stats=%+v err=%v", subTotal, len(subPage), subStats, err)
 	}
+	unfinAll, err := st.ListSubscriptions("unfinished")
+	if err != nil || len(unfinAll) != 3 {
+		t.Fatalf("ListSubscriptions(unfinished): len=%d err=%v", len(unfinAll), err)
+	}
+	for _, s := range unfinAll {
+		if s.State == "completed" {
+			t.Fatalf("ListSubscriptions(unfinished) must exclude completed, got %+v", s)
+		}
+	}
+	unfinPage, unfinTotal, _, err := st.ListSubscriptionsPaged("unfinished", "", "", 2, 0)
+	if err != nil || unfinTotal != 3 || len(unfinPage) != 2 {
+		t.Fatalf("ListSubscriptionsPaged(unfinished): total=%d len=%d err=%v", unfinTotal, len(unfinPage), err)
+	}
+	for _, s := range unfinPage {
+		if s.State == "completed" {
+			t.Fatalf("ListSubscriptionsPaged(unfinished) must exclude completed, got %+v", s)
+		}
+	}
 
 	// 4. Subscription history pagination & stats
 	for i, sv := range []string{"downloading", "completed", "organized"} {
@@ -1058,6 +1076,9 @@ func TestStoreQueryPlansUseIndexes(t *testing.T) {
 	assertPlanContains("ListSubscriptionsPaged-state",
 		`SELECT id FROM subscriptions WHERE 1=1 AND state=? ORDER BY updated_at DESC, id DESC LIMIT 20 OFFSET 0`,
 		"idx_subscriptions_state_updated", "USE TEMP B-TREE", "active")
+	assertPlanContains("ListSubscriptionsPaged-unfinished",
+		`SELECT id FROM subscriptions WHERE 1=1 AND state != 'completed' ORDER BY updated_at DESC, id DESC LIMIT 20 OFFSET 0`,
+		"idx_subscriptions_updated", "USE TEMP B-TREE")
 	assertPlanContains("SubDownloadByLowerHash",
 		`SELECT id FROM subscription_downloads WHERE LOWER(torrent_hash)=? AND status='downloading'`,
 		"idx_sub_downloads_lower_hash", "", "abc123")

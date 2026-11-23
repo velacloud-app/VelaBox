@@ -1746,6 +1746,33 @@ func TestSubscriptionValidationUpdateProtectionAndErrors(t *testing.T) {
 		t.Fatalf("expected Season=0 & MissingEpisodes=nil for movie, got season=%d missing=%v", got4.Season, got4.MissingEpisodes)
 	}
 
+	// PUT manually marking an active subscription as completed sets CompletedAt, LastSearchStatus, and clears MissingEpisodes.
+	rManualDone := doReq(t, env.srv.Handler(), http.MethodPut, "/api/v1/subscriptions/1", map[string]any{
+		"state": "completed",
+	}, nil)
+	if rManualDone.Code != http.StatusOK {
+		t.Fatalf("PUT mark completed failed: %d %s", rManualDone.Code, rManualDone.Body.String())
+	}
+	got5, _ := env.sub.Get(1)
+	if got5.State != "completed" || got5.LastSearchStatus != "completed" || got5.CompletedAt.IsZero() || got5.MissingEpisodes != nil {
+		t.Fatalf("expected completed metadata populated on manual completion, got %+v", got5)
+	}
+
+	// POST creating a completed subscription directly populates CompletedAt and LastSearchStatus.
+	rPostDone := doReq(t, env.srv.Handler(), http.MethodPost, "/api/v1/subscriptions", map[string]any{
+		"title":      "已完成电影",
+		"media_type": "movie",
+		"state":      "completed",
+	}, nil)
+	if rPostDone.Code != http.StatusOK {
+		t.Fatalf("POST completed sub failed: %d %s", rPostDone.Code, rPostDone.Body.String())
+	}
+	doneID := int64(decodeAPIResp(t, rPostDone).Data.(map[string]any)["id"].(float64))
+	gotDone, _ := env.sub.Get(doneID)
+	if gotDone.State != "completed" || gotDone.LastSearchStatus != "completed" || gotDone.CompletedAt.IsZero() {
+		t.Fatalf("expected POST completed sub to populate completion fields, got %+v", gotDone)
+	}
+
 	// Error code mapping for SearchOne and ResubscribeFromHistory -> 404.
 	env.sub.searchOneErr = subscribe.ErrSubscriptionNotFound
 	if r := doReq(t, env.srv.Handler(), http.MethodPost, "/api/v1/subscriptions/999/search", nil, nil); r.Code != http.StatusNotFound {
@@ -1903,6 +1930,14 @@ func TestPaginationEndpointsAndBackwardCompatibility(t *testing.T) {
 	stats := subData["stats"].(map[string]any)
 	if int(stats["total"].(float64)) != 3 || int(stats["active"].(float64)) != 2 || int(stats["completed"].(float64)) != 1 {
 		t.Fatalf("unexpected subscription stats: %+v", stats)
+	}
+	assertPaged("/api/v1/subscriptions?page=1&page_size=10&state=unfinished", 2, 2, 1, 1)
+	recUnfinLegacy := doReq(t, h, http.MethodGet, "/api/v1/subscriptions?state=unfinished", nil, nil)
+	if recUnfinLegacy.Code != http.StatusOK {
+		t.Fatalf("legacy GET unfinished subscriptions failed: %d", recUnfinLegacy.Code)
+	}
+	if unfinItems, ok := decodeAPIResp(t, recUnfinLegacy).Data.([]any); !ok || len(unfinItems) != 2 {
+		t.Fatalf("expected 2 unfinished subscriptions, got %s", recUnfinLegacy.Body.String())
 	}
 	assertPaged("/api/v1/subscriptions/history?page=1&page_size=1", 1, 1, 1, 1)
 	assertPaged("/api/v1/emby/items?page=2&page_size=2", 3, 1, 2, 2)

@@ -50,6 +50,23 @@ func TestUIEmbeddedHTMLStructure(t *testing.T) {
 	if len(seen) < 100 {
 		t.Errorf("unexpectedly low number of HTML IDs: %d", len(seen))
 	}
+
+	// Verify 我的订阅 state filter excludes completed subscriptions.
+	selStart := strings.Index(markup, `id="sub-state-filter"`)
+	if selStart < 0 {
+		t.Fatal("missing sub-state-filter select")
+	}
+	selEnd := strings.Index(markup[selStart:], "</select>")
+	if selEnd < 0 {
+		t.Fatal("unterminated sub-state-filter select")
+	}
+	subFilterHTML := markup[selStart : selStart+selEnd]
+	if !strings.Contains(subFilterHTML, `value="unfinished"`) {
+		t.Errorf("sub-state-filter should default to unfinished option: %s", subFilterHTML)
+	}
+	if strings.Contains(subFilterHTML, `value="completed"`) {
+		t.Errorf("sub-state-filter must not include completed option: %s", subFilterHTML)
+	}
 }
 
 func TestUIJavaScriptSyntax(t *testing.T) {
@@ -285,7 +302,7 @@ func TestUIContractInvariants(t *testing.T) {
 		"--rp-logo-dark: #89b4fa;",
 		"overflow-x: auto;",
 		"viewBox='0%200%2032%2032'",
-		`<rect x="40" y="244" width="240" height="60" rx="13" fill="var(--rp-logo-dark)"/>`,
+		`<path fill="var(--rp-logo-bright)" d="M256 250 L394 177 L394 335 L256 408 Z"/>`,
 		"width: 22px;",
 	} {
 		if !strings.Contains(htmlDoc, needle) {
@@ -1530,6 +1547,112 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(elements['mt-page'].value, '2', 'R3-A#9 stale loadLargePacks did NOT clobber mt-page');
   assert(elements['mt-results'].innerHTML.includes('FRESH SEARCH HIT'), 'R3-A#9 stale loadLargePacks did NOT clobber search results');
   assert(!elements['mt-results'].innerHTML.includes('STALE LARGE PACK'), 'R3-A#9 stale large pack discarded');
+
+  // 20. Completed subscriptions are excluded from 我的订阅 and shown in 订阅完成记录
+  resetLogs();
+  state.activeTab = 'subscribe';
+  state.subPane = 'list';
+  state.subLoaded = { list: false, unavailable: false, history: false };
+  state.subDirty = { list: false, unavailable: false, history: false };
+  elements['sub-state-filter'].value = '';
+  elements['sub-filter-q'].value = '';
+  elements['sub-completed-q'].value = '';
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      const u = new URL('http://localhost' + url);
+      const st = u.searchParams.get('state');
+      if (st === 'completed') {
+        return {
+          ok: true, status: 200,
+          text: async () => JSON.stringify({
+            code: 0,
+            data: {
+              items: [{
+                id: 88, title: '牧神记', year: '2024', media_type: 'anime',
+                season: 1, total_episodes: 109, state: 'completed', source: 'emby_audit',
+                last_search_status: 'completed', last_search_message: '已推送下载 18 个种子（订阅已完成）',
+                completed_at: '2026-11-23T02:01:15+08:00'
+              }],
+              total: 1, page: 1, page_size: 10, total_pages: 1,
+              stats: { total: 8, active: 7, completed: 1, paused: 0 }
+            }
+          })
+        };
+      }
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 12, title: '凡人修仙传', year: '2020', media_type: 'anime', season: 1, total_episodes: 200, missing_episodes: [1, 2], state: 'active', source: 'emby_audit' }],
+            total: 1, page: 1, page_size: 20, total_pages: 1,
+            stats: { total: 8, active: 7, completed: 1, paused: 0 }
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/subscriptions/history?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 501, subscription_id: 88, title: '牧神记', year: '2024', media_type: 'anime', episodes: 'S01E01', torrent_title: 'MuShenJi.E01', status: 'organized', source: 'subscribe' }],
+            total: 1, page: 1, page_size: 20, total_pages: 1,
+            stats: { total: 1, downloading: 0, completed: 0, organized: 1 }
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/subscriptions/88' && opts && opts.method === 'PUT') {
+      const sent = JSON.parse(opts.body);
+      assert.strictEqual(sent.state, 'active', 'resubscribeCompletedSub sends state=active');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 88, title: '牧神记', state: 'active' } }) };
+    }
+    if (url === '/api/v1/subscriptions/12' && opts && opts.method === 'PUT') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 12, title: '凡人修仙传', state: 'completed' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+
+  // 我的订阅 defaults to state=unfinished (never lists completed) and hydrates completed tab badge
+  await ctx.loadSubscriptions();
+  assert(fetchCalls.some(c => c.url.includes('state=unfinished')), 'loadSubscriptions defaults to state=unfinished');
+  assert.strictEqual(elements['sub-completed-cnt'].textContent, '(1)', 'completed card badge hydrated');
+  assert.strictEqual(elements['sub-completed-tab-cnt'].textContent, '(1)', 'completed tab badge hydrated');
+
+  // Switching to history pane loads BOTH state=completed subscriptions and download history
+  resetLogs();
+  ctx.switchSubPane('history');
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/subscriptions?') && c.url.includes('state=completed')), 'history pane fetches completed subscriptions');
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/subscriptions/history?')), 'history pane fetches download history');
+  assert(elements['sub-completed-body'].innerHTML.includes('牧神记'), 'completed subscription rendered in #sub-completed-body');
+  assert(elements['sub-completed-body'].innerHTML.includes('resubscribeCompletedSub(88)'), 'completed subscription renders resubscribe action');
+  assert(elements['sub-hist-body'].innerHTML.includes('MuShenJi.E01'), 'download history rendered in #sub-hist-body');
+  assert.strictEqual(state.subLoaded.history, true, 'subLoaded.history set after both completed & history loads succeed');
+
+  // openSubModal resolves completed subscriptions from state.completedSubscriptions
+  ctx.openSubModal(88);
+  assert.strictEqual(elements['sub-title'].value, '牧神记', 'openSubModal populates completed subscription title');
+  assert.strictEqual(elements['sub-state'].value, 'completed', 'openSubModal populates completed state');
+
+  // resubscribeCompletedSub reactivates via PUT and marks list dirty
+  resetLogs();
+  await ctx.resubscribeCompletedSub(88);
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url === '/api/v1/subscriptions/88' && c.opts && c.opts.method === 'PUT'), 'resubscribeCompletedSub PUTs subscription');
+  assert.strictEqual(state.subDirty.list, true, 'resubscribeCompletedSub marks list pane dirty');
+
+  // Marking an active subscription completed from 我的订阅 marks history dirty
+  resetLogs();
+  state.subPane = 'list';
+  state.subDirty.history = false;
+  ctx.openSubModal(12);
+  elements['sub-state'].value = 'completed';
+  await ctx.saveSubscription();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(state.subDirty.history, true, 'saveSubscription marks history pane dirty when hidden');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

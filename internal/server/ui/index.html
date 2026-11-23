@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VelaBox</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20x='0.35'%20y='0.35'%20width='31.3'%20height='31.3'%20rx='7'%20fill='%23F8FCFB'%20stroke='%23D2E3E0'%20stroke-width='0.7'/%3E%3Cg%20transform='translate(5.8%202.4)%20scale(0.064)'%3E%3Cpath%20fill='%23123747'%20d='M50%2070%20C87%2081%20119%2099%20141%20119%20L151%20232%20L115%20132%20L85%20132%20L134%20267%20L20%20259%20C61%20204%2069%20148%2050%2070%20Z'/%3E%3Cpath%20fill='%2326B8AB'%20d='M114%2016%20C153%2037%20186%2064%20211%2089%20L151%20232%20C153%20156%20139%2086%20114%2016%20Z'/%3E%3Cpath%20fill='%2326B8AB'%20d='M231%20112%20C263%20157%20286%20202%20300%20251%20L127%20303%20L138%20267%20L162%20267%20Z'/%3E%3C/g%3E%3Crect%20x='4.5'%20y='23.2'%20width='23'%20height='5.8'%20rx='1.6'%20fill='%23123747'/%3E%3Ccircle%20cx='8.2'%20cy='26.1'%20r='1.3'%20fill='%2326B8AB'/%3E%3Crect%20x='11.4'%20y='24.2'%20width='9.2'%20height='1.45'%20rx='0.55'%20fill='%23FFFFFF'/%3E%3Crect%20x='11.4'%20y='26.55'%20width='9.2'%20height='1.45'%20rx='0.55'%20fill='%23FFFFFF'/%3E%3Cpath%20fill='%23FFFFFF'%20stroke='%23FFFFFF'%20stroke-width='0.5'%20stroke-linejoin='round'%20d='M23%2024.8%20L25.3%2026.1%20L23%2027.4%20Z'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7.2'%20fill='%23143F54'/%3E%3Cpath%20fill='%23FFFFFF'%20d='M16%205.5%20L25.5%2010.6%20L16%2015.7%20L6.5%2010.6%20Z'/%3E%3Cpath%20fill='%23C7E3E5'%20d='M6.5%2010.6%20L16%2015.7%20L16%2026.5%20L6.5%2021.4%20Z'/%3E%3Cpath%20fill='%2326B8AB'%20d='M16%2015.7%20L25.5%2010.6%20L25.5%2021.4%20L16%2026.5%20Z'/%3E%3Cpath%20fill='%2311384A'%20d='M8.3%2014%20L14.3%2017.2%20L14.3%2019%20L8.3%2015.8%20ZM8.3%2017.4%20L14.3%2020.6%20L14.3%2022.4%20L8.3%2019.2%20Z'/%3E%3Cpath%20fill='%23FFFFFF'%20d='M18.6%2016.4%20L23.2%2017%20L18.6%2022.1%20Z'/%3E%3C/svg%3E" />
   <style>
     /* =========================================================================
        Vela Design Language (Rosé Pine / Vela Teal / Catppuccin + S2 Geometry)
@@ -751,6 +751,9 @@
       flex-wrap: wrap;
     }
     .rp-cluster { display: flex; align-items: center; gap: var(--rp-space-2); flex-wrap: wrap; }
+    .sub-pane-stack { display: flex; flex-direction: column; gap: var(--rp-space-5); min-width: 0; }
+    .rp-inline-link { background: none; border: 0; padding: 0; color: var(--rp-accent); font: inherit; cursor: pointer; text-decoration: none; }
+    .rp-inline-link:hover { text-decoration: underline; }
 
     /* Grids */
     .rp-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--rp-space-3); }
@@ -1380,19 +1383,18 @@
     <!-- Top Bar (Vela 3-column grid on --rp-base) -->
     <header class="rp-top">
       <button class="rp-brand" onclick="switchTab('dashboard')" title="返回仪表盘总览">
-        <!-- VelaBox brand mark: Vela three-facet sail + 2-bay NAS media dock -->
+        <!-- VelaBox brand mark: isometric 2-bay NAS media cube -->
         <span class="rp-brand-mark" aria-hidden="true">
-          <svg class="rp-brand-logo" viewBox="0 0 320 320">
-            <g transform="translate(46 8) scale(0.715)">
-              <path fill="var(--rp-logo-dark)" d="M50 70 C87 81 119 99 141 119 L151 232 L115 132 L85 132 L134 267 L20 259 C61 204 69 148 50 70 Z"/>
-              <path fill="var(--rp-logo-bright)" d="M114 16 C153 37 186 64 211 89 L151 232 C153 156 139 86 114 16 Z"/>
-              <path fill="var(--rp-logo-bright)" d="M231 112 C263 157 286 202 300 251 L127 303 L138 267 L162 267 Z"/>
-            </g>
-            <rect x="40" y="244" width="240" height="60" rx="13" fill="var(--rp-logo-dark)"/>
-            <circle cx="76" cy="274" r="10.5" fill="var(--rp-logo-bright)"/>
-            <rect x="112" y="256" width="96" height="15" rx="4" fill="var(--rp-surface)"/>
-            <rect x="112" y="277" width="96" height="15" rx="4" fill="var(--rp-surface)"/>
-            <path fill="var(--rp-surface)" d="M233 262.8 C233 260.0 236.1 258.3 238.5 259.7 L254.6 270.8 C256.9 272.3 256.9 275.7 254.6 277.2 L238.5 288.3 C236.1 289.7 233 288.0 233 285.2 Z"/>
+          <svg class="rp-brand-logo" viewBox="30 30 452 452">
+            <rect x="30" y="30" width="452" height="452" rx="102" fill="#143F54" stroke="rgba(255,255,255,0.16)" stroke-width="10"/>
+            <path fill="#FFFFFF" d="M256 104 L394 177 L256 250 L118 177 Z"/>
+            <path fill="#C7E3E5" d="M118 177 L256 250 L256 408 L118 335 Z"/>
+            <path fill="var(--rp-logo-bright)" d="M256 250 L394 177 L394 335 L256 408 Z"/>
+            <path fill="#11384A" d="M142 224 L232 271 L232 296 L142 249 Z"/>
+            <path fill="#11384A" d="M142 273 L232 320 L232 345 L142 298 Z"/>
+            <circle cx="158" cy="244" r="8" fill="var(--rp-logo-bright)"/>
+            <circle cx="158" cy="293" r="8" fill="var(--rp-logo-bright)"/>
+            <path fill="#FFFFFF" d="M294 260 L360 267 L294 342 Z"/>
           </svg>
         </span>
         <span class="rp-brand-text">
@@ -1892,7 +1894,7 @@
             <div class="rp-head-row">
               <div class="rp-title">
                 <h1 class="rp-h1">豆瓣与订阅</h1>
-                <span class="rp-hint">豆瓣想看/在看同步、Emby 缺集核验、无资源清单与订阅下载完成历史</span>
+                <span class="rp-hint">豆瓣想看/在看同步、Emby 缺集核验、无资源清单与已完成订阅及下载记录</span>
               </div>
               <div class="rp-cluster">
                 <button class="rp-btn" onclick="syncDouban()">同步豆瓣想看</button>
@@ -1905,7 +1907,7 @@
                 <div class="rp-seg-slider"></div>
                 <button class="rp-seg-btn active" data-sub-pane="list" onclick="switchSubPane('list', this)">我的订阅</button>
                 <button class="rp-seg-btn" data-sub-pane="unavailable" onclick="switchSubPane('unavailable', this)">无资源清单</button>
-                <button class="rp-seg-btn" data-sub-pane="history" onclick="switchSubPane('history', this)">下载完成记录</button>
+                <button class="rp-seg-btn" data-sub-pane="history" onclick="switchSubPane('history', this)">订阅完成记录 <span class="rp-label" id="sub-completed-tab-cnt"></span></button>
                 <button class="rp-seg-btn" data-sub-pane="douban" onclick="switchSubPane('douban', this)">豆瓣搜片</button>
               </div>
             </div>
@@ -1936,13 +1938,15 @@
 
           <div id="sub-pane-list" class="rp-card">
             <div class="rp-row">
-              <h3 class="rp-h3">影视追更订阅</h3>
+              <div>
+                <h3 class="rp-h3">影视追更订阅</h3>
+                <span class="rp-label">仅展示追更中与已暂停订阅，已完成的订阅已自动归入 <button type="button" class="rp-inline-link" onclick="jumpSubPane('history')">订阅完成记录 →</button></span>
+              </div>
               <div class="rp-cluster">
                 <input type="text" id="sub-filter-q" placeholder="搜索片名 / 关键词 / ID" style="width:180px;" onkeydown="if(event.key==='Enter')loadSubscriptions()" />
-                <select id="sub-state-filter" onchange="loadSubscriptions()" style="width:130px;">
-                  <option value="">全部状态</option>
+                <select id="sub-state-filter" onchange="loadSubscriptions()" style="width:140px;">
+                  <option value="unfinished">进行中（全部）</option>
                   <option value="active">追更中</option>
-                  <option value="completed">已完成</option>
                   <option value="paused">已暂停</option>
                 </select>
                 <button class="rp-btn sm" onclick="loadSubscriptions()">刷新</button>
@@ -1954,7 +1958,7 @@
                   <tr><th>标题 / 年份</th><th>类型 / 季集进度</th><th>过滤规则</th><th>来源 / 资源状态</th><th>最后搜种</th><th style="width:196px;">操作</th></tr>
                 </thead>
                 <tbody id="sub-list-body">
-                  <tr><td colspan="6"><div class="rp-empty"><strong>暂无订阅记录</strong>点击「同步豆瓣想看」或「新增订阅」开始追更</div></td></tr>
+                  <tr><td colspan="6"><div class="rp-empty"><strong>暂无进行中的订阅</strong>点击「同步豆瓣想看」或「新增订阅」开始追更；已完成的订阅可在「订阅完成记录」中查看</div></td></tr>
                 </tbody>
               </table>
             </div>
@@ -1992,40 +1996,66 @@
             <div class="rp-pager" id="sub-unavail-pager"></div>
           </div>
 
-          <div id="sub-pane-history" class="rp-card" style="display:none;">
-            <div class="rp-row">
-              <div>
-                <h3 class="rp-h3">订阅下载完成记录</h3>
-                <span class="rp-label">记录订阅命中推送、下载完成与入库 Emby 全链路，支持一键重新订阅</span>
+          <div id="sub-pane-history" class="sub-pane-stack" style="display:none;">
+            <div class="rp-card">
+              <div class="rp-row">
+                <div>
+                  <h3 class="rp-h3">已完成订阅 <span class="rp-label" id="sub-completed-cnt"></span></h3>
+                  <span class="rp-label">豆瓣与手动追更订阅完成或 Emby 媒体库已齐全后自动归档至此，支持一键重新订阅</span>
+                </div>
+                <div class="rp-cluster">
+                  <input type="text" id="sub-completed-q" placeholder="搜索片名 / 关键词 / ID" style="width:180px;" onkeydown="if(event.key==='Enter')loadCompletedSubscriptions()" />
+                  <button class="rp-btn sm" onclick="loadCompletedSubscriptions()">刷新</button>
+                </div>
               </div>
-              <div class="rp-cluster">
-                <select id="sub-hist-status" onchange="loadSubHistory()" style="width:145px;">
-                  <option value="all">全部记录</option>
-                  <option value="done">已完成 / 已入库</option>
-                  <option value="organized">已入库 Emby</option>
-                  <option value="completed">已下载待整理</option>
-                  <option value="downloading">下载中</option>
-                </select>
-                <select id="sub-hist-type" onchange="loadSubHistory()" style="width:110px;">
-                  <option value="">全部类型</option>
-                  <option value="movie">电影</option>
-                  <option value="tv">剧集</option>
-                  <option value="anime">动漫</option>
-                </select>
-                <button class="rp-btn sm" onclick="loadSubHistory()">刷新</button>
+              <div class="rp-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>标题 / 年份</th><th>类型 / 季集</th><th>过滤规则</th><th>来源 / 完成说明</th><th>完成时间</th><th style="width:214px;">操作</th></tr>
+                  </thead>
+                  <tbody id="sub-completed-body">
+                    <tr><td colspan="6"><div class="rp-empty"><strong>暂无已完成订阅</strong>追更完成或 Emby 媒体库已存在全部剧集后将自动归入此处</div></td></tr>
+                  </tbody>
+                </table>
               </div>
+              <div class="rp-pager" id="sub-completed-pager"></div>
             </div>
-            <div class="rp-table-wrap">
-              <table>
-                <thead>
-                  <tr><th>影片标题 / 年份 / 季集</th><th>命中种子 / 体积</th><th>下载与入库状态</th><th>来源 / 完成时间</th><th style="width:168px;">操作</th></tr>
-                </thead>
-                <tbody id="sub-hist-body">
-                  <tr><td colspan="5"><div class="rp-empty"><strong>暂无订阅下载完成记录</strong>订阅命中资源并推送下载后将自动记录在此</div></td></tr>
-                </tbody>
-              </table>
+
+            <div class="rp-card">
+              <div class="rp-row">
+                <div>
+                  <h3 class="rp-h3">订阅下载与入库记录</h3>
+                  <span class="rp-label">记录订阅命中推送、下载完成与入库 Emby 全链路，支持一键重新订阅</span>
+                </div>
+                <div class="rp-cluster">
+                  <select id="sub-hist-status" onchange="loadSubHistory()" style="width:145px;">
+                    <option value="all">全部记录</option>
+                    <option value="done">已完成 / 已入库</option>
+                    <option value="organized">已入库 Emby</option>
+                    <option value="completed">已下载待整理</option>
+                    <option value="downloading">下载中</option>
+                  </select>
+                  <select id="sub-hist-type" onchange="loadSubHistory()" style="width:110px;">
+                    <option value="">全部类型</option>
+                    <option value="movie">电影</option>
+                    <option value="tv">剧集</option>
+                    <option value="anime">动漫</option>
+                  </select>
+                  <button class="rp-btn sm" onclick="loadSubHistory()">刷新</button>
+                </div>
+              </div>
+              <div class="rp-table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>影片标题 / 年份 / 季集</th><th>命中种子 / 体积</th><th>下载与入库状态</th><th>来源 / 完成时间</th><th style="width:168px;">操作</th></tr>
+                  </thead>
+                  <tbody id="sub-hist-body">
+                    <tr><td colspan="5"><div class="rp-empty"><strong>暂无订阅下载完成记录</strong>订阅命中资源并推送下载后将自动记录在此</div></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="rp-pager" id="sub-hist-pager"></div>
             </div>
-            <div class="rp-pager" id="sub-hist-pager"></div>
           </div>
 
           <div id="sub-pane-douban" class="rp-card" style="display:none;">
@@ -2636,6 +2666,7 @@
       brushStats: null,
       editingBrushTaskId: null,
       subscriptions: [],
+      completedSubscriptions: [],
       subUnavailable: null,
       subHistory: [],
       editingSubId: null,
@@ -2647,6 +2678,7 @@
         qbTasks:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         subList:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         subUnavail: { page: 1, pageSize: 20, total: 0, totalPages: 0 },
+        subCompleted: { page: 1, pageSize: 10, total: 0, totalPages: 0 },
         subHist:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         douban:     { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         auditMiss:  { page: 1, pageSize: 20, total: 0, totalPages: 0 },
@@ -3015,6 +3047,7 @@
         case 'qbTasks': loadQBTasks(true); break;
         case 'subList': loadSubscriptions(true); break;
         case 'subUnavail': renderSubUnavailable(false); break;
+        case 'subCompleted': loadCompletedSubscriptions(true); break;
         case 'subHist': loadSubHistory(true); break;
         case 'douban': renderDoubanResults(); break;
         case 'auditMiss': renderAuditMissing(false); break;
@@ -3338,7 +3371,7 @@
         const box = document.getElementById('dash-action-result');
         box.classList.add('show');
         box.innerHTML = `<div class="rp-row" style="min-height:0;"><strong>${esc(okMsg)}</strong><button class="rp-btn quiet sm" onclick="document.getElementById('dash-action-result').classList.remove('show')">收起</button></div><div class="rp-cluster">${chips}</div>`;
-        if (path.includes('/douban/') || path.includes('/subscriptions/')) {
+        if (path.includes('/douban/') || path.includes('/subscriptions/') || path.includes('/organizer/')) {
           state.subDirty.list = true;
           state.subDirty.unavailable = true;
           state.subDirty.history = true;
@@ -4023,6 +4056,9 @@
       try {
         const res = (await api('/api/v1/organizer/sync-qb', { method: 'POST', body: { dry_run: false } })) || {};
         toast(`入库完成：整理 ${res.organized || 0}，跳过 ${res.skipped || 0}`);
+        state.subDirty.list = true;
+        state.subDirty.unavailable = true;
+        state.subDirty.history = true;
         if (state.activeTab === 'qb') loadQBTab();
         markDashboardDirtyOrReload();
       }
@@ -4048,7 +4084,7 @@
       });
       if (p === 'list' && (!state.subLoaded.list || state.subDirty.list)) loadSubscriptions(true);
       if (p === 'unavailable' && (!state.subLoaded.unavailable || state.subDirty.unavailable)) loadSubUnavailable();
-      if (p === 'history' && (!state.subLoaded.history || state.subDirty.history)) loadSubHistory(true);
+      if (p === 'history' && (!state.subLoaded.history || state.subDirty.history)) loadSubHistoryPane(true);
     }
     function jumpSubPane(p) {
       const btn = document.querySelector(`.rp-seg[data-seg="sub"] .rp-seg-btn[data-sub-pane="${p}"]`);
@@ -4057,7 +4093,7 @@
     async function loadSubscribeTab() {
       if (state.subPane === 'list') return loadSubscriptions(true);
       if (state.subPane === 'unavailable') return loadSubUnavailable();
-      if (state.subPane === 'history') return loadSubHistory(true);
+      if (state.subPane === 'history') return loadSubHistoryPane(true);
       if (state.subPane === 'douban') {
         if (!state.subLoaded.list || state.subDirty.list) {
           return loadSubscriptions(true);
@@ -4070,7 +4106,7 @@
           state.subDirty[p] = false;
           if (p === 'list') loadSubscriptions(true);
           else if (p === 'unavailable') loadSubUnavailable();
-          else if (p === 'history') loadSubHistory(true);
+          else if (p === 'history') loadSubHistoryPane(true);
         } else {
           state.subDirty[p] = true;
         }
@@ -4141,7 +4177,11 @@
       }
     }
     function openSubModal(id) {
-      const s = id ? ((state.subscriptions || []).find(x => Number(x.id) === Number(id)) || (state.subUnavailable?.items || []).find(x => Number(x.id) === Number(id))) : null;
+      const s = id ? (
+        (state.subscriptions || []).find(x => Number(x.id) === Number(id)) ||
+        (state.completedSubscriptions || []).find(x => Number(x.id) === Number(id)) ||
+        (state.subUnavailable?.items || []).find(x => Number(x.id) === Number(id))
+      ) : null;
       state.editingSubId = s ? s.id : null;
       document.getElementById('sub-modal-title').textContent = s ? `编辑订阅 #${s.id}` : '新增影视订阅';
       document.getElementById('sub-save-btn').textContent = s ? '保存修改' : '添加订阅';
@@ -4189,14 +4229,14 @@
         const editId = Number(state.editingSubId || 0);
         if (editId > 0) {
           await api(`/api/v1/subscriptions/${editId}`, { method: 'PUT', body: payload });
-          toast(`订阅 #${editId} 已更新`);
+          toast(payload.state === 'completed' ? `订阅 #${editId} 已标记完成并归入订阅完成记录` : `订阅 #${editId} 已更新`);
         } else {
           payload.source = 'manual';
           await api('/api/v1/subscriptions', { method: 'POST', body: payload });
-          toast('订阅已添加');
+          toast(payload.state === 'completed' ? '已完成订阅已加入订阅完成记录' : '订阅已添加');
         }
         closeModal('sub-add-modal');
-        refreshOrMarkSubPanes(['list', 'unavailable']);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
         markDashboardDirtyOrReload();
       } catch (e) {
         reportErr('保存失败', e);
@@ -4214,6 +4254,12 @@
         default: return '<span class="rp-tag">待首次搜种</span>';
       }
     }
+    function pickValidTime(...vals) {
+      for (const v of vals) {
+        if (v && !String(v).startsWith('0001-')) return v;
+      }
+      return '';
+    }
     function applySubStatsKPI(stats) {
       if (!stats || typeof stats !== 'object') return;
       if (stats.active !== undefined || stats.total !== undefined || stats.completed !== undefined) {
@@ -4223,6 +4269,15 @@
         document.getElementById('nav-sub-cnt').textContent = activeCnt;
         document.getElementById('sub-stat-active').textContent = activeCnt;
         document.getElementById('sub-stat-total-meta').textContent = `总订阅 ${totalCnt} · 已完成 ${completedCnt}`;
+        const compCntText = completedCnt > 0 ? `(${completedCnt})` : '';
+        const compCntEl = document.getElementById('sub-completed-cnt');
+        if (compCntEl) compCntEl.textContent = compCntText;
+        const tabCntEl = document.getElementById('sub-completed-tab-cnt');
+        if (tabCntEl && tabCntEl.textContent !== compCntText) {
+          tabCntEl.textContent = compCntText;
+          const subSeg = document.querySelector('.rp-seg[data-seg="sub"]');
+          if (subSeg) syncSegmented(subSeg);
+        }
       }
       if (stats.unavailable_total !== undefined || stats.no_resource !== undefined || stats.error_count !== undefined || stats.unsearched !== undefined) {
         document.getElementById('sub-stat-unavail').textContent = Number(stats.unavailable_total || 0);
@@ -4242,10 +4297,9 @@
       try {
         const pg = getPager('subList');
         if (!keepPage) pg.page = 1;
-        const st = document.getElementById('sub-state-filter').value;
+        const st = document.getElementById('sub-state-filter')?.value || 'unfinished';
         const kw = document.getElementById('sub-filter-q')?.value.trim() || '';
-        const p = new URLSearchParams({ page: String(pg.page), page_size: String(pg.pageSize) });
-        if (st) p.set('state', st);
+        const p = new URLSearchParams({ page: String(pg.page), page_size: String(pg.pageSize), state: st });
         if (kw) p.set('q', kw);
         const res = await api('/api/v1/subscriptions?' + p.toString());
         if (!isLatestReq('subList', seq)) return;
@@ -4267,7 +4321,7 @@
         const tbody = document.getElementById('sub-list-body');
         if (state.subscriptions.length === 0) {
           clearPager('sub-list-pager');
-          tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无订阅记录</strong></div></td></tr>';
+          tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无进行中的订阅</strong>已完成的订阅已自动归入「订阅完成记录」</div></td></tr>';
           return;
         }
         tbody.innerHTML = state.subscriptions.map(s => {
@@ -4289,6 +4343,73 @@
         if (!isLatestReq('subList', seq)) return;
         reportErr('加载失败', e);
       }
+    }
+    async function loadCompletedSubscriptions(keepPage = false) {
+      const seq = nextReqSeq('subCompleted');
+      try {
+        const pg = getPager('subCompleted');
+        if (!keepPage) pg.page = 1;
+        const kw = document.getElementById('sub-completed-q')?.value.trim() || '';
+        const p = new URLSearchParams({ page: String(pg.page), page_size: String(pg.pageSize), state: 'completed' });
+        if (kw) p.set('q', kw);
+        const res = await api('/api/v1/subscriptions?' + p.toString());
+        if (!isLatestReq('subCompleted', seq)) return false;
+        const paged = extractPaged(res, pg.page, pg.pageSize);
+        pg.page = paged.page; pg.pageSize = paged.pageSize; pg.total = paged.total; pg.totalPages = paged.totalPages;
+        state.completedSubscriptions = paged.items;
+        if (paged.stats && typeof paged.stats === 'object') {
+          applySubStatsKPI(paged.stats);
+        } else {
+          const compCntEl = document.getElementById('sub-completed-cnt');
+          if (compCntEl) compCntEl.textContent = paged.total > 0 ? `(${paged.total})` : '';
+        }
+        const tbody = document.getElementById('sub-completed-body');
+        if (state.completedSubscriptions.length === 0) {
+          clearPager('sub-completed-pager');
+          tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无已完成订阅</strong>追更完成或 Emby 媒体库已存在全部剧集后将自动归入此处</div></td></tr>';
+          return true;
+        }
+        tbody.innerHTML = state.completedSubscriptions.map(s => {
+          const ep = s.season > 0
+            ? `S${String(s.season).padStart(2,'0')}${s.total_episodes ? ` · 共${s.total_episodes}集` : ''}`
+            : (s.media_type === 'movie' ? '电影' : `${mediaTypeLabel(s.media_type)}${s.total_episodes ? ` · 共${s.total_episodes}集` : ''}`);
+          const reasonText = s.last_search_message || '订阅已完成';
+          const reason = `<div class="rp-label rp-truncate" style="max-width:240px;" title="${esc(reasonText)}">${esc(reasonText)}</div>`;
+          const doneTs = pickValidTime(s.completed_at, s.last_searched_at, s.updated_at);
+          return `<tr>
+            <td><strong>${esc(s.title)}</strong> <span class="rp-label">${esc(s.year || '')}</span>${s.search_keyword ? `<div class="rp-label">词: ${esc(s.search_keyword)}</div>` : ''}</td>
+            <td><span class="rp-tag accent">${esc(s.media_type)}</span> <span class="rp-label">${esc(ep)}</span></td>
+            <td class="rp-label">${esc(s.resolution || '不限')} / ${esc(s.quality || '不限')} ${s.prefer_free ? '· Free' : ''}</td>
+            <td><span class="rp-tag">${esc(s.source)}</span> ${subSearchBadge(s)}${reason}</td>
+            <td class="rp-mono rp-label">${fmtTime(doneTs)}</td>
+            <td><div class="rp-cluster" style="gap:4px;"><button class="rp-btn sm" onclick="resubscribeCompletedSub(${s.id})">重新订阅</button><button class="rp-btn sm" onclick="openSubModal(${s.id})">编辑</button><button class="rp-btn sm negative" onclick="deleteSub(${s.id})">删除</button></div></td>
+          </tr>`;
+        }).join('');
+        renderPager('sub-completed-pager', 'subCompleted');
+        return true;
+      } catch (e) {
+        if (!isLatestReq('subCompleted', seq)) return false;
+        reportErr('加载已完成订阅失败', e);
+        return false;
+      }
+    }
+    async function loadSubHistoryPane(keepPage = false) {
+      const [okComp, okHist] = await Promise.all([
+        loadCompletedSubscriptions(keepPage),
+        loadSubHistory(keepPage)
+      ]);
+      if (okComp && okHist) {
+        state.subLoaded.history = true;
+        state.subDirty.history = false;
+      }
+    }
+    async function resubscribeCompletedSub(id) {
+      try {
+        const sub = (await api(`/api/v1/subscriptions/${id}`, { method: 'PUT', body: { state: 'active' } })) || {};
+        toast(`已重新加入追更订阅: ${sub.title || '#' + id}`);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+      } catch (e) { reportErr('重新订阅失败', e); }
     }
     async function loadSubUnavailable() {
       const seq = nextReqSeq('subUnavail');
@@ -4352,9 +4473,7 @@
         const p = new URLSearchParams({ status: st, page: String(pg.page), page_size: String(pg.pageSize) });
         if (mt) p.set('media_type', mt);
         const res = await api('/api/v1/subscriptions/history?' + p.toString());
-        if (!isLatestReq('subHist', seq)) return;
-        state.subLoaded.history = true;
-        state.subDirty.history = false;
+        if (!isLatestReq('subHist', seq)) return false;
         const paged = extractPaged(res, pg.page, pg.pageSize);
         pg.page = paged.page; pg.pageSize = paged.pageSize; pg.total = paged.total; pg.totalPages = paged.totalPages;
         state.subHistory = paged.items;
@@ -4377,7 +4496,7 @@
         if (state.subHistory.length === 0) {
           clearPager('sub-hist-pager');
           tbody.innerHTML = '<tr><td colspan="5"><div class="rp-empty"><strong>暂无订阅下载完成记录</strong>订阅命中资源并下载完成后将自动记录在此</div></td></tr>';
-          return;
+          return true;
         }
         tbody.innerHTML = state.subHistory.map(h => {
           const ep = h.episodes || (h.season > 0 ? `S${String(h.season).padStart(2,'0')}` : mediaTypeLabel(h.media_type || 'movie'));
@@ -4400,9 +4519,11 @@
           </tr>`;
         }).join('');
         renderPager('sub-hist-pager', 'subHist');
+        return true;
       } catch (e) {
-        if (!isLatestReq('subHist', seq)) return;
+        if (!isLatestReq('subHist', seq)) return false;
         reportErr('加载订阅历史失败', e);
+        return false;
       }
     }
     async function resubscribeHistory(id) {
@@ -4418,7 +4539,7 @@
       try {
         await api(`/api/v1/subscriptions/history/${id}`, { method: 'DELETE' });
         toast('记录已删除');
-        refreshOrMarkSubPanes(['history']);
+        loadSubHistory(true);
         markDashboardDirtyOrReload();
       }
       catch (e) { reportErr('删除失败', e); }
@@ -4452,7 +4573,7 @@
       try {
         await api(`/api/v1/subscriptions/${id}`, { method: 'DELETE' });
         toast(`已删除订阅 #${id}`);
-        refreshOrMarkSubPanes(['list', 'unavailable']);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
         markDashboardDirtyOrReload();
       }
       catch (e) { reportErr('删除失败', e); }

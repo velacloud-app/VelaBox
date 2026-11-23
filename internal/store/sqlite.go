@@ -1613,9 +1613,13 @@ func (s *Store) GetSubscriptionStats() (model.SubscriptionStats, error) {
 func (s *Store) ListSubscriptions(state string) ([]model.Subscription, error) {
 	q := `SELECT ` + subscriptionSelectCols + ` FROM subscriptions`
 	var args []any
-	if state != "" {
-		q += ` WHERE state=?`
-		args = append(args, state)
+	if st := strings.TrimSpace(state); st != "" {
+		if st == "unfinished" {
+			q += ` WHERE state != 'completed'`
+		} else {
+			q += ` WHERE state=?`
+			args = append(args, st)
+		}
 	}
 	q += ` ORDER BY updated_at DESC`
 	rows, err := s.readDB.Query(q, args...)
@@ -1648,8 +1652,12 @@ func (s *Store) ListSubscriptionsPaged(state, searchStatus, keyword string, limi
 	where := `WHERE 1=1`
 	var args []any
 	if st != "" {
-		where += ` AND state=?`
-		args = append(args, st)
+		if st == "unfinished" {
+			where += ` AND state != 'completed'`
+		} else {
+			where += ` AND state=?`
+			args = append(args, st)
+		}
 	}
 	if ss != "" {
 		if ss == "unsearched" {
@@ -1671,6 +1679,9 @@ func (s *Store) ListSubscriptionsPaged(state, searchStatus, keyword string, limi
 		switch st {
 		case "":
 			total = stats.Total
+			needCount = false
+		case "unfinished":
+			total = stats.Total - stats.Completed
 			needCount = false
 		case "active":
 			total = stats.Active
