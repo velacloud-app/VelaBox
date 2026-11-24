@@ -618,6 +618,8 @@ var (
 	_ server.EmbyAuditService                = (*embyaudit.Service)(nil)
 	_ server.EmbyAuditETagService            = (*embyaudit.Service)(nil)
 	_ server.EmbyAuditRawReportService       = (*embyaudit.Service)(nil)
+	_ server.EmbyAuditUnrecognizedService    = (*embyaudit.Service)(nil)
+	_ server.AISubscriptionAuditService      = (*embyaudit.Service)(nil)
 	_ server.MTeamService                    = (*serverMTeamAdapter)(nil)
 	_ server.MTeamSearchWithSizeService      = (*serverMTeamAdapter)(nil)
 	_ server.BrushService                    = (*serverBrushAdapter)(nil)

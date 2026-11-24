@@ -182,6 +182,7 @@ func buildApplication(cfgPath string) (*application, error) {
 		&subscribeMTeamAdapter{client: mteamClient},
 		&subscribeDownloaderAdapter{mgr: downloadMgr},
 	)
+	subSvc.SetTorrentVerifier(aiAnalyzer)
 
 	orgSvc := organizer.NewService(
 		cfgMgr,

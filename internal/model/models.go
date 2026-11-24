@@ -534,38 +534,135 @@ type EmbyEducationGroup struct {
 	Items           []EmbyEducationItem `json:"items"`
 }
 
+// EmbyUnrecognizedItem represents an Emby library item lacking TMDB/IMDb scraping
+// or residing in an unrecognized folder, together with its AI recognition & target path plan.
+type EmbyUnrecognizedItem struct {
+	EmbyItemID         string    `json:"emby_item_id"`
+	RawTitle           string    `json:"raw_title"`
+	ItemType           string    `json:"item_type"` // Movie, Series, Video, File
+	LibraryName        string    `json:"library_name,omitempty"`
+	SourcePath         string    `json:"source_path,omitempty"`
+	FileCount          int       `json:"file_count,omitempty"`
+	UnrecognizedReason string    `json:"unrecognized_reason"`
+	Recognized         bool      `json:"recognized"`
+	MediaType          MediaType `json:"media_type,omitempty"`
+	SuggestedTitle     string    `json:"suggested_title,omitempty"`
+	EnglishTitle       string    `json:"english_title,omitempty"`
+	Year               string    `json:"year,omitempty"`
+	Season             int       `json:"season,omitempty"`
+	Episode            int       `json:"episode,omitempty"`
+	TMDBID             string    `json:"tmdb_id,omitempty"`
+	SecondaryCategory  string    `json:"secondary_category,omitempty"`
+	MatchedEmbyDir     string    `json:"matched_emby_dir,omitempty"`
+	TargetPath         string    `json:"target_path,omitempty"`
+	Confidence         float64   `json:"confidence"`
+	UsedAI             bool      `json:"used_ai"`
+	AIReason           string    `json:"ai_reason,omitempty"`
+	NeedsMove          bool      `json:"needs_move"`
+	Organized          bool      `json:"organized,omitempty"`
+	OrganizeStatus     string    `json:"organize_status,omitempty"` // "", organized, dry_run, skipped, failed
+	OrganizeMessage    string    `json:"organize_message,omitempty"`
+}
+
+// AITorrentVerifyVerdict is the AI verification verdict for one candidate torrent against a subscription.
+type AITorrentVerifyVerdict struct {
+	TorrentID    string  `json:"torrent_id"`
+	TorrentTitle string  `json:"torrent_title,omitempty"`
+	SmallDescr   string  `json:"small_descr,omitempty"`
+	Size         int64   `json:"size,omitempty"`
+	Seeders      int     `json:"seeders,omitempty"`
+	Match        bool    `json:"match"`
+	Confidence   float64 `json:"confidence"`
+	Reason       string  `json:"reason"`
+}
+
+// AISubscriptionAuditItem holds the AI accuracy diagnosis and optional M-Team candidate verification
+// for a single subscription so Douban/manual subscriptions do not download the wrong movie or show.
+type AISubscriptionAuditItem struct {
+	SubscriptionID         int64                    `json:"subscription_id"`
+	Title                  string                   `json:"title"`
+	OriginalTitle          string                   `json:"original_title,omitempty"`
+	Year                   string                   `json:"year,omitempty"`
+	MediaType              MediaType                `json:"media_type"`
+	Season                 int                      `json:"season,omitempty"`
+	TotalEpisodes          int                      `json:"total_episodes,omitempty"`
+	Source                 string                   `json:"source,omitempty"`
+	DoubanID               string                   `json:"douban_id,omitempty"`
+	TMDBID                 string                   `json:"tmdb_id,omitempty"`
+	CurrentKeyword         string                   `json:"current_keyword,omitempty"`
+	CurrentExcludeRegex    string                   `json:"current_exclude_regex,omitempty"`
+	Status                 string                   `json:"status"`     // accurate, warning, mismatch
+	RiskLevel              string                   `json:"risk_level"` // low, medium, high
+	Confidence             float64                  `json:"confidence"`
+	UsedAI                 bool                     `json:"used_ai"`
+	Summary                string                   `json:"summary"`
+	Issues                 []string                 `json:"issues,omitempty"`
+	HasSuggestion          bool                     `json:"has_suggestion"`
+	SuggestedTitle         string                   `json:"suggested_title,omitempty"`
+	SuggestedOriginalTitle string                   `json:"suggested_original_title,omitempty"`
+	SuggestedYear          string                   `json:"suggested_year,omitempty"`
+	SuggestedMediaType     MediaType                `json:"suggested_media_type,omitempty"`
+	SuggestedTMDBID        string                   `json:"suggested_tmdb_id,omitempty"`
+	SuggestedKeyword       string                   `json:"suggested_keyword,omitempty"`
+	SuggestedExcludeRegex  string                   `json:"suggested_exclude_regex,omitempty"`
+	MTeamChecked           bool                     `json:"mteam_checked"`
+	MTeamTotal             int                      `json:"mteam_total,omitempty"`
+	MTeamRuleMatched       int                      `json:"mteam_rule_matched,omitempty"`
+	MTeamVerifiedOK        int                      `json:"mteam_verified_ok,omitempty"`
+	MTeamRejected          int                      `json:"mteam_rejected,omitempty"`
+	Candidates             []AITorrentVerifyVerdict `json:"candidates,omitempty"`
+}
+
+// AISubscriptionAuditReport summarizes an AI accuracy audit across active subscriptions.
+type AISubscriptionAuditReport struct {
+	CheckedAt        time.Time                 `json:"checked_at"`
+	TotalChecked     int                       `json:"total_checked"`
+	AccurateCount    int                       `json:"accurate_count"`
+	WarningCount     int                       `json:"warning_count"`
+	MismatchCount    int                       `json:"mismatch_count"`
+	RejectedTorrents int                       `json:"rejected_torrents"`
+	UsedAI           bool                      `json:"used_ai"`
+	UsedTMDB         bool                      `json:"used_tmdb"`
+	AICalls          int                       `json:"ai_calls"`
+	Items            []AISubscriptionAuditItem `json:"items"`
+	Warnings         []string                  `json:"warnings,omitempty"`
+}
+
 // EmbyAuditSummary holds high-level metrics and AI narrative summary for an Emby library audit.
 type EmbyAuditSummary struct {
-	TotalItems          int      `json:"total_items"`
-	MovieCount          int      `json:"movie_count"`
-	SeriesCount         int      `json:"series_count"`
-	VideoCount          int      `json:"video_count"`
-	CompleteSeriesCount int      `json:"complete_series_count"`
-	MissingSeriesCount  int      `json:"missing_series_count"`
-	MissingSeasonCount  int      `json:"missing_season_count"`
-	MissingEpisodeCount int      `json:"missing_episode_count"`
-	EducationItemCount  int      `json:"education_item_count"`
-	EducationGroupCount int      `json:"education_group_count"`
-	EducationUntagged   int      `json:"education_untagged_count"`
-	MTeamCheckedCount   int      `json:"mteam_checked_count"`
-	MTeamAvailableCount int      `json:"mteam_available_count"`
-	UsedAI              bool     `json:"used_ai"`
-	UsedTMDB            bool     `json:"used_tmdb"`
-	AICalls             int      `json:"ai_calls"`
-	TMDBCalls           int      `json:"tmdb_calls"`
-	Headline            string   `json:"headline"`
-	Narrative           string   `json:"narrative"`
-	Recommendations     []string `json:"recommendations,omitempty"`
+	TotalItems                  int      `json:"total_items"`
+	MovieCount                  int      `json:"movie_count"`
+	SeriesCount                 int      `json:"series_count"`
+	VideoCount                  int      `json:"video_count"`
+	CompleteSeriesCount         int      `json:"complete_series_count"`
+	MissingSeriesCount          int      `json:"missing_series_count"`
+	MissingSeasonCount          int      `json:"missing_season_count"`
+	MissingEpisodeCount         int      `json:"missing_episode_count"`
+	UnrecognizedCount           int      `json:"unrecognized_count"`
+	UnrecognizedRecognizedCount int      `json:"unrecognized_recognized_count"`
+	EducationItemCount          int      `json:"education_item_count"`
+	EducationGroupCount         int      `json:"education_group_count"`
+	EducationUntagged           int      `json:"education_untagged_count"`
+	MTeamCheckedCount           int      `json:"mteam_checked_count"`
+	MTeamAvailableCount         int      `json:"mteam_available_count"`
+	UsedAI                      bool     `json:"used_ai"`
+	UsedTMDB                    bool     `json:"used_tmdb"`
+	AICalls                     int      `json:"ai_calls"`
+	TMDBCalls                   int      `json:"tmdb_calls"`
+	Headline                    string   `json:"headline"`
+	Narrative                   string   `json:"narrative"`
+	Recommendations             []string `json:"recommendations,omitempty"`
 }
 
 // EmbyAuditReport is the persisted snapshot of an AI Emby library analysis run.
 type EmbyAuditReport struct {
-	ID              string               `json:"id"`
-	StartedAt       time.Time            `json:"started_at"`
-	FinishedAt      time.Time            `json:"finished_at"`
-	SyncedFromEmby  bool                 `json:"synced_from_emby"`
-	Summary         EmbyAuditSummary     `json:"summary"`
-	MissingSeries   []EmbyMissingSeries  `json:"missing_series"`
-	EducationGroups []EmbyEducationGroup `json:"education_groups"`
-	Warnings        []string             `json:"warnings,omitempty"`
+	ID                string                 `json:"id"`
+	StartedAt         time.Time              `json:"started_at"`
+	FinishedAt        time.Time              `json:"finished_at"`
+	SyncedFromEmby    bool                   `json:"synced_from_emby"`
+	Summary           EmbyAuditSummary       `json:"summary"`
+	UnrecognizedItems []EmbyUnrecognizedItem `json:"unrecognized_items"`
+	MissingSeries     []EmbyMissingSeries    `json:"missing_series"`
+	EducationGroups   []EmbyEducationGroup   `json:"education_groups"`
+	Warnings          []string               `json:"warnings,omitempty"`
 }

@@ -16,12 +16,15 @@ import (
 
 type mockEmbyAudit struct {
 	report          *model.EmbyAuditReport
+	subAuditReport  *model.AISubscriptionAuditReport
 	lastRunOpts     embyaudit.AnalyzeOptions
 	lastMTeamReq    embyaudit.MTeamCheckRequest
 	lastSupReq      embyaudit.SupplementRequest
 	lastSupBatch    []embyaudit.SupplementRequest
 	lastTagReq      embyaudit.ApplyEducationTagsRequest
 	lastOrganizeReq embyaudit.OrganizeEducationRequest
+	lastUnrecOrgReq embyaudit.OrganizeUnrecognizedRequest
+	lastSubAuditReq embyaudit.SubscriptionAuditRequest
 }
 
 func (m *mockEmbyAudit) GetLatestReport() (*model.EmbyAuditReport, error) {
@@ -120,6 +123,41 @@ func (m *mockEmbyAudit) OrganizeEducationResources(ctx context.Context, req emby
 	}, nil
 }
 
+func (m *mockEmbyAudit) OrganizeUnrecognizedItems(ctx context.Context, req embyaudit.OrganizeUnrecognizedRequest) (*embyaudit.OrganizeUnrecognizedResult, error) {
+	m.lastUnrecOrgReq = req
+	return &embyaudit.OrganizeUnrecognizedResult{
+		RunID:         "unrec-run-1",
+		DryRun:        req.DryRun,
+		Scanned:       1,
+		Organized:     1,
+		Quarantined:   1,
+		EmbyRefreshed: !req.DryRun,
+		Items: []embyaudit.UnrecognizedOrganizeOutcome{
+			{EmbyItemID: "u1", RawTitle: "Doctor-X", Status: "dry_run"},
+		},
+	}, nil
+}
+
+func (m *mockEmbyAudit) GetLatestSubscriptionAudit() (*model.AISubscriptionAuditReport, error) {
+	return m.subAuditReport, nil
+}
+
+func (m *mockEmbyAudit) AuditSubscriptions(ctx context.Context, req embyaudit.SubscriptionAuditRequest) (*model.AISubscriptionAuditReport, error) {
+	m.lastSubAuditReq = req
+	m.subAuditReport = &model.AISubscriptionAuditReport{
+		TotalChecked:     2,
+		AccurateCount:    1,
+		MismatchCount:    1,
+		RejectedTorrents: 2,
+		UsedAI:           true,
+		UsedTMDB:         true,
+		Items: []model.AISubscriptionAuditItem{
+			{SubscriptionID: 31, Title: "沙丘", Status: "mismatch", HasSuggestion: true, SuggestedOriginalTitle: "Dune"},
+		},
+	}
+	return m.subAuditReport, nil
+}
+
 func TestEmbyAuditHTTPEndpoints(t *testing.T) {
 	cfgMgr, err := config.NewManager(filepath.Join(t.TempDir(), "config.yaml"))
 	if err != nil {
@@ -201,5 +239,42 @@ func TestEmbyAuditHTTPEndpoints(t *testing.T) {
 	var env APIResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || env.Code != 0 {
 		t.Fatalf("unexpected envelope: %s", rec.Body.String())
+	}
+
+	// 8. POST /api/v1/emby/analysis/unrecognized/organize (with dry_run query & item_ids)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/emby/analysis/unrecognized/organize?dry_run=true",
+		bytes.NewBufferString(`{"item_ids":["u1"]}`)))
+	if rec.Code != http.StatusOK || !mockAudit.lastUnrecOrgReq.DryRun || len(mockAudit.lastUnrecOrgReq.ItemIDs) != 1 || mockAudit.lastUnrecOrgReq.ItemIDs[0] != "u1" {
+		t.Fatalf("unrecognized organize failed: %d %s req=%+v", rec.Code, rec.Body.String(), mockAudit.lastUnrecOrgReq)
+	}
+
+	// 9. POST & GET /api/v1/ai/subscriptions/audit
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/ai/subscriptions/audit",
+		bytes.NewBufferString(`{"subscription_ids":[31],"check_mteam":true,"force_refresh":true}`)))
+	if rec.Code != http.StatusOK || !mockAudit.lastSubAuditReq.CheckMTeam || !mockAudit.lastSubAuditReq.ForceRefresh || len(mockAudit.lastSubAuditReq.SubscriptionIDs) != 1 {
+		t.Fatalf("ai subscription audit POST failed: %d %s req=%+v", rec.Code, rec.Body.String(), mockAudit.lastSubAuditReq)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"rejected_torrents":2`)) {
+		t.Fatalf("expected rejected_torrents in POST response: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ai/subscriptions/audit", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte(`"suggested_original_title":"Dune"`)) {
+		t.Fatalf("ai subscription audit GET failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 10. Nil EmbyAudit returns 503 for new endpoints as well.
+	rec = httptest.NewRecorder()
+	srvNil.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/emby/analysis/unrecognized/organize", bytes.NewBufferString(`{}`)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when EmbyAudit nil on unrecognized organize, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	srvNil.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ai/subscriptions/audit", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when EmbyAudit nil on subscription audit GET, got %d", rec.Code)
 	}
 }

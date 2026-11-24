@@ -742,6 +742,19 @@
       gap: var(--rp-space-3);
       min-width: 0;
     }
+    .rp-lib-card {
+      cursor: pointer;
+      transition: border-color 140ms var(--rp-ease), background 140ms var(--rp-ease), box-shadow 140ms var(--rp-ease);
+    }
+    .rp-lib-card:hover {
+      border-color: color-mix(in srgb, var(--rp-accent) 55%, transparent);
+      background: color-mix(in srgb, var(--rp-accent) 5%, var(--rp-base));
+    }
+    .rp-lib-card.active {
+      border-color: var(--rp-accent);
+      background: color-mix(in srgb, var(--rp-accent) 10%, var(--rp-base));
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--rp-accent) 28%, transparent);
+    }
     .rp-row {
       display: flex;
       align-items: center;
@@ -1513,7 +1526,11 @@
           </button>
           <button class="rp-nav" data-tab="emby" data-group="routing">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>
-            <span>Emby 媒体库与 AI 整理</span>
+            <span>Emby 媒体库</span>
+          </button>
+          <button class="rp-nav" data-tab="ai" data-group="routing">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l1.8 4.9L19 9.5l-4.2 3.1 1.4 5.1L12 14.8l-4.2 2.9 1.4-5.1L5 9.5l5.2-1.6L12 3Z"/></svg>
+            <span>AI 整理</span>
           </button>
         </div>
 
@@ -2077,18 +2094,18 @@
           </div>
         </section>
 
-        <!-- TAB 5: Emby 媒体库与 AI 整理 -->
+        <!-- TAB 5: Emby 媒体库 -->
         <section id="tab-emby" class="tab-pane">
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">Emby 媒体库与 AI 整理</h1>
+                <h1 class="rp-h1">Emby 媒体库</h1>
                 <span class="rp-tag ok" id="emby-conn-pill"><span class="rp-tag-dot"></span>检测中</span>
               </div>
               <div class="rp-cluster">
-                <button class="rp-btn accent" id="emby-head-audit-btn" onclick="runEmbyAudit()">AI 全库体检分析</button>
                 <button class="rp-btn" onclick="syncEmby()">同步媒体库索引</button>
                 <button class="rp-btn" onclick="refreshEmby()">刷新 Emby 媒体库</button>
+                <button class="rp-btn accent" onclick="switchTab('ai')">前往 AI 整理 →</button>
               </div>
             </div>
             <div class="rp-hint" id="emby-status-line">正在连接 Emby 服务器…</div>
@@ -2098,11 +2115,59 @@
             <div class="rp-card"><span class="rp-label">正在加载 Emby 媒体库…</span></div>
           </div>
 
-          <!-- AI Emby Library Audit Card: Missing Episodes + M-Team Supplement + Untagged Education Organization -->
+          <div class="rp-card" id="emby-items-card">
+            <div class="rp-row">
+              <div>
+                <div class="rp-cluster" style="gap:8px;">
+                  <h3 class="rp-h3">Emby 已索引媒体</h3>
+                  <span class="rp-tag accent" id="emby-active-lib-pill" style="display:none;cursor:pointer;" onclick="clearEmbyLibFilter()" title="点击取消当前媒体库筛选"></span>
+                </div>
+                <span class="rp-label">点击上方媒体库卡片可快速按库筛选；未识别或缺少刮削的项目可前往 <button type="button" class="rp-inline-link" onclick="openAIUnrecognizedFromEmby()">AI 整理 → 未识别归位 →</button></span>
+              </div>
+              <div class="rp-cluster">
+                <input type="text" id="emby-item-q" placeholder="搜索片名 / 路径 / TMDB / Tag" style="width:210px;" onkeydown="if(event.key==='Enter')loadEmbyItems()" />
+                <select id="emby-item-type" onchange="loadEmbyItems()" style="width:120px;">
+                  <option value="">全部类型</option>
+                  <option value="Movie">电影</option>
+                  <option value="Series">剧集</option>
+                </select>
+                <button class="rp-btn sm" onclick="loadEmbyItems()">刷新</button>
+              </div>
+            </div>
+            <div class="rp-table-wrap">
+              <table>
+                <thead>
+                  <tr><th>媒体名称</th><th>类型 / 年份</th><th>TMDB / 集数</th><th>Emby Tag</th><th>媒体库 / 路径</th></tr>
+                </thead>
+                <tbody id="emby-items-body">
+                  <tr><td colspan="5"><div class="rp-empty"><strong>暂无 Emby 索引缓存</strong>点击「同步媒体库索引」拉取目录结构</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="rp-pager" id="emby-items-pager"></div>
+          </div>
+        </section>
+
+        <!-- TAB 6: AI 整理 -->
+        <section id="tab-ai" class="tab-pane">
+          <div class="rp-head">
+            <div class="rp-head-row">
+              <div class="rp-title">
+                <h1 class="rp-h1">AI 整理</h1>
+                <span class="rp-hint">Emby 未识别项目识别归位 · 缺失剧集查馒头确认下载 · 豆瓣订阅 AI 防找错核验</span>
+              </div>
+              <div class="rp-cluster">
+                <button class="rp-btn positive" onclick="openSubAuditAndRun()">AI 核验豆瓣订阅</button>
+                <button class="rp-btn accent" id="emby-head-audit-btn" onclick="runEmbyAudit()">AI 全库体检分析</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- AI Overview Card -->
           <div class="rp-card" id="emby-audit-card">
             <div class="rp-row">
               <div class="rp-cluster">
-                <h3 class="rp-h3">AI 媒体库体检：缺集补全与教育资源整理</h3>
+                <h3 class="rp-h3">AI 整理总览：未识别归位 · 缺失剧集补全 · 豆瓣订阅核验</h3>
                 <span class="rp-tag" id="audit-meta-pill">尚未分析</span>
               </div>
               <div class="rp-cluster">
@@ -2121,15 +2186,15 @@
             </div>
 
             <div class="rp-kv-grid" id="audit-kpi-grid">
-              <div class="rp-kv-box"><div class="k">缺失剧集</div><div class="v" id="audit-kpi-missing">-</div></div>
-              <div class="rp-kv-box"><div class="k">馒头可补充</div><div class="v" id="audit-kpi-mteam">-</div></div>
-              <div class="rp-kv-box"><div class="k">教育资源（按标题整理）</div><div class="v" id="audit-kpi-edu">-</div></div>
-              <div class="rp-kv-box"><div class="k">完整影视</div><div class="v" id="audit-kpi-clean">-</div></div>
+              <div class="rp-kv-box" style="cursor:pointer;" onclick="switchEmbySub('unrecognized')"><div class="k">1. 未识别待归位</div><div class="v" id="audit-kpi-unrec">-</div></div>
+              <div class="rp-kv-box" style="cursor:pointer;" onclick="switchEmbySub('missing')"><div class="k">2. 缺失剧集 / 馒头可补</div><div class="v" id="audit-kpi-missing">-</div><div class="rp-label" id="audit-kpi-mteam" style="margin-top:2px;">-</div></div>
+              <div class="rp-kv-box" style="cursor:pointer;" onclick="switchEmbySub('subcheck')"><div class="k">3. 豆瓣订阅 AI 核验</div><div class="v" id="audit-kpi-subcheck">点击核验</div></div>
+              <div class="rp-kv-box" style="cursor:pointer;" onclick="switchEmbySub('education')"><div class="k">教育专题 / 完整影视</div><div class="v" id="audit-kpi-edu">-</div><div class="rp-label" id="audit-kpi-clean" style="margin-top:2px;">-</div></div>
             </div>
 
             <div class="rp-audit-box" id="audit-briefing">
-              <strong id="audit-headline" style="font-size:14px;">点击「开始 AI 分析」扫描 Emby 媒体库</strong>
-              <div class="rp-audit-narrative" id="audit-narrative">将自动结合 TMDB 与 AI 分析每部剧集缺失的季/集，检索馒头（M-Team）可用资源并由你确认是否补充；同时自动识别无 Tag 教育资源并按标题单独整理。</div>
+              <strong id="audit-headline" style="font-size:14px;">点击「开始 AI 分析」扫描 Emby 未识别项与缺失剧集，或点击「AI 核验豆瓣订阅」防止找错资源</strong>
+              <div class="rp-audit-narrative" id="audit-narrative">核心能力：1）识别 Emby 未刮削或未识别目录项目并安全归位到对应媒体库位置；2）罗列缺失剧集并检索馒头（M-Team）候选资源由你确认下载；3）用 AI 校验豆瓣/追更订阅与候选种子是否准确一致，拦截同名错配。</div>
               <ul class="rp-audit-recs" id="audit-recs" style="display:none;"></ul>
               <div class="rp-label" id="audit-warnings" style="display:none;color:var(--rp-notice);"></div>
             </div>
@@ -2137,15 +2202,32 @@
 
           <div class="rp-card">
             <div class="rp-row">
-              <div class="rp-seg" data-seg="emby" id="emby-sub-seg">
+              <div class="rp-seg" data-seg="ai" id="emby-sub-seg">
                 <div class="rp-seg-slider"></div>
-                <button class="rp-seg-btn active" data-sub="missing" onclick="switchEmbySub('missing', this)">缺失剧集补全 <span class="rp-label" id="emby-missing-cnt"></span></button>
+                <button class="rp-seg-btn active" data-sub="unrecognized" onclick="switchEmbySub('unrecognized', this)">未识别归位 <span class="rp-label" id="emby-unrec-cnt"></span></button>
+                <button class="rp-seg-btn" data-sub="missing" onclick="switchEmbySub('missing', this)">缺失剧集补全 <span class="rp-label" id="emby-missing-cnt"></span></button>
+                <button class="rp-seg-btn" data-sub="subcheck" onclick="switchEmbySub('subcheck', this)">豆瓣订阅核验 <span class="rp-label" id="ai-subcheck-cnt"></span></button>
                 <button class="rp-seg-btn" data-sub="education" onclick="switchEmbySub('education', this)">教育资源整理 <span class="rp-label" id="emby-edu-cnt"></span></button>
-                <button class="rp-seg-btn" data-sub="records" onclick="switchEmbySub('records', this)">整理与审计记录</button>
-                <button class="rp-seg-btn" data-sub="items" onclick="switchEmbySub('items', this)">Emby 已索引媒体</button>
+                <button class="rp-seg-btn" data-sub="records" onclick="switchEmbySub('records', this)">整理记录与工具</button>
               </div>
               <div class="rp-cluster">
-                <div class="rp-cluster" id="emby-missing-tools">
+                <div class="rp-cluster" id="emby-unrec-tools">
+                  <select id="audit-unrec-filter" onchange="renderAuditUnrecognized(true)" style="width:140px;">
+                    <option value="all">全部未识别项</option>
+                    <option value="ready">已识别可归位</option>
+                    <option value="organized">已完成归位</option>
+                    <option value="pending">待人工确认</option>
+                  </select>
+                  <label class="rp-switch">
+                    <span style="font-size:12px;">演练模式</span>
+                    <input type="checkbox" id="unrec-dry-run" checked />
+                    <span class="rp-switch-track"></span>
+                  </label>
+                  <span class="rp-label" id="audit-unrec-sel-cnt" style="display:none;"></span>
+                  <button class="rp-btn sm accent" onclick="organizeUnrecognizedSelected()">批量归位到 Emby</button>
+                </div>
+
+                <div class="rp-cluster" id="emby-missing-tools" style="display:none;">
                   <select id="audit-missing-filter" onchange="renderAuditMissing(true)" style="width:140px;">
                     <option value="all">全部缺失剧集</option>
                     <option value="mteam">馒头有资源</option>
@@ -2155,6 +2237,21 @@
                   <span class="rp-label" id="audit-missing-sel-cnt" style="display:none;"></span>
                   <button class="rp-btn sm" onclick="batchSupplementMissing('subscribe_only')">批量仅加订阅</button>
                   <button class="rp-btn sm accent" onclick="batchSupplementMissing('subscribe_and_search')">批量馒头补全</button>
+                </div>
+
+                <div class="rp-cluster" id="ai-subcheck-tools" style="display:none;">
+                  <select id="subcheck-filter" onchange="renderSubAudit(true)" style="width:135px;">
+                    <option value="all">全部订阅</option>
+                    <option value="mismatch">存在错配风险</option>
+                    <option value="warning">建议优化</option>
+                    <option value="accurate">核验准确</option>
+                  </select>
+                  <label class="rp-switch">
+                    <span style="font-size:12px;">试搜馒头核验</span>
+                    <input type="checkbox" id="subcheck-opt-mteam" checked />
+                    <span class="rp-switch-track"></span>
+                  </label>
+                  <button class="rp-btn sm accent" id="subcheck-run-btn" onclick="runSubAudit()">运行 AI 订阅核验</button>
                 </div>
 
                 <div class="rp-cluster" id="emby-edu-tools" style="display:none;">
@@ -2188,17 +2285,32 @@
                   </select>
                 </div>
 
-                <input type="text" id="emby-item-q" placeholder="搜索片名 / 路径 / TMDB / Tag" style="width:200px;display:none;" onkeydown="if(event.key==='Enter')loadEmbyItems()" />
-                <select id="emby-item-type" onchange="loadEmbyItems()" style="width:120px;display:none;">
-                  <option value="">全部类型</option>
-                  <option value="Movie">电影</option>
-                  <option value="Series">剧集</option>
-                </select>
-                <button class="rp-btn sm" onclick="loadEmbyTab()">刷新</button>
+                <button class="rp-btn sm" onclick="loadAITab()">刷新</button>
               </div>
             </div>
 
-            <div id="emby-sub-missing">
+            <div id="emby-sub-unrecognized" style="display:flex;flex-direction:column;gap:12px;">
+              <div class="rp-summary" id="unrec-action-summary"></div>
+              <div class="rp-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:34px;"><input type="checkbox" class="rp-check" id="audit-unrec-checkall" onchange="toggleAllUnrecChecks(this.checked)" /></th>
+                      <th>Emby 原条目 / 源路径</th>
+                      <th>AI + TMDB 识别结果</th>
+                      <th>规划 Emby 目标位置</th>
+                      <th style="width:136px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-unrec-body">
+                    <tr><td colspan="5"><div class="rp-empty"><strong>尚未扫描未识别项目</strong>点击上方「开始 AI 分析」自动扫描 Emby 未识别库与无刮削项目并规划目标目录</div></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="rp-pager" id="audit-unrec-pager"></div>
+            </div>
+
+            <div id="emby-sub-missing" style="display:none;">
               <div class="rp-table-wrap">
                 <table>
                   <thead>
@@ -2207,15 +2319,35 @@
                       <th>剧集信息</th>
                       <th>缺失季 / 集详情</th>
                       <th>馒头（M-Team）资源</th>
-                      <th>是否补充</th>
+                      <th>是否下载补充</th>
                     </tr>
                   </thead>
                   <tbody id="audit-missing-body">
-                    <tr><td colspan="5"><div class="rp-empty"><strong>尚未生成分析报告</strong>点击上方「开始 AI 分析」即可检测 Emby 剧集缺失情况</div></td></tr>
+                    <tr><td colspan="5"><div class="rp-empty"><strong>尚未生成分析报告</strong>点击上方「开始 AI 分析」即可检测 Emby 剧集缺失并查馒头资源</div></td></tr>
                   </tbody>
                 </table>
               </div>
               <div class="rp-pager" id="audit-missing-pager"></div>
+            </div>
+
+            <div id="ai-sub-subcheck" style="display:none;flex-direction:column;gap:12px;">
+              <div class="rp-summary" id="subcheck-summary"></div>
+              <div class="rp-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>豆瓣 / 追更订阅</th>
+                      <th>AI 准确性诊断与修正建议</th>
+                      <th>馒头候选防错核验</th>
+                      <th style="width:184px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="subcheck-body">
+                    <tr><td colspan="4"><div class="rp-empty"><strong>尚未运行豆瓣订阅 AI 核验</strong>点击右上角「运行 AI 订阅核验」校验当前订阅是否准确，提前拦截找错的种子</div></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="rp-pager" id="subcheck-pager"></div>
             </div>
 
             <div id="emby-sub-education" style="display:none;flex-direction:column;gap:12px;">
@@ -2226,7 +2358,7 @@
               <div class="rp-pager" id="audit-edu-pager"></div>
             </div>
 
-            <div id="emby-sub-records" style="display:none;">
+            <div id="emby-sub-records" style="display:none;flex-direction:column;gap:16px;">
               <div class="rp-table-wrap">
                 <table>
                   <thead>
@@ -2238,76 +2370,62 @@
                 </table>
               </div>
               <div class="rp-pager" id="org-records-pager"></div>
-            </div>
 
-            <div id="emby-sub-items" style="display:none;">
-              <div class="rp-table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>媒体名称</th><th>类型 / 年份</th><th>TMDB / 集数</th><th>Emby Tag</th><th>媒体库 / 路径</th></tr>
-                  </thead>
-                  <tbody id="emby-items-body">
-                    <tr><td colspan="5"><div class="rp-empty"><strong>暂无 Emby 索引缓存</strong>点击「同步媒体库索引」拉取目录结构</div></td></tr>
-                  </tbody>
-                </table>
-              </div>
-              <div class="rp-pager" id="emby-items-pager"></div>
-            </div>
-          </div>
+              <div class="rp-g2">
+                <div class="rp-card">
+                  <div class="rp-row">
+                    <h3 class="rp-h3">AI 识别与 Emby 路径规划预览</h3>
+                  </div>
+                  <div class="rp-form-grid">
+                    <div class="rp-field span-2">
+                      <label>待测试媒体文件名</label>
+                      <input type="text" id="org-filename" placeholder="例如：Jade.Dynasty.S04E11.2160p.WEB-DL.H265.mkv" onkeydown="if(event.key==='Enter')analyzePreview()" />
+                    </div>
+                    <div class="rp-field span-2">
+                      <label>父目录名（可选）</label>
+                      <input type="text" id="org-parent" placeholder="例如：诛仙 第四季" onkeydown="if(event.key==='Enter')analyzePreview()" />
+                    </div>
+                  </div>
+                  <div class="rp-cluster">
+                    <button class="rp-btn accent" onclick="analyzePreview()">运行 AI 路径规划预览</button>
+                  </div>
+                  <div class="rp-preview" id="org-analyze-card">
+                    <div class="rp-row">
+                      <strong id="pv-title" style="font-size:15px;">-</strong>
+                      <div class="rp-cluster" id="pv-badges"></div>
+                    </div>
+                    <div class="rp-kv-grid" id="pv-kvs"></div>
+                    <div class="rp-path-bar" id="pv-path">-</div>
+                  </div>
+                </div>
 
-          <div class="rp-g2">
-            <div class="rp-card">
-              <div class="rp-row">
-                <h3 class="rp-h3">AI 识别与 Emby 路径规划预览</h3>
-              </div>
-              <div class="rp-form-grid">
-                <div class="rp-field span-2">
-                  <label>待测试媒体文件名</label>
-                  <input type="text" id="org-filename" placeholder="例如：Jade.Dynasty.S04E11.2160p.WEB-DL.H265.mkv" onkeydown="if(event.key==='Enter')analyzePreview()" />
-                </div>
-                <div class="rp-field span-2">
-                  <label>父目录名（可选）</label>
-                  <input type="text" id="org-parent" placeholder="例如：诛仙 第四季" onkeydown="if(event.key==='Enter')analyzePreview()" />
-                </div>
-              </div>
-              <div class="rp-cluster">
-                <button class="rp-btn accent" onclick="analyzePreview()">运行 AI 路径规划预览</button>
-              </div>
-              <div class="rp-preview" id="org-analyze-card">
-                <div class="rp-row">
-                  <strong id="pv-title" style="font-size:15px;">-</strong>
-                  <div class="rp-cluster" id="pv-badges"></div>
-                </div>
-                <div class="rp-kv-grid" id="pv-kvs"></div>
-                <div class="rp-path-bar" id="pv-path">-</div>
-              </div>
-            </div>
-
-            <div class="rp-card">
-              <div class="rp-row">
-                <h3 class="rp-h3">媒体同步与 AI 校准执行</h3>
-                <label class="rp-switch">
-                  <span style="font-size:12.5px;font-weight:500;">演练模式 (Dry-Run)</span>
-                  <input type="checkbox" id="org-dry-run" checked />
-                  <span class="rp-switch-track"></span>
-                </label>
-              </div>
-              <div class="rp-form-grid">
-                <div class="rp-field">
-                  <label>定时同步目录 ID（留空全部）</label>
-                  <input type="text" id="org-sync-dir-id" placeholder="sync_dir_id" />
-                </div>
-                <div class="rp-field">
-                  <label>AI 校准目标目录（留空默认未识别目录）</label>
-                  <input type="text" id="org-ai-dir" placeholder="/data/media/unknown" />
+                <div class="rp-card">
+                  <div class="rp-row">
+                    <h3 class="rp-h3">媒体同步与 AI 校准执行</h3>
+                    <label class="rp-switch">
+                      <span style="font-size:12.5px;font-weight:500;">演练模式 (Dry-Run)</span>
+                      <input type="checkbox" id="org-dry-run" checked />
+                      <span class="rp-switch-track"></span>
+                    </label>
+                  </div>
+                  <div class="rp-form-grid">
+                    <div class="rp-field">
+                      <label>定时同步目录 ID（留空全部）</label>
+                      <input type="text" id="org-sync-dir-id" placeholder="sync_dir_id" />
+                    </div>
+                    <div class="rp-field">
+                      <label>AI 校准目标目录（留空默认未识别目录）</label>
+                      <input type="text" id="org-ai-dir" placeholder="/data/media/unknown" />
+                    </div>
+                  </div>
+                  <div class="rp-cluster">
+                    <button class="rp-btn positive org-run-btn" onclick="runOrganize('qb', this)">同步 qB 已完成下载</button>
+                    <button class="rp-btn org-run-btn" onclick="runOrganize('dirs', this)">执行定时目录同步</button>
+                    <button class="rp-btn notice org-run-btn" onclick="runOrganize('ai', this)">执行 AI 校准整理</button>
+                  </div>
+                  <div class="rp-summary" id="org-run-summary"></div>
                 </div>
               </div>
-              <div class="rp-cluster">
-                <button class="rp-btn positive org-run-btn" onclick="runOrganize('qb', this)">同步 qB 已完成下载</button>
-                <button class="rp-btn org-run-btn" onclick="runOrganize('dirs', this)">执行定时目录同步</button>
-                <button class="rp-btn notice org-run-btn" onclick="runOrganize('ai', this)">执行 AI 校准整理</button>
-              </div>
-              <div class="rp-summary" id="org-run-summary"></div>
             </div>
           </div>
         </section>
@@ -2456,6 +2574,7 @@
     <button data-tab="qb" onclick="switchTab('qb')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span><span>qB</span></button>
     <button data-tab="subscribe" onclick="switchTab('subscribe')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>订阅</span></button>
     <button data-tab="emby" onclick="switchTab('emby')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/></svg></span><span>Emby</span></button>
+    <button data-tab="ai" onclick="switchTab('ai')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.9L19 9.5l-4.2 3.1 1.4 5.1L12 14.8l-4.2 2.9 1.4-5.1L5 9.5l5.2-1.6L12 3Z"/></svg></span><span>AI</span></button>
     <button data-tab="config" onclick="switchTab('config')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83"/></svg></span><span>配置</span></button>
   </nav>
 
@@ -2628,16 +2747,25 @@
       mteamSub: 'search',
       qbSubtab: 'live',
       subPane: 'list',
-      embySub: 'missing',
+      embySub: 'unrecognized',
       embyAuditReport: null,
+      embyLibraries: [],
+      embyActiveLibrary: '',
       embyAuditLoaded: false,
       embyAuditDirty: false,
       embyAuditRunning: false,
       embyAuditPollTimer: null,
       embyAuditPolling: false,
       embyAuditPollErrors: 0,
+      auditUnrecDirty: false,
       auditMissingDirty: false,
       auditEduDirty: false,
+      auditUnrecFiltered: [],
+      auditSelectedUnrec: {},
+      subAuditReport: null,
+      subAuditFiltered: [],
+      subAuditLoaded: false,
+      subAuditRunning: false,
       dashboardDirty: false,
       dashboardLoadedAt: 0,
       subLoaded: { list: false, unavailable: false, history: false },
@@ -2681,7 +2809,9 @@
         subCompleted: { page: 1, pageSize: 10, total: 0, totalPages: 0 },
         subHist:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         douban:     { page: 1, pageSize: 20, total: 0, totalPages: 0 },
+        auditUnrec: { page: 1, pageSize: 15, total: 0, totalPages: 0 },
         auditMiss:  { page: 1, pageSize: 20, total: 0, totalPages: 0 },
+        subCheck:   { page: 1, pageSize: 15, total: 0, totalPages: 0 },
         auditEdu:   { page: 1, pageSize: 15, total: 0, totalPages: 0 },
         orgRecs:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         embyItems:  { page: 1, pageSize: 20, total: 0, totalPages: 0 }
@@ -2785,8 +2915,10 @@
       { label: '馒头搜索与刷流', hint: '页面', run: () => switchTab('mteam') },
       { label: 'qBittorrent 下载管理', hint: '页面', run: () => switchTab('qb') },
       { label: '豆瓣与订阅', hint: '页面', run: () => switchTab('subscribe') },
-      { label: 'Emby 媒体库与 AI 整理', hint: '页面', run: () => switchTab('emby') },
-      { label: 'AI 体检 Emby 缺集与教育资源', hint: '动作', run: () => openEmbyAuditFromDash() },
+      { label: 'Emby 媒体库', hint: '页面', run: () => switchTab('emby') },
+      { label: 'AI 整理', hint: '页面', run: () => switchTab('ai') },
+      { label: 'AI 未识别归位与缺失剧集补全', hint: '动作', run: () => openEmbyAuditFromDash() },
+      { label: 'AI 豆瓣订阅准确度核验', hint: '动作', run: () => openSubAuditFromDash() },
       { label: '系统配置', hint: '页面', run: () => switchTab('config') },
       { label: '立即同步 qBittorrent 种子', hint: '动作', run: () => quickAction('/api/v1/qb/sync', '已完成 qB 同步') },
       { label: '立即执行 AI 分析入库 Emby', hint: '动作', run: () => quickAction('/api/v1/organizer/sync-qb', '已完成 qB 入库整理', {dry_run:false}) },
@@ -3050,7 +3182,9 @@
         case 'subCompleted': loadCompletedSubscriptions(true); break;
         case 'subHist': loadSubHistory(true); break;
         case 'douban': renderDoubanResults(); break;
+        case 'auditUnrec': renderAuditUnrecognized(false); break;
         case 'auditMiss': renderAuditMissing(false); break;
+        case 'subCheck': renderSubAudit(false); break;
         case 'auditEdu': renderAuditEducation(false); break;
         case 'orgRecs': loadOrganizeRecords(true); break;
         case 'embyItems': loadEmbyItems(true); break;
@@ -3125,7 +3259,7 @@
     }
 
     function switchTab(tab) {
-      if (tab !== 'emby') stopEmbyAuditPoll();
+      if (tab !== 'ai') stopEmbyAuditPoll();
       state.activeTab = tab;
       document.querySelectorAll('#side-links .rp-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('#mobile-hubbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -3162,6 +3296,7 @@
         case 'qb': loadQBTab(); break;
         case 'subscribe': loadSubscribeTab(); break;
         case 'emby': loadEmbyTab(); break;
+        case 'ai': loadAITab(); break;
         case 'config': loadConfig(); break;
       }
     }
@@ -4579,50 +4714,83 @@
       catch (e) { reportErr('删除失败', e); }
     }
 
-    // --- Emby & AI Organizer ---
+    // --- Emby Library & AI Organize ---
     function openEmbyAuditFromDash() {
       switchEmbySub('missing', null, true);
-      switchTab('emby');
+      switchTab('ai');
+    }
+    function openSubAuditFromDash() {
+      switchEmbySub('subcheck', null, true);
+      switchTab('ai');
+    }
+    function openSubAuditAndRun() {
+      switchEmbySub('subcheck', null, true);
+      if (state.activeTab !== 'ai') {
+        switchTab('ai');
+      }
+      runSubAudit();
+    }
+    function openAIUnrecognizedFromEmby() {
+      switchEmbySub('unrecognized', null, true);
+      switchTab('ai');
     }
     function openOrganizeRecordsFromDash() {
       switchEmbySub('records', null, true);
-      switchTab('emby');
+      switchTab('ai');
     }
     function switchEmbySub(sub, btn, skipLoad = false) {
+      if (sub === 'items') {
+        switchTab('emby');
+        return;
+      }
       state.embySub = sub;
       const seg = btn ? btn.closest('.rp-seg') : document.getElementById('emby-sub-seg');
       if (seg) {
         seg.querySelectorAll('.rp-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.sub === sub));
         syncSegmented(seg);
       }
+      const unrecEl = document.getElementById('emby-sub-unrecognized');
+      if (unrecEl) unrecEl.style.display = sub === 'unrecognized' ? 'flex' : 'none';
       document.getElementById('emby-sub-missing').style.display = sub === 'missing' ? '' : 'none';
+      const subcheckEl = document.getElementById('ai-sub-subcheck');
+      if (subcheckEl) subcheckEl.style.display = sub === 'subcheck' ? 'flex' : 'none';
       document.getElementById('emby-sub-education').style.display = sub === 'education' ? 'flex' : 'none';
-      document.getElementById('emby-sub-records').style.display = sub === 'records' ? '' : 'none';
-      document.getElementById('emby-sub-items').style.display = sub === 'items' ? '' : 'none';
+      document.getElementById('emby-sub-records').style.display = sub === 'records' ? 'flex' : 'none';
+
+      const unrecTools = document.getElementById('emby-unrec-tools');
+      if (unrecTools) unrecTools.style.display = sub === 'unrecognized' ? '' : 'none';
       document.getElementById('emby-missing-tools').style.display = sub === 'missing' ? '' : 'none';
+      const subcheckTools = document.getElementById('ai-subcheck-tools');
+      if (subcheckTools) subcheckTools.style.display = sub === 'subcheck' ? '' : 'none';
       document.getElementById('emby-edu-tools').style.display = sub === 'education' ? '' : 'none';
       const recTools = document.getElementById('emby-rec-tools');
       if (recTools) recTools.style.display = sub === 'records' ? '' : 'none';
-      document.getElementById('emby-item-type').style.display = sub === 'items' ? '' : 'none';
-      document.getElementById('emby-item-q').style.display = sub === 'items' ? '' : 'none';
+
       if (!skipLoad) {
-        if (sub === 'missing' || sub === 'education') {
+        if (sub === 'unrecognized' || sub === 'missing' || sub === 'education') {
           if (!state.embyAuditLoaded || state.embyAuditDirty) {
             loadEmbyAudit();
+          } else if (sub === 'unrecognized' && state.auditUnrecDirty) {
+            renderAuditUnrecognized(false);
           } else if (sub === 'missing' && state.auditMissingDirty) {
             renderAuditMissing(false);
           } else if (sub === 'education' && state.auditEduDirty) {
             renderAuditEducation(false);
           }
         }
-        if (sub === 'items') loadEmbyItems(true);
+        if (sub === 'subcheck' && !state.subAuditLoaded) {
+          loadSubAudit();
+        }
         if (sub === 'records') loadOrganizeRecords(true);
       }
     }
     async function loadEmbyTab() {
       loadEmbyStatus();
       loadEmbyLibraries();
-      if (state.embySub === 'missing' || state.embySub === 'education') {
+      loadEmbyItems(true);
+    }
+    async function loadAITab() {
+      if (state.embySub === 'unrecognized' || state.embySub === 'missing' || state.embySub === 'education') {
         loadEmbyAudit();
       } else {
         state.embyAuditDirty = true;
@@ -4630,7 +4798,8 @@
           scheduleEmbyAuditPoll(500);
         }
       }
-      if (state.embySub === 'items') loadEmbyItems(true);
+      if (state.embySub === 'subcheck') loadSubAudit();
+      else if (!state.subAuditLoaded) loadSubAudit();
       if (state.embySub === 'records') loadOrganizeRecords(true);
     }
     function stopEmbyAuditPoll() {
@@ -4642,7 +4811,7 @@
     function scheduleEmbyAuditPoll(delayMs = 2000) {
       stopEmbyAuditPoll();
       if (!state.embyAuditRunning) return;
-      if (state.activeTab !== 'emby') return;
+      if (state.activeTab !== 'ai') return;
       if (typeof document !== 'undefined' && document.hidden) return;
       state.embyAuditPollTimer = setTimeout(() => {
         state.embyAuditPollTimer = null;
@@ -4652,7 +4821,7 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopEmbyAuditPoll();
-      } else if (state.activeTab === 'emby' && state.embyAuditRunning) {
+      } else if (state.activeTab === 'ai' && state.embyAuditRunning) {
         scheduleEmbyAuditPoll(500);
       }
     });
@@ -4670,7 +4839,7 @@
     }
     async function pollEmbyAuditStatus() {
       if (state.embyAuditPolling) return;
-      if (state.activeTab !== 'emby' || (typeof document !== 'undefined' && document.hidden)) {
+      if (state.activeTab !== 'ai' || (typeof document !== 'undefined' && document.hidden)) {
         stopEmbyAuditPoll();
         return;
       }
@@ -4689,19 +4858,17 @@
         if (st.last_error) {
           toast('Emby AI 分析异常: ' + st.last_error, 'err');
         } else {
+          state.auditSelectedUnrec = {};
           state.auditSelectedMissing = {};
           state.auditSelectedEdu = {};
           state.auditExpandedEdu = {};
           await loadEmbyAudit();
-          loadEmbyStatus();
-          loadEmbyLibraries();
-          if (state.embySub === 'items') loadEmbyItems();
           markDashboardDirtyOrReload();
           toast('Emby 媒体库 AI 体检完成');
         }
       } catch (_) {
         state.embyAuditPollErrors = (state.embyAuditPollErrors || 0) + 1;
-        if (state.embyAuditPollErrors <= 3 && state.embyAuditRunning && state.activeTab === 'emby' && !(typeof document !== 'undefined' && document.hidden)) {
+        if (state.embyAuditPollErrors <= 3 && state.embyAuditRunning && state.activeTab === 'ai' && !(typeof document !== 'undefined' && document.hidden)) {
           scheduleEmbyAuditPoll(2500);
         } else {
           state.embyAuditPollErrors = 0;
@@ -4759,6 +4926,7 @@
           state.embyAuditReport = res;
           state.embyAuditLoaded = true;
           state.embyAuditDirty = false;
+          state.auditSelectedUnrec = {};
           state.auditSelectedMissing = {};
           state.auditSelectedEdu = {};
           state.auditExpandedEdu = {};
@@ -4766,7 +4934,6 @@
           setEmbyAuditBusy(false);
           stopEmbyAuditPoll();
           toast('Emby 媒体库 AI 体检完成');
-          if (state.embySub === 'items') loadEmbyItems();
           markDashboardDirtyOrReload();
           return;
         }
@@ -4794,13 +4961,19 @@
       pill.className = s.used_ai ? 'rp-tag iris' : 'rp-tag accent';
       pill.textContent = `${engineTags.join(' + ')} · ${fmtTime(rep.finished_at || rep.started_at)}`;
 
+      const unrecTotal = Number(s.unrecognized_count || (Array.isArray(rep.unrecognized_items) ? rep.unrecognized_items.length : 0));
+      const unrecReady = Number(s.unrecognized_recognized_count || 0);
+      const unrecKpi = document.getElementById('audit-kpi-unrec');
+      if (unrecKpi) unrecKpi.textContent = `${unrecTotal} 项（可归位 ${unrecReady}）`;
       document.getElementById('audit-kpi-missing').textContent = `${s.missing_series_count || 0} 部 · 缺 ${s.missing_episode_count || 0} 集 / ${s.missing_season_count || 0} 季`;
       document.getElementById('audit-kpi-mteam').textContent = s.mteam_checked_count > 0
-        ? `${s.mteam_available_count || 0} / ${s.mteam_checked_count} 部有种`
+        ? `馒头有种 ${s.mteam_available_count || 0} / ${s.mteam_checked_count} 部`
         : '点击「查馒头」按需检索';
       document.getElementById('audit-kpi-edu').textContent = `${s.education_item_count || 0} 项 · ${s.education_group_count || 0} 专题（${s.education_untagged_count || 0} 无Tag）`;
       document.getElementById('audit-kpi-clean').textContent = `${s.complete_series_count || 0} 完整剧 · ${s.movie_count || 0} 电影`;
 
+      const unrecCntEl = document.getElementById('emby-unrec-cnt');
+      if (unrecCntEl) unrecCntEl.textContent = unrecTotal > 0 ? `(${unrecTotal})` : '';
       document.getElementById('emby-missing-cnt').textContent = s.missing_series_count > 0 ? `(${s.missing_series_count})` : '';
       document.getElementById('emby-edu-cnt').textContent = s.education_group_count > 0 ? `(${s.education_group_count})` : '';
 
@@ -4835,14 +5008,381 @@
       subjSel.innerHTML = '<option value="">全部分类</option>' + subjects.map(sub => `<option value="${esc(sub)}">${esc(sub)}</option>`).join('');
       if (subjects.includes(prevSubj)) subjSel.value = prevSubj;
 
+      state.auditUnrecDirty = true;
       state.auditMissingDirty = true;
       state.auditEduDirty = true;
-      if (state.embySub === 'missing') {
+      if (state.embySub === 'unrecognized') {
+        renderAuditUnrecognized();
+      } else if (state.embySub === 'missing') {
         renderAuditMissing();
       } else if (state.embySub === 'education') {
         renderAuditEducation();
       }
       syncSegmented(document.getElementById('emby-sub-seg'));
+    }
+
+    // --- Core AI Feature 1: Unrecognized Emby Items Recognition & Organization ---
+    function updateUnrecSelectionUI() {
+      const cntEl = document.getElementById('audit-unrec-sel-cnt');
+      const filtered = state.auditUnrecFiltered || [];
+      const selectedCount = filtered.filter(it => !!state.auditSelectedUnrec[it.emby_item_id]).length;
+      if (cntEl) {
+        if (selectedCount > 0) {
+          cntEl.style.display = '';
+          cntEl.textContent = `已选 ${selectedCount} 项`;
+        } else {
+          cntEl.style.display = 'none';
+          cntEl.textContent = '';
+        }
+      }
+      const pg = getPager('auditUnrec');
+      const sl = sliceClientPage(filtered, pg.page, pg.pageSize);
+      const checkAll = document.getElementById('audit-unrec-checkall');
+      if (checkAll) checkAll.checked = sl.items.length > 0 && sl.items.every(it => !!state.auditSelectedUnrec[it.emby_item_id]);
+    }
+    function renderAuditUnrecognized(resetPage = false) {
+      state.auditUnrecDirty = false;
+      const tbody = document.getElementById('audit-unrec-body');
+      const rep = state.embyAuditReport;
+      const pg = getPager('auditUnrec');
+      if (resetPage) pg.page = 1;
+      const all = Array.isArray(rep?.unrecognized_items) ? rep.unrecognized_items : null;
+      if (!rep || !all) {
+        state.auditUnrecFiltered = [];
+        pg.total = 0; pg.totalPages = 0;
+        clearPager('audit-unrec-pager');
+        updateUnrecSelectionUI();
+        tbody.innerHTML = '<tr><td colspan="5"><div class="rp-empty"><strong>尚未扫描未识别项目</strong>点击上方「开始 AI 分析」自动扫描 Emby 未识别库与无刮削项目并规划目标目录</div></td></tr>';
+        return;
+      }
+      const flt = document.getElementById('audit-unrec-filter')?.value || 'all';
+      const filtered = all.filter(it => {
+        if (flt === 'ready') return !!it.recognized && !it.organized;
+        if (flt === 'organized') return !!it.organized;
+        if (flt === 'pending') return !it.recognized && !it.organized;
+        return true;
+      });
+      state.auditUnrecFiltered = filtered;
+
+      if (filtered.length === 0) {
+        pg.total = 0; pg.totalPages = 0;
+        clearPager('audit-unrec-pager');
+        updateUnrecSelectionUI();
+        tbody.innerHTML = '<tr><td colspan="5"><div class="rp-empty"><strong>当前筛选条件下无未识别项目</strong>Emby 媒体库项目均已正确归位</div></td></tr>';
+        return;
+      }
+
+      const sl = sliceClientPage(filtered, pg.page, pg.pageSize);
+      pg.page = sl.page; pg.pageSize = sl.pageSize; pg.total = sl.total; pg.totalPages = sl.totalPages;
+      updateUnrecSelectionUI();
+
+      tbody.innerHTML = sl.items.map((it, i) => {
+        const idx = sl.start + i;
+        const checked = !!state.auditSelectedUnrec[it.emby_item_id];
+        const epTag = formatEpisodeTag(it.season, it.episode, 0);
+        const aiTag = it.used_ai
+          ? `<span class="rp-tag iris">AI ${(Number(it.confidence || 0) * 100).toFixed(0)}%</span>`
+          : `<span class="rp-tag">规则 ${(Number(it.confidence || 0) * 100).toFixed(0)}%</span>`;
+        const recHtml = it.recognized
+          ? `<div style="font-weight:600;">${esc(it.suggested_title || it.raw_title)} <span class="rp-label">${esc(it.year || '')}</span></div>
+             <div class="rp-cluster" style="gap:4px;margin-top:3px;">
+               <span class="rp-tag accent">${esc(mediaTypeLabel(it.media_type))}</span>
+               ${epTag ? `<span class="rp-tag">${esc(epTag)}</span>` : ''}
+               ${it.secondary_category ? `<span class="rp-tag ok">${esc(it.secondary_category)}</span>` : ''}
+               ${it.tmdb_id ? `<span class="rp-label rp-mono">TMDB:${esc(it.tmdb_id)}</span>` : ''}
+               ${aiTag}
+             </div>
+             ${it.ai_reason ? `<div class="rp-label" style="margin-top:2px;">${esc(it.ai_reason)}</div>` : ''}`
+          : `<span class="rp-tag warn">暂未识别出准确片名</span>${it.ai_reason ? `<div class="rp-label" style="margin-top:3px;">${esc(it.ai_reason)}</div>` : ''}`;
+        const targetHtml = it.organized
+          ? `<span class="rp-tag ok">已归位</span><div class="rp-mono rp-label rp-truncate" style="max-width:280px;margin-top:3px;" title="${esc(it.target_path || '')}">${esc(it.target_path || '-')}</div>`
+          : (it.target_path
+            ? `${it.matched_emby_dir ? `<span class="rp-tag accent">复用目录: ${esc(it.matched_emby_dir)}</span>` : '<span class="rp-tag ok">标准目录规划</span>'}
+               <div class="rp-mono rp-label rp-truncate" style="max-width:280px;margin-top:3px;" title="${esc(it.target_path)}">${esc(it.target_path)}</div>`
+            : '<span class="rp-label">暂无目标路径</span>');
+        const actionBtn = it.organized
+          ? '<span class="rp-tag ok">已完成</span>'
+          : (it.recognized
+            ? `<button class="rp-btn sm accent" onclick="organizeUnrecByIdx(${idx})">归位到 Emby</button>`
+            : '<span class="rp-label">需手动确认</span>');
+        return `<tr>
+          <td><input type="checkbox" class="rp-check audit-unrec-chk" ${checked ? 'checked' : ''} onchange="toggleUnrecCheck(${idx}, this.checked)" /></td>
+          <td>
+            <div style="font-weight:600;word-break:break-word;">${esc(it.raw_title || '-')}</div>
+            <div class="rp-cluster" style="gap:4px;margin-top:3px;">
+              ${it.library_name ? `<span class="rp-tag warn">${esc(it.library_name)}</span>` : ''}
+              <span class="rp-tag">${esc(it.item_type || 'File')}</span>
+              ${it.file_count > 1 ? `<span class="rp-label">${it.file_count} 个视频</span>` : ''}
+            </div>
+            <div class="rp-label" style="margin-top:2px;">${esc(it.unrecognized_reason || '')}</div>
+            <div class="rp-mono rp-label rp-truncate" style="max-width:260px;" title="${esc(it.source_path || '')}">${esc(it.source_path || '-')}</div>
+          </td>
+          <td>${recHtml}</td>
+          <td>${targetHtml}</td>
+          <td>${actionBtn}</td>
+        </tr>`;
+      }).join('');
+      renderPager('audit-unrec-pager', 'auditUnrec', { sizes: [10, 15, 30, 50] });
+    }
+    function toggleAllUnrecChecks(checked) {
+      const pg = getPager('auditUnrec');
+      const sl = sliceClientPage(state.auditUnrecFiltered || [], pg.page, pg.pageSize);
+      sl.items.forEach(it => {
+        if (checked) state.auditSelectedUnrec[it.emby_item_id] = true;
+        else delete state.auditSelectedUnrec[it.emby_item_id];
+      });
+      const tbody = document.getElementById('audit-unrec-body');
+      if (tbody) {
+        tbody.querySelectorAll('.audit-unrec-chk').forEach(cb => { cb.checked = !!checked; });
+      }
+      updateUnrecSelectionUI();
+    }
+    function toggleUnrecCheck(idx, checked) {
+      const it = (state.auditUnrecFiltered || [])[idx];
+      if (!it) return;
+      if (checked) state.auditSelectedUnrec[it.emby_item_id] = true;
+      else delete state.auditSelectedUnrec[it.emby_item_id];
+      updateUnrecSelectionUI();
+    }
+    async function organizeUnrecByIdx(idx) {
+      const it = (state.auditUnrecFiltered || [])[idx];
+      if (!it) return;
+      const dry_run = !!document.getElementById('unrec-dry-run')?.checked;
+      if (!dry_run && !confirm(`确定将「${it.raw_title}」归位至 Emby 目标位置（${it.target_path || '对应媒体库'}）吗？（将先自动备份数据库并安全隔离旧错位文件）`)) {
+        return;
+      }
+      await runOrganizeUnrecognized([it.emby_item_id], dry_run, it.suggested_title || it.raw_title);
+    }
+    async function organizeUnrecognizedSelected() {
+      const ids = (state.auditUnrecFiltered || []).filter(it => !!state.auditSelectedUnrec[it.emby_item_id]).map(it => it.emby_item_id);
+      const dry_run = !!document.getElementById('unrec-dry-run')?.checked;
+      const label = ids.length > 0 ? `${ids.length} 个选中项` : '全部已识别项目';
+      if (!dry_run && !confirm(`确定将「${label}」批量归位至对应 Emby 媒体库目录吗？（将先创建 SQLite 备份并安全隔离旧错位文件）`)) {
+        return;
+      }
+      await runOrganizeUnrecognized(ids, dry_run, label);
+    }
+    async function runOrganizeUnrecognized(item_ids, dry_run, label) {
+      try {
+        const res = (await api('/api/v1/emby/analysis/unrecognized/organize', {
+          method: 'POST',
+          body: { item_ids, dry_run }
+        })) || {};
+        const box = document.getElementById('unrec-action-summary');
+        if (box) {
+          box.classList.add('show');
+          const badges = `<span class="rp-tag">扫描 ${res.scanned || 0}</span><span class="rp-tag ok">${dry_run ? '预计归位' : '已归位'} ${res.organized || 0}</span><span class="rp-tag warn">隔离旧文件 ${res.quarantined || 0}</span><span class="rp-tag">跳过 ${res.skipped || 0}</span><span class="rp-tag err">失败 ${res.failed || 0}</span>${res.emby_refreshed ? '<span class="rp-tag ok">已刷新 Emby</span>' : ''}`;
+          const lines = [];
+          if (res.backup_path) lines.push(`SQLite 备份：${res.backup_path}`);
+          (res.items || []).slice(0, 15).forEach(it => lines.push(`[${it.status}] ${it.source_path || it.raw_title} → ${it.target_path || '-'} ${it.message ? '(' + it.message + ')' : ''}`));
+          box.innerHTML = `<div class="rp-row" style="min-height:0;"><strong>${dry_run ? '[演练] ' : ''}未识别项归位 · ${esc(label)}</strong><div class="rp-cluster">${badges}</div></div>${lines.map(l => `<div class="rp-mono rp-label">${esc(l)}</div>`).join('')}`;
+        }
+        toast(`${dry_run ? '[演练] ' : ''}未识别项处理完成：${res.organized || 0} 个文件`, res.failed ? 'warn' : 'ok');
+        if (!dry_run) {
+          state.auditSelectedUnrec = {};
+          await loadEmbyAudit();
+          markDashboardDirtyOrReload();
+        }
+      } catch (e) {
+        reportErr('未识别项归位失败', e);
+      }
+    }
+
+    // --- Core AI Feature 3: Douban Subscription AI Accuracy Verification ---
+    async function loadSubAudit() {
+      const seq = nextReqSeq('subAudit');
+      try {
+        const res = await api('/api/v1/ai/subscriptions/audit');
+        if (!isLatestReq('subAudit', seq)) return;
+        state.subAuditLoaded = true;
+        if (res && typeof res === 'object' && Array.isArray(res.items)) {
+          state.subAuditReport = res;
+          applySubAuditKPI(res);
+          renderSubAudit(false);
+        }
+      } catch (_) {}
+    }
+    function applySubAuditKPI(rep) {
+      if (!rep) return;
+      const riskCnt = Number(rep.mismatch_count || 0) + Number(rep.warning_count || 0);
+      const kpiEl = document.getElementById('audit-kpi-subcheck');
+      if (kpiEl) {
+        kpiEl.textContent = `核验 ${rep.total_checked || 0} 条 · 风险/优化 ${riskCnt} 条`;
+      }
+      const tabCntEl = document.getElementById('ai-subcheck-cnt');
+      if (tabCntEl) {
+        tabCntEl.textContent = riskCnt > 0 ? `(${riskCnt})` : (rep.total_checked > 0 ? `(${rep.total_checked})` : '');
+      }
+      syncSegmented(document.getElementById('emby-sub-seg'));
+    }
+    async function runSubAudit(subscription_ids = []) {
+      if (state.subAuditRunning) return;
+      state.subAuditRunning = true;
+      const btn = document.getElementById('subcheck-run-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'AI 核验中…'; }
+      try {
+        const check_mteam = !!document.getElementById('subcheck-opt-mteam')?.checked;
+        const body = { check_mteam, force_refresh: true };
+        if (Array.isArray(subscription_ids) && subscription_ids.length > 0) {
+          body.subscription_ids = subscription_ids;
+        }
+        const res = (await api('/api/v1/ai/subscriptions/audit', { method: 'POST', body })) || {};
+        if (Array.isArray(subscription_ids) && subscription_ids.length > 0 && state.subAuditReport && Array.isArray(state.subAuditReport.items) && Array.isArray(res.items) && res.items.length > 0) {
+          const updatedById = new Map(res.items.map(x => [Number(x.subscription_id), x]));
+          state.subAuditReport.items = state.subAuditReport.items.map(x => updatedById.get(Number(x.subscription_id)) || x);
+          state.subAuditReport.checked_at = res.checked_at || state.subAuditReport.checked_at;
+          let acc = 0, warn = 0, mis = 0, rej = 0;
+          state.subAuditReport.items.forEach(x => {
+            if (x.status === 'mismatch') mis++;
+            else if (x.status === 'warning') warn++;
+            else acc++;
+            rej += Number(x.mteam_rejected || 0);
+          });
+          state.subAuditReport.accurate_count = acc;
+          state.subAuditReport.warning_count = warn;
+          state.subAuditReport.mismatch_count = mis;
+          state.subAuditReport.rejected_torrents = rej;
+        } else {
+          state.subAuditReport = res;
+        }
+        state.subAuditLoaded = true;
+        applySubAuditKPI(state.subAuditReport);
+        renderSubAudit(true);
+        const riskCnt = Number(state.subAuditReport.mismatch_count || 0) + Number(state.subAuditReport.warning_count || 0);
+        toast(`豆瓣订阅 AI 核验完成：共 ${state.subAuditReport.total_checked || 0} 条，风险/优化 ${riskCnt} 条，拦截错配种子 ${state.subAuditReport.rejected_torrents || 0} 个`, riskCnt > 0 ? 'warn' : 'ok');
+      } catch (e) {
+        reportErr('豆瓣订阅 AI 核验失败', e);
+      } finally {
+        state.subAuditRunning = false;
+        if (btn) { btn.disabled = false; btn.textContent = '运行 AI 订阅核验'; }
+      }
+    }
+    function renderSubAudit(resetPage = false) {
+      const tbody = document.getElementById('subcheck-body');
+      const sumBox = document.getElementById('subcheck-summary');
+      const rep = state.subAuditReport;
+      const pg = getPager('subCheck');
+      if (resetPage) pg.page = 1;
+      if (!rep || !Array.isArray(rep.items)) {
+        state.subAuditFiltered = [];
+        pg.total = 0; pg.totalPages = 0;
+        clearPager('subcheck-pager');
+        if (sumBox) sumBox.classList.remove('show');
+        tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>尚未运行豆瓣订阅 AI 核验</strong>点击右上角「运行 AI 订阅核验」校验当前订阅是否准确，提前拦截找错的种子</div></td></tr>';
+        return;
+      }
+      if (sumBox) {
+        sumBox.classList.add('show');
+        const engine = [rep.used_ai ? 'AI' : '', rep.used_tmdb ? 'TMDB' : ''].filter(Boolean).join(' + ') || '本地规则';
+        const warnLine = Array.isArray(rep.warnings) && rep.warnings.length > 0 ? `<div class="rp-label" style="color:var(--rp-notice);">提示：${esc(rep.warnings.join('；'))}</div>` : '';
+        sumBox.innerHTML = `<div class="rp-row" style="min-height:0;">
+          <strong>订阅核验摘要 · ${esc(engine)} · ${fmtTime(rep.checked_at)}</strong>
+          <div class="rp-cluster">
+            <span class="rp-tag">总计 ${rep.total_checked || 0}</span>
+            <span class="rp-tag ok">准确 ${rep.accurate_count || 0}</span>
+            <span class="rp-tag warn">建议优化 ${rep.warning_count || 0}</span>
+            <span class="rp-tag err">错配风险 ${rep.mismatch_count || 0}</span>
+            <span class="rp-tag iris">拦截错配种子 ${rep.rejected_torrents || 0}</span>
+          </div>
+        </div>${warnLine}`;
+      }
+      const flt = document.getElementById('subcheck-filter')?.value || 'all';
+      const filtered = rep.items.filter(it => flt === 'all' || it.status === flt);
+      state.subAuditFiltered = filtered;
+      if (filtered.length === 0) {
+        pg.total = 0; pg.totalPages = 0;
+        clearPager('subcheck-pager');
+        tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>当前筛选条件下无订阅项</strong></div></td></tr>';
+        return;
+      }
+      const sl = sliceClientPage(filtered, pg.page, pg.pageSize);
+      pg.page = sl.page; pg.pageSize = sl.pageSize; pg.total = sl.total; pg.totalPages = sl.totalPages;
+      tbody.innerHTML = sl.items.map((it, i) => {
+        const idx = sl.start + i;
+        const stTag = it.status === 'mismatch'
+          ? '<span class="rp-tag err">存在错配风险</span>'
+          : (it.status === 'warning' ? '<span class="rp-tag warn">建议优化</span>' : '<span class="rp-tag ok">核验准确</span>');
+        const sugChips = [];
+        if (it.suggested_title) sugChips.push(`<span class="rp-tag accent">片名→${esc(it.suggested_title)}</span>`);
+        if (it.suggested_original_title) sugChips.push(`<span class="rp-tag accent">原名→${esc(it.suggested_original_title)}</span>`);
+        if (it.suggested_year) sugChips.push(`<span class="rp-tag accent">年份→${esc(it.suggested_year)}</span>`);
+        if (it.suggested_media_type) sugChips.push(`<span class="rp-tag accent">类型→${esc(mediaTypeLabel(it.suggested_media_type))}</span>`);
+        if (it.suggested_tmdb_id) sugChips.push(`<span class="rp-tag accent">TMDB→${esc(it.suggested_tmdb_id)}</span>`);
+        if (it.suggested_keyword) sugChips.push(`<span class="rp-tag iris">关键词→${esc(it.suggested_keyword)}</span>`);
+        if (it.suggested_exclude_regex) sugChips.push(`<span class="rp-tag warn">排除正则→${esc(it.suggested_exclude_regex)}</span>`);
+        const issuesHtml = Array.isArray(it.issues) && it.issues.length > 0
+          ? `<div class="rp-label" style="margin-top:3px;">${it.issues.slice(0, 3).map(x => '· ' + esc(x)).join('<br/>')}</div>`
+          : '';
+        let mtHtml = '<span class="rp-label">未试搜馒头</span>';
+        if (it.mteam_checked) {
+          const cands = Array.isArray(it.candidates) ? it.candidates : [];
+          const candRows = cands.slice(0, 3).map(c => {
+            const rejected = !c.match && Number(c.confidence || 0) >= 0.65;
+            return `<div class="rp-label" style="margin-top:3px;">
+              <span class="rp-tag ${rejected ? 'err' : 'ok'}">${rejected ? '拦截' : '通过'}</span>
+              <span class="rp-truncate" style="max-width:210px;display:inline-block;vertical-align:bottom;" title="${esc(c.torrent_title || '')}">${esc(c.torrent_title || c.torrent_id)}</span>
+              ${c.reason ? `<div class="rp-label" style="padding-left:4px;">${esc(c.reason)}</div>` : ''}
+            </div>`;
+          }).join('');
+          mtHtml = `<div class="rp-cluster" style="gap:4px;">
+            <span class="rp-tag ok">通过 ${it.mteam_verified_ok || 0}</span>
+            ${it.mteam_rejected > 0 ? `<span class="rp-tag err">拦截错配 ${it.mteam_rejected}</span>` : '<span class="rp-tag">拦截 0</span>'}
+          </div>${candRows || `<div class="rp-label" style="margin-top:3px;">检索 ${it.mteam_total || 0} 条 · 初筛命中 ${it.mteam_rule_matched || 0} 条</div>`}`;
+        }
+        return `<tr>
+          <td>
+            <div style="font-weight:600;">${esc(it.title)} <span class="rp-label">${esc(it.year || '')}</span></div>
+            <div class="rp-cluster" style="gap:4px;margin-top:3px;">
+              <span class="rp-tag accent">${esc(mediaTypeLabel(it.media_type))}</span>
+              ${it.season > 0 ? `<span class="rp-tag">S${String(it.season).padStart(2, '0')}</span>` : ''}
+              <span class="rp-tag">${esc(it.source || 'manual')}</span>
+              ${it.tmdb_id ? `<span class="rp-label rp-mono">TMDB:${esc(it.tmdb_id)}</span>` : '<span class="rp-tag warn">无 TMDB</span>'}
+            </div>
+            ${it.current_keyword ? `<div class="rp-label">词: ${esc(it.current_keyword)}</div>` : ''}
+          </td>
+          <td>
+            <div class="rp-cluster" style="gap:4px;">${stTag}${it.used_ai ? '<span class="rp-tag iris">AI 核验</span>' : '<span class="rp-tag">规则</span>'}</div>
+            <div style="margin-top:4px;font-size:12.5px;">${esc(it.summary || '-')}</div>
+            ${issuesHtml}
+            ${sugChips.length > 0 ? `<div class="rp-cluster" style="gap:4px;margin-top:5px;">${sugChips.join('')}</div>` : ''}
+          </td>
+          <td>${mtHtml}</td>
+          <td>
+            <div class="rp-cluster" style="gap:4px;">
+              ${it.has_suggestion ? `<button class="rp-btn sm accent" onclick="applySubAuditFixByIdx(${idx})">应用 AI 修正</button>` : ''}
+              <button class="rp-btn sm" onclick="auditOneSubByIdx(${idx})">重核</button>
+              <button class="rp-btn sm quiet" onclick="searchOneSub(${it.subscription_id})">搜种</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+      renderPager('subcheck-pager', 'subCheck', { sizes: [10, 15, 30, 50] });
+    }
+    async function auditOneSubByIdx(idx) {
+      const it = (state.subAuditFiltered || [])[idx];
+      if (!it) return;
+      await runSubAudit([it.subscription_id]);
+    }
+    async function applySubAuditFixByIdx(idx) {
+      const it = (state.subAuditFiltered || [])[idx];
+      if (!it || !it.has_suggestion) return;
+      const body = {};
+      if (it.suggested_title) body.title = it.suggested_title;
+      if (it.suggested_original_title) body.original_title = it.suggested_original_title;
+      if (it.suggested_year) body.year = it.suggested_year;
+      if (it.suggested_media_type) body.media_type = it.suggested_media_type;
+      if (it.suggested_tmdb_id) body.tmdb_id = it.suggested_tmdb_id;
+      if (it.suggested_keyword) body.search_keyword = it.suggested_keyword;
+      if (it.suggested_exclude_regex) body.exclude_regex = it.suggested_exclude_regex;
+      try {
+        await api(`/api/v1/subscriptions/${it.subscription_id}`, { method: 'PUT', body });
+        toast(`已应用 AI 修正建议到订阅《${it.title}》`);
+        state.subDirty.list = true;
+        state.subDirty.unavailable = true;
+        await runSubAudit([it.subscription_id]);
+      } catch (e) {
+        reportErr('应用 AI 修正失败', e);
+      }
     }
     function auditSourceLabel(src) {
       if (src === 'tmdb+ai') return 'TMDB+AI';
@@ -4917,7 +5457,7 @@
           if (ms.mteam_available && cands.length > 0) {
             const top = cands[0];
             const discBadge = top.double_free ? '<span class="rp-tag ok">2xFree</span>' : (top.free ? '<span class="rp-tag ok">Free</span>' : '');
-            mteamHtml = `<div class="rp-cluster" style="gap:4px;"><span class="rp-tag ok">可用 (${cands.length})</span>${discBadge}<button class="rp-btn sm quiet" onclick="openMissingCandidatesByIdx(${idx})">查看候选</button></div>
+            mteamHtml = `<div class="rp-cluster" style="gap:4px;"><span class="rp-tag ok">可用 (${cands.length})</span>${discBadge}<button class="rp-btn sm quiet" onclick="openMissingCandidatesByIdx(${idx})">查看候选 / 下载</button></div>
               <div class="rp-label rp-truncate" style="max-width:240px;" title="${esc(top.title)}">${esc(top.match_note || '')} · ${esc(top.title)}</div>`;
           } else {
             mteamHtml = `<div class="rp-cluster" style="gap:4px;"><span class="rp-tag warn">暂无匹配</span><button class="rp-btn sm quiet" onclick="checkMissingMTeamByIdx(${idx})">重查</button></div>
@@ -5392,12 +5932,12 @@
         renderEduActionSummary(`${dry_run ? '[演练] ' : ''}Emby 教育 Tag 写入 · ${label}`, badges, lines);
         toast(`${dry_run ? '[演练] ' : ''}Tag 处理完成：${res.applied || 0} 项`, res.failed ? 'warn' : 'ok');
         if (!dry_run) {
-          if (state.activeTab === 'emby' && (state.embySub === 'missing' || state.embySub === 'education')) {
+          if (state.activeTab === 'ai' && (state.embySub === 'unrecognized' || state.embySub === 'missing' || state.embySub === 'education')) {
             await loadEmbyAudit();
           } else {
             state.embyAuditDirty = true;
           }
-          if (state.activeTab === 'emby' && state.embySub === 'items') {
+          if (state.activeTab === 'emby') {
             loadEmbyItems(true);
           }
           markDashboardDirtyOrReload();
@@ -5434,13 +5974,16 @@
         renderEduActionSummary(`${dry_run ? '[演练] ' : ''}教育资源按标题目录整理 · ${label}`, badges, lines);
         toast(`${dry_run ? '[演练] ' : ''}教育目录整理完成：${res.organized || 0} 个文件`, res.failed ? 'warn' : 'ok');
         if (!dry_run) {
-          if (state.activeTab === 'emby' && state.embySub === 'records') {
+          if (state.activeTab === 'ai' && state.embySub === 'records') {
             loadOrganizeRecords(true);
           }
-          if (state.activeTab === 'emby' && (state.embySub === 'missing' || state.embySub === 'education')) {
+          if (state.activeTab === 'ai' && (state.embySub === 'unrecognized' || state.embySub === 'missing' || state.embySub === 'education')) {
             loadEmbyAudit();
           } else {
             state.embyAuditDirty = true;
+          }
+          if (state.activeTab === 'emby') {
+            loadEmbyItems(true);
           }
           markDashboardDirtyOrReload();
         }
@@ -5465,14 +6008,88 @@
       try {
         const libs = (await api('/api/v1/emby/libraries')) || [];
         const grid = document.getElementById('emby-libs-grid');
-        if (!Array.isArray(libs) || libs.length === 0) { grid.innerHTML = '<div class="rp-card"><span class="rp-label">暂无 Emby 媒体库信息</span></div>'; return; }
-        grid.innerHTML = libs.map(l => `<div class="rp-card"><div class="rp-row" style="min-height:0;"><strong>${esc(l.name)}</strong><span class="rp-tag accent">${esc(l.collection_type || 'mixed')}</span></div><div class="rp-mono rp-label">${esc((l.paths || []).join(' · ') || '-')}</div></div>`).join('');
+        if (!Array.isArray(libs) || libs.length === 0) {
+          state.embyLibraries = [];
+          grid.innerHTML = '<div class="rp-card"><span class="rp-label">暂无 Emby 媒体库信息</span></div>';
+          return;
+        }
+        state.embyLibraries = libs;
+        grid.innerHTML = libs.map((l, idx) => {
+          const isUnrecLib = /未识别|unknown/i.test(String(l.name || ''));
+          const isActive = state.embyActiveLibrary && state.embyActiveLibrary === l.name;
+          return `<div class="rp-card rp-lib-card${isActive ? ' active' : ''}" data-lib-name="${esc(l.name)}" onclick="filterEmbyByLibrary(${idx})" title="点击按「${esc(l.name)}」筛选下方本地索引（再次点击取消）">
+            <div class="rp-row" style="min-height:0;">
+              <strong>${esc(l.name)}</strong>
+              <div class="rp-cluster" style="gap:4px;">
+                ${isUnrecLib ? '<button type="button" class="rp-btn sm notice" style="height:22px;padding:0 8px;font-size:11.5px;" onclick="openAIUnrecFromLibCard(event)" title="直接前往 AI 整理 → 未识别归位">去 AI 归位 →</button>' : ''}
+                <span class="rp-tag accent">${esc(l.collection_type || 'mixed')}</span>
+              </div>
+            </div>
+            <div class="rp-mono rp-label">${esc((l.paths || []).join(' · ') || '-')}</div>
+          </div>`;
+        }).join('');
+        syncEmbyLibFilterUI();
       } catch (_) {
+        state.embyLibraries = [];
         document.getElementById('emby-libs-grid').innerHTML = '<div class="rp-card"><span class="rp-label">Emby 未连接，无法获取媒体库目录</span></div>';
+      }
+    }
+    function openAIUnrecFromLibCard(e) {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      openAIUnrecognizedFromEmby();
+    }
+    function syncEmbyLibFilterUI() {
+      const qVal = (document.getElementById('emby-item-q')?.value || '').trim();
+      if (state.embyActiveLibrary && qVal !== state.embyActiveLibrary) {
+        state.embyActiveLibrary = '';
+      }
+      const grid = document.getElementById('emby-libs-grid');
+      if (grid && typeof grid.querySelectorAll === 'function') {
+        grid.querySelectorAll('.rp-lib-card').forEach(el => {
+          const name = el.dataset ? el.dataset.libName : '';
+          el.classList.toggle('active', !!state.embyActiveLibrary && name === state.embyActiveLibrary);
+        });
+      }
+      const pill = document.getElementById('emby-active-lib-pill');
+      if (pill) {
+        if (state.embyActiveLibrary) {
+          pill.style.display = '';
+          pill.textContent = `当前库：${state.embyActiveLibrary} ✕`;
+        } else {
+          pill.style.display = 'none';
+          pill.textContent = '';
+        }
+      }
+    }
+    function clearEmbyLibFilter() {
+      state.embyActiveLibrary = '';
+      const inp = document.getElementById('emby-item-q');
+      if (inp) inp.value = '';
+      syncEmbyLibFilterUI();
+      loadEmbyItems(false);
+    }
+    function filterEmbyByLibrary(idx) {
+      const lib = (state.embyLibraries || [])[idx];
+      if (!lib) return;
+      const inp = document.getElementById('emby-item-q');
+      if (state.embyActiveLibrary === lib.name) {
+        clearEmbyLibFilter();
+        toast(`已取消「${lib.name}」筛选`);
+        return;
+      }
+      state.embyActiveLibrary = lib.name || '';
+      if (inp) inp.value = state.embyActiveLibrary;
+      syncEmbyLibFilterUI();
+      loadEmbyItems(false);
+      toast(`已按媒体库「${lib.name}」筛选`);
+      const itemsCard = document.getElementById('emby-items-card');
+      if (itemsCard && typeof itemsCard.scrollIntoView === 'function') {
+        itemsCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }
     async function loadEmbyItems(keepPage = false) {
       const seq = nextReqSeq('embyItems');
+      syncEmbyLibFilterUI();
       try {
         const pg = getPager('embyItems');
         if (!keepPage) pg.page = 1;
@@ -5496,7 +6113,11 @@
           const tagHtml = (it.tags && it.tags.length > 0)
             ? it.tags.slice(0, 4).map(tag => `<span class="rp-tag">${esc(tag)}</span>`).join(' ')
             : '<span class="rp-label">无 Tag</span>';
-          return `<tr><td><strong>${esc(it.name)}</strong></td><td><span class="rp-tag accent">${esc(it.item_type)}</span> <span class="rp-label">${esc(it.year || '')}</span></td><td class="rp-mono rp-label">${esc(it.tmdb_id || '-')} · ${(it.episodes || []).length}集</td><td>${tagHtml}</td><td class="rp-mono rp-label rp-truncate" title="${esc(it.path || '')}">${it.library_name ? `<span class="rp-tag">${esc(it.library_name)}</span> ` : ''}${esc(it.path || '-')}</td></tr>`;
+          const unscraped = !it.tmdb_id && !it.imdb_id;
+          const idHtml = unscraped
+            ? `<span class="rp-tag warn">未刮削</span> <span class="rp-mono rp-label">${(it.episodes || []).length}集</span>`
+            : `<span class="rp-mono rp-label">${esc(it.tmdb_id || it.imdb_id)} · ${(it.episodes || []).length}集</span>`;
+          return `<tr><td><strong>${esc(it.name)}</strong></td><td><span class="rp-tag accent">${esc(it.item_type)}</span> <span class="rp-label">${esc(it.year || '')}</span></td><td>${idHtml}</td><td>${tagHtml}</td><td class="rp-mono rp-label rp-truncate" title="${esc(it.path || '')}">${it.library_name ? `<span class="rp-tag">${esc(it.library_name)}</span> ` : ''}${esc(it.path || '-')}</td></tr>`;
         }).join('');
         renderPager('emby-items-pager', 'embyItems');
       } catch (e) {
@@ -5510,9 +6131,10 @@
       try {
         const res = (await api('/api/v1/emby/sync?summary_only=true', { method: 'POST' })) || {};
         toast(`同步完成，共 ${res.synced || 0} 条`);
+        state.embyAuditDirty = true;
         loadEmbyStatus();
         loadEmbyLibraries();
-        if (state.embySub === 'items') loadEmbyItems();
+        if (state.activeTab === 'emby') loadEmbyItems();
         markDashboardDirtyOrReload();
       }
       catch (e) { reportErr('同步失败', e); }
@@ -5581,10 +6203,11 @@
             <span class="rp-tag err">失败 ${res.failed || 0}</span>
           </div>${res.backup_path ? `<div class="rp-mono rp-label">SQLite 备份：${esc(res.backup_path)}</div>` : ''}`;
         toast(`${dry_run ? '[演练] ' : ''}整理完成`);
-        if (state.embySub === 'records') loadOrganizeRecords();
+        if (state.activeTab === 'ai' && state.embySub === 'records') loadOrganizeRecords();
         if (!dry_run) {
+          state.embyAuditDirty = true;
           loadEmbyStatus();
-          if (state.embySub === 'items') loadEmbyItems();
+          if (state.activeTab === 'emby') loadEmbyItems();
           markDashboardDirtyOrReload();
         }
       } catch (e) {

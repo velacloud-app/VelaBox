@@ -49,6 +49,12 @@ type ResultDownloader interface {
 	SubmitTorrentWithResult(ctx context.Context, sub model.Subscription, torrent model.MTeamTorrent, torrentData []byte, downloadURL string) (*model.DownloadTask, error)
 }
 
+// TorrentVerifier optionally verifies rule-matched M-Team candidate torrents using AI
+// before submitting downloads, preventing false matches on Douban/media subscriptions.
+type TorrentVerifier interface {
+	VerifySubscriptionTorrents(ctx context.Context, sub model.Subscription, candidates []model.MTeamTorrent) (map[string]model.AITorrentVerifyVerdict, bool, error)
+}
+
 // UnavailableSummary summarizes active subscriptions that currently lack downloadable resources.
 type UnavailableSummary struct {
 	TotalActive     int                  `json:"total_active"`
@@ -90,12 +96,13 @@ type SubSearchResult struct {
 
 // Service manages media subscriptions, Douban synchronization, and M-Team auto-search.
 type Service struct {
-	cfgMgr *config.Manager
-	store  *store.Store
-	douban DoubanFetcher
-	emby   EmbyChecker
-	mteam  MTeamSearcher
-	dl     Downloader
+	cfgMgr   *config.Manager
+	store    *store.Store
+	douban   DoubanFetcher
+	emby     EmbyChecker
+	mteam    MTeamSearcher
+	dl       Downloader
+	verifier TorrentVerifier
 
 	searchMu  sync.Mutex
 	searching map[int64]struct{}
@@ -111,6 +118,13 @@ func NewService(cfgMgr *config.Manager, st *store.Store, db DoubanFetcher, emby 
 		mteam:     mt,
 		dl:        dl,
 		searching: make(map[int64]struct{}),
+	}
+}
+
+// SetTorrentVerifier configures an optional AI verifier to guard against mismatched torrents before downloading.
+func (s *Service) SetTorrentVerifier(v TorrentVerifier) {
+	if s != nil {
+		s.verifier = v
 	}
 }
 
@@ -870,6 +884,57 @@ func (s *Service) searchLoadedSubscriptionLocked(
 		return res, nil
 	}
 
+	// 3.5. Optional AI verification guard to prevent downloading wrong movies/shows (e.g. remakes,
+	// live-action vs anime adaptations, substring title collisions, or wrong seasons).
+	if s.verifier != nil && len(freshMatched) > 0 {
+		verifyTorrents := make([]model.MTeamTorrent, len(freshMatched))
+		for i, mc := range freshMatched {
+			verifyTorrents[i] = mc.torrent
+		}
+		if verdicts, _, vErr := s.verifier.VerifySubscriptionTorrents(ctx, *sub, verifyTorrents); vErr == nil && len(verdicts) > 0 {
+			verified := make([]matchedCandidate, 0, len(freshMatched))
+			rejected := 0
+			firstReason := ""
+			for _, mc := range freshMatched {
+				key := strings.TrimSpace(mc.torrent.ID)
+				if key == "" {
+					key = strings.TrimSpace(mc.torrent.Title)
+				}
+				if v, ok := verdicts[key]; ok && !v.Match && v.Confidence >= 0.65 {
+					rejected++
+					if firstReason == "" && strings.TrimSpace(v.Reason) != "" {
+						firstReason = strings.TrimSpace(v.Reason)
+					}
+					continue
+				}
+				verified = append(verified, mc)
+			}
+			if rejected > 0 && len(verified) == 0 {
+				sub.LastSearchedAt = time.Now()
+				sub.LastCandidates = len(candidates)
+				sub.LastMatched = 0
+				sub.LastSearchStatus = "no_resource"
+				if firstReason != "" {
+					sub.LastSearchMessage = fmt.Sprintf("AI 核验拦截 %d 条疑似错配种子（%s）", rejected, firstReason)
+				} else {
+					sub.LastSearchMessage = fmt.Sprintf("AI 核验拦截 %d 条疑似错配种子，已避免误下载", rejected)
+				}
+				if _, finalSub, _ := s.persistSearchOutcome(loadedSub, sub, searchPersistOpts{
+					updateCounts: true,
+					resolvedAll:  resolvedAll,
+				}); finalSub != nil {
+					sub = finalSub
+				}
+				res.Matched = 0
+				res.Status = "no_match"
+				res.Message = sub.LastSearchMessage
+				res.MissingAfter = append([]int(nil), sub.MissingEpisodes...)
+				return res, nil
+			}
+			freshMatched = verified
+		}
+	}
+
 	// 4. Select and submit best torrent(s)
 	var (
 		submitErr            error
@@ -1271,6 +1336,11 @@ func hasFreshMatchedCandidate(matched []matchedCandidate, skipTorrentIDs map[str
 		}
 	}
 	return false
+}
+
+// BuildSearchKeywords constructs ordered fallback M-Team search queries for a subscription.
+func BuildSearchKeywords(sub model.Subscription) []string {
+	return buildSearchKeywords(sub)
 }
 
 func buildSearchKeywords(sub model.Subscription) []string {

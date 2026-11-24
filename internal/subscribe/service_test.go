@@ -1942,3 +1942,123 @@ func TestService_PerSubOverlapGuardPreventsDuplicateConcurrentSearch(t *testing.
 		t.Fatalf("expected per-sub guard released after completion, got res=%+v err=%v", afterRes, afterErr)
 	}
 }
+
+type mockTorrentVerifier struct {
+	verdicts map[string]model.AITorrentVerifyVerdict
+	usedAI   bool
+	err      error
+	calls    int
+}
+
+func (m *mockTorrentVerifier) VerifySubscriptionTorrents(_ context.Context, _ model.Subscription, candidates []model.MTeamTorrent) (map[string]model.AITorrentVerifyVerdict, bool, error) {
+	m.calls++
+	if m.err != nil {
+		return nil, m.usedAI, m.err
+	}
+	out := make(map[string]model.AITorrentVerifyVerdict, len(candidates))
+	for _, c := range candidates {
+		if v, ok := m.verdicts[c.ID]; ok {
+			out[c.ID] = v
+		}
+	}
+	return out, m.usedAI, nil
+}
+
+func TestSearchSubscription_AITorrentVerifierBlocksMismatchAndAllowsMatch(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("new config mgr: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sub-verify.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Case 1: AI rejects the only rule-matched candidate -> 0 downloads submitted, persisted as no_resource with AI intercept message.
+	sub1ID, err := st.UpsertSubscription(&model.Subscription{
+		Title:     "沙丘",
+		Year:      "2021",
+		MediaType: model.MediaTypeMovie,
+		Source:    "douban",
+		State:     "active",
+	})
+	if err != nil {
+		t.Fatalf("seed sub1: %v", err)
+	}
+
+	mt := &mockMTeam{
+		resultsByKW: map[string][]model.MTeamTorrent{
+			"沙丘": {
+				{ID: "t-wrong", Title: "沙丘.Dune.2021.FakeRemake.1080p.WEB-DL", Seeders: 80, Free: true},
+			},
+		},
+	}
+	dl := &mockDownloader{}
+	svc := NewService(cfgMgr, st, nil, nil, mt, dl)
+	verifier := &mockTorrentVerifier{
+		usedAI: true,
+		verdicts: map[string]model.AITorrentVerifyVerdict{
+			"t-wrong": {
+				TorrentID:    "t-wrong",
+				TorrentTitle: "沙丘.Dune.2021.FakeRemake.1080p.WEB-DL",
+				Match:        false,
+				Confidence:   0.92,
+				Reason:       "与订阅影片不符（纪录片花絮/错误版本）",
+			},
+		},
+	}
+	svc.SetTorrentVerifier(verifier)
+
+	res1, err := svc.SearchSubscription(context.Background(), sub1ID)
+	if err != nil {
+		t.Fatalf("SearchSubscription sub1 failed: %v", err)
+	}
+	if res1.Downloaded != 0 || res1.Status != "no_match" {
+		t.Fatalf("expected AI to block download with no_match, got %+v", res1)
+	}
+	if !strings.Contains(res1.Message, "AI 核验拦截") {
+		t.Fatalf("expected AI intercept message, got %q", res1.Message)
+	}
+	if len(dl.submitted) != 0 {
+		t.Fatalf("expected 0 downloads submitted when AI rejected all candidates, got %d", len(dl.submitted))
+	}
+	persisted, err := st.GetSubscription(sub1ID)
+	if err != nil || persisted == nil || persisted.LastSearchStatus != "no_resource" || !strings.Contains(persisted.LastSearchMessage, "AI 核验拦截") {
+		t.Fatalf("expected persisted LastSearchStatus=no_resource with AI message, got %+v err=%v", persisted, err)
+	}
+
+	// Case 2: Mix of 1 mismatched (higher seeders!) and 1 verified match -> AI skips wrong torrent and downloads ONLY the verified one.
+	sub2ID, err := st.UpsertSubscription(&model.Subscription{
+		Title:     "三体",
+		Year:      "2023",
+		MediaType: model.MediaTypeMovie,
+		Source:    "douban",
+		State:     "active",
+	})
+	if err != nil {
+		t.Fatalf("seed sub2: %v", err)
+	}
+	mt.resultsByKW["三体"] = []model.MTeamTorrent{
+		{ID: "t-bad-highseed", Title: "三体.2023.动画版.2160p.WEB-DL", Seeders: 200, Free: true},
+		{ID: "t-good", Title: "三体.Three.Body.2023.1080p.BluRay", Seeders: 40, Free: true},
+	}
+	verifier.verdicts["t-bad-highseed"] = model.AITorrentVerifyVerdict{
+		TorrentID: "t-bad-highseed", Match: false, Confidence: 0.91, Reason: "动画版本与目标不符",
+	}
+	verifier.verdicts["t-good"] = model.AITorrentVerifyVerdict{
+		TorrentID: "t-good", Match: true, Confidence: 0.96, Reason: "完全匹配",
+	}
+
+	res2, err := svc.SearchSubscription(context.Background(), sub2ID)
+	if err != nil {
+		t.Fatalf("SearchSubscription sub2 failed: %v", err)
+	}
+	if res2.Downloaded != 1 {
+		t.Fatalf("expected 1 verified torrent downloaded, got %+v", res2)
+	}
+	if len(dl.submitted) != 1 || dl.submitted[0].Torrent.ID != "t-good" {
+		t.Fatalf("expected only t-good submitted (skipping t-bad-highseed), got %+v", dl.submitted)
+	}
+}

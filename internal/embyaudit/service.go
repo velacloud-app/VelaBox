@@ -227,6 +227,9 @@ type Service struct {
 	reportMu sync.Mutex
 	statusMu sync.RWMutex
 	status   AuditRunStatus
+
+	subAuditMu     sync.RWMutex
+	latestSubAudit *model.AISubscriptionAuditReport
 }
 
 // NewService constructs an Emby library audit & organization service.
@@ -251,7 +254,7 @@ func NewService(
 }
 
 const (
-	defaultMaxMTeamChecks     = 10
+	defaultMaxMTeamChecks     = 15
 	hardMaxMTeamChecks        = 25
 	mteamCheckWorkers         = 3
 	applyEducationTagWorkers  = 6
@@ -426,10 +429,11 @@ func (s *Service) AnalyzeLibrary(ctx context.Context, opts AnalyzeOptions) (*mod
 func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions) (*model.EmbyAuditReport, error) {
 	cfg := s.getConfig()
 	report := &model.EmbyAuditReport{
-		ID:              newAuditRunID(),
-		StartedAt:       time.Now(),
-		MissingSeries:   []model.EmbyMissingSeries{},
-		EducationGroups: []model.EmbyEducationGroup{},
+		ID:                newAuditRunID(),
+		StartedAt:         time.Now(),
+		UnrecognizedItems: []model.EmbyUnrecognizedItem{},
+		MissingSeries:     []model.EmbyMissingSeries{},
+		EducationGroups:   []model.EmbyEducationGroup{},
 	}
 
 	// 1. Load Emby Movies/Series + optional extra Video items (common for untagged educational courses).
@@ -517,6 +521,7 @@ func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions)
 
 	// 3. Separate educational items (grouped by title) vs normal Movie / Series.
 	eduRoot := resolveEducationRoot(cfg.Organizer)
+	unknownPath := strings.TrimSpace(cfg.Organizer.UnknownPath)
 	var eduItems []model.EmbyEducationItem
 	type seriesAuditTarget struct {
 		item             model.EmbyItem
@@ -531,11 +536,14 @@ func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions)
 			eduItems = append(eduItems, eduItem)
 			continue
 		}
+		if isNonFilmLibrary(it.LibraryName) {
+			continue
+		}
 		switch {
 		case strings.EqualFold(it.ItemType, "Movie"):
 			report.Summary.MovieCount++
 		case strings.EqualFold(it.ItemType, "Series"):
-			if isNonMediaExtraTitle(it.Name) {
+			if isNonMediaExtraTitle(it.Name) || isInUnknownLibraryOrPath(it, unknownPath) {
 				continue
 			}
 			report.Summary.SeriesCount++
@@ -556,6 +564,22 @@ func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions)
 		if ei.MissingTags {
 			report.Summary.EducationUntagged++
 		}
+	}
+
+	// 3.5. Identify unrecognized Emby items (in unknown/未识别 library or missing TMDB/IMDb metadata)
+	// and plan their exact target Emby library folders via AI + TMDB.
+	s.setStatusPhase("正在识别 Emby 未归位/未刮削项目…", 0, 0)
+	unrecItems, unrecAICalls, unrecUsedAI := s.detectAndPlanUnrecognized(ctx, cfg, items, classifications, activeSubs)
+	report.UnrecognizedItems = unrecItems
+	report.Summary.UnrecognizedCount = len(unrecItems)
+	for _, ui := range unrecItems {
+		if ui.Recognized {
+			report.Summary.UnrecognizedRecognizedCount++
+		}
+	}
+	report.Summary.AICalls += unrecAICalls
+	if unrecUsedAI {
+		report.Summary.UsedAI = true
 	}
 
 	// 4. Analyze missing seasons & episodes for each non-education Series in bounded parallel.

@@ -182,6 +182,15 @@ type EmbyAuditRawReportService interface {
 	GetLatestReportRaw() (string, []byte, error)
 }
 
+type EmbyAuditUnrecognizedService interface {
+	OrganizeUnrecognizedItems(ctx context.Context, req embyaudit.OrganizeUnrecognizedRequest) (*embyaudit.OrganizeUnrecognizedResult, error)
+}
+
+type AISubscriptionAuditService interface {
+	GetLatestSubscriptionAudit() (*model.AISubscriptionAuditReport, error)
+	AuditSubscriptions(ctx context.Context, req embyaudit.SubscriptionAuditRequest) (*model.AISubscriptionAuditReport, error)
+}
+
 // Dependencies wires all optional module services into the HTTP server.
 // Any nil service is handled gracefully by returning HTTP 503 on its routes.
 type Dependencies struct {

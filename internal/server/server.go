@@ -260,14 +260,19 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/emby/sync", s.handleEmbySync)
 	mux.HandleFunc("POST /api/v1/emby/refresh", s.handleEmbyRefresh)
 
-	// Emby AI Library Audit, M-Team Supplement & Education Organization
+	// Emby AI Library Audit, Unrecognized Organize, M-Team Supplement & Education Organization
 	mux.HandleFunc("GET /api/v1/emby/analysis", s.handleEmbyAnalysisLatest)
 	mux.HandleFunc("GET /api/v1/emby/analysis/status", s.handleEmbyAnalysisStatus)
 	mux.HandleFunc("POST /api/v1/emby/analysis/run", s.handleEmbyAnalysisRun)
 	mux.HandleFunc("POST /api/v1/emby/analysis/mteam-check", s.handleEmbyAnalysisMTeamCheck)
 	mux.HandleFunc("POST /api/v1/emby/analysis/supplement", s.handleEmbyAnalysisSupplement)
+	mux.HandleFunc("POST /api/v1/emby/analysis/unrecognized/organize", s.handleEmbyUnrecognizedOrganize)
 	mux.HandleFunc("POST /api/v1/emby/analysis/education/tag", s.handleEmbyEducationTag)
 	mux.HandleFunc("POST /api/v1/emby/analysis/education/organize", s.handleEmbyEducationOrganize)
+
+	// AI Douban Subscription Accuracy Audit
+	mux.HandleFunc("GET /api/v1/ai/subscriptions/audit", s.handleAISubscriptionAuditLatest)
+	mux.HandleFunc("POST /api/v1/ai/subscriptions/audit", s.handleAISubscriptionAuditRun)
 
 	// Organizer & AI
 	mux.HandleFunc("POST /api/v1/organizer/analyze", s.handleOrganizerAnalyze)
@@ -3146,6 +3151,89 @@ func (s *Server) handleEmbyEducationOrganize(w http.ResponseWriter, r *http.Requ
 	}
 	s.invalidateDashboardCache()
 	writeOK(w, res)
+}
+
+func (s *Server) handleEmbyUnrecognizedOrganize(w http.ResponseWriter, r *http.Request) {
+	if s.deps.EmbyAudit == nil {
+		writeServiceUnavailable(w, "emby_audit")
+		return
+	}
+	svc, ok := s.deps.EmbyAudit.(EmbyAuditUnrecognizedService)
+	if !ok {
+		writeServiceUnavailable(w, "emby_audit_unrecognized")
+		return
+	}
+	var req embyaudit.OrganizeUnrecognizedRequest
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid unrecognized organize payload: %v", err))
+		return
+	}
+	if parseQueryBool(r, "dry_run") {
+		req.DryRun = true
+	}
+	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	res, err := svc.OrganizeUnrecognizedItems(r.Context(), req)
+	if err != nil {
+		lower := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(lower, "already running") || strings.Contains(lower, "already in progress"):
+			writeError(w, http.StatusConflict, err.Error())
+		case strings.Contains(lower, "no analysis report") || strings.Contains(lower, "not configured"):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("organize unrecognized items failed: %v", err))
+		}
+		return
+	}
+	s.invalidateDashboardCache()
+	writeOK(w, res)
+}
+
+func (s *Server) handleAISubscriptionAuditLatest(w http.ResponseWriter, r *http.Request) {
+	if s.deps.EmbyAudit == nil {
+		writeServiceUnavailable(w, "emby_audit")
+		return
+	}
+	svc, ok := s.deps.EmbyAudit.(AISubscriptionAuditService)
+	if !ok {
+		writeServiceUnavailable(w, "ai_subscription_audit")
+		return
+	}
+	rep, err := svc.GetLatestSubscriptionAudit()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("get subscription audit failed: %v", err))
+		return
+	}
+	if rep == nil {
+		writeOK(w, map[string]any{"report": nil})
+		return
+	}
+	writeOK(w, rep)
+}
+
+func (s *Server) handleAISubscriptionAuditRun(w http.ResponseWriter, r *http.Request) {
+	if s.deps.EmbyAudit == nil {
+		writeServiceUnavailable(w, "emby_audit")
+		return
+	}
+	svc, ok := s.deps.EmbyAudit.(AISubscriptionAuditService)
+	if !ok {
+		writeServiceUnavailable(w, "ai_subscription_audit")
+		return
+	}
+	req := embyaudit.SubscriptionAuditRequest{
+		CheckMTeam: true,
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid subscription audit payload: %v", err))
+		return
+	}
+	rep, err := svc.AuditSubscriptions(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("audit subscriptions failed: %v", err))
+		return
+	}
+	writeOK(w, rep)
 }
 
 // --- Organizer & AI ---

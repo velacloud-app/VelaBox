@@ -732,7 +732,8 @@ func TestHealthzAndEmbeddedUI(t *testing.T) {
 		"馒头搜索与刷流",
 		"qBittorrent 下载管理",
 		"豆瓣与订阅",
-		"Emby 媒体库与 AI 整理",
+		"Emby 媒体库",
+		"AI 整理",
 		"系统配置",
 	} {
 		if !strings.Contains(html, want) {

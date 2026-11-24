@@ -111,9 +111,10 @@ func TestUIDOMIDIntegrity(t *testing.T) {
 
 	// Verify all dynamically composed pane IDs exist.
 	dynamicIDs := []string{
-		"tab-dashboard", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-config",
+		"tab-dashboard", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-ai", "tab-config",
 		"mt-pane-search", "mt-pane-tasks", "mt-pane-torrents",
 		"sub-pane-list", "sub-pane-unavailable", "sub-pane-history", "sub-pane-douban",
+		"emby-sub-unrecognized", "emby-sub-missing", "ai-sub-subcheck", "emby-sub-education", "emby-sub-records",
 		"cfg-panel-server", "cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
 		"cfg-panel-emby", "cfg-panel-ai", "cfg-panel-brush", "cfg-panel-json",
 	}
@@ -769,8 +770,10 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(state.editingBrushTaskId, null, 'L closeModal resets editingBrushTaskId');
   assert.strictEqual(state.editingSubId, null, 'L closeModal resets editingSubId');
 
-  // 15. Emby AI Library Audit: missing series, M-Team supplement, untagged education grouping & tag/organize actions
+  // 15. Emby AI Library Audit: unrecognized items, missing series, M-Team supplement, untagged education grouping & tag/organize actions
   resetLogs();
+  state.activeTab = 'ai';
+  state.embySub = 'missing';
   elements['audit-opt-sync'].checked = true;
   elements['audit-opt-mteam'].checked = true;
   elements['edu-dry-run'].checked = true;
@@ -928,15 +931,15 @@ const state = vm.runInContext('state', ctx);
   assert(elements['audit-missing-body'].innerHTML.includes("supplementMissingByIdx(10, 'subscribe_only')"), 'Audit missing page 2 uses global idx 10');
 
   // 17. Performance optimizations: deduplicated audit poll, lazy sub-tabs, reqSeq guard, debounced edu search, summary_only sync
-  // 17a. Deduplicated scheduleEmbyAuditPoll + visibilitychange + in-flight poll guard
+  // 17a. Deduplicated scheduleEmbyAuditPoll + visibilitychange + in-flight poll guard (now on tab-ai)
   resetLogs();
   activeTimers.clear();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embyAuditRunning = true;
   document.hidden = false;
   ctx.scheduleEmbyAuditPoll(2000);
   const firstPollTimer = state.embyAuditPollTimer;
-  assert(firstPollTimer !== null, 'scheduleEmbyAuditPoll registers timer on emby tab');
+  assert(firstPollTimer !== null, 'scheduleEmbyAuditPoll registers timer on ai tab');
   ctx.scheduleEmbyAuditPoll(2000);
   assert.notStrictEqual(state.embyAuditPollTimer, firstPollTimer, 'second scheduleEmbyAuditPoll replaces prior timer');
   assert(!activeTimers.has(firstPollTimer), 'prior poll timer cleared');
@@ -951,14 +954,14 @@ const state = vm.runInContext('state', ctx);
   (docListeners['visibilitychange'] || []).forEach(fn => fn());
   assert(state.embyAuditPollTimer !== null, 'visibilitychange to visible resumes audit poll timer');
 
-  // Switching away from emby tab stops audit poll timer
+  // Switching away from ai tab (even to emby tab) stops audit poll timer
   fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
-  ctx.switchTab('mteam');
-  assert.strictEqual(state.embyAuditPollTimer, null, 'switching away from emby stops audit poll timer');
+  ctx.switchTab('emby');
+  assert.strictEqual(state.embyAuditPollTimer, null, 'switching from ai to emby stops audit poll timer');
 
   // Overlapping in-flight pollEmbyAuditStatus guard
   resetLogs();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embyAuditRunning = true;
   state.embyAuditPolling = false;
   let resolvePoll;
@@ -974,7 +977,7 @@ const state = vm.runInContext('state', ctx);
   ctx.stopEmbyAuditPoll();
   state.embyAuditRunning = false;
 
-  // 17b. Lazy sub-tab loading & no /healthz spam on tab switch
+  // 17b. Split Emby Library vs AI Organize lazy sub-tab loading & no /healthz spam on tab switch
   resetLogs();
   state.activeTab = 'mteam';
   state.mteamSub = 'search';
@@ -983,27 +986,44 @@ const state = vm.runInContext('state', ctx);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(fetchCalls.length, 0, 'refreshCurrentTab on mteam/search fires 0 unnecessary requests (no /healthz, no brush tasks/stats)');
 
+  // Pure Emby tab loads Emby status/libraries/items without triggering AI analysis or organize records
   resetLogs();
   state.activeTab = 'emby';
-  state.embySub = 'missing';
   ctx.loadEmbyTab();
   await new Promise(r => setImmediate(r));
-  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'loadEmbyTab on missing subtab skips /api/v1/emby/items');
-  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'loadEmbyTab on missing subtab skips /api/v1/organizer/records');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/status'), 'loadEmbyTab loads /api/v1/emby/status');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/libraries'), 'loadEmbyTab loads /api/v1/emby/libraries');
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'loadEmbyTab loads /api/v1/emby/items');
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadEmbyTab skips /api/v1/emby/analysis');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'loadEmbyTab skips /api/v1/organizer/records');
+
+  // AI Organize tab skips Emby items & organizer records while on missing subtab, lazy-loads records & subcheck on switch
   resetLogs();
-  ctx.switchEmbySub('items');
+  state.activeTab = 'ai';
+  state.embySub = 'missing';
+  state.subAuditLoaded = true;
+  ctx.loadAITab();
   await new Promise(r => setImmediate(r));
-  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'switchEmbySub(items) lazy-loads /api/v1/emby/items');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'loadAITab on missing subtab skips /api/v1/emby/items');
+  assert(!fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'loadAITab on missing subtab skips /api/v1/organizer/records');
   resetLogs();
   ctx.switchEmbySub('records');
   await new Promise(r => setImmediate(r));
   assert(fetchCalls.some(c => c.url.startsWith('/api/v1/organizer/records')), 'switchEmbySub(records) lazy-loads /api/v1/organizer/records');
+  resetLogs();
+  state.subAuditLoaded = false;
+  ctx.switchEmbySub('subcheck');
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url === '/api/v1/ai/subscriptions/audit'), 'switchEmbySub(subcheck) lazy-loads /api/v1/ai/subscriptions/audit');
 
   // 17c. summary_only=true in syncEmby and qbAction('/api/v1/qb/sync')
   resetLogs();
-  state.embySub = 'missing';
+  state.activeTab = 'emby';
+  state.embyAuditDirty = false;
   await ctx.syncEmby();
   assert(fetchCalls.some(c => c.url === '/api/v1/emby/sync?summary_only=true'), 'syncEmby uses summary_only=true');
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/emby/items')), 'syncEmby on emby tab reloads /api/v1/emby/items');
+  assert.strictEqual(state.embyAuditDirty, true, 'syncEmby marks embyAuditDirty=true');
   resetLogs();
   await ctx.qbAction('/api/v1/qb/sync', '同步完成');
   assert(fetchCalls.some(c => c.url === '/api/v1/qb/sync?summary_only=true'), 'qbAction rewrites /api/v1/qb/sync to summary_only=true');
@@ -1162,18 +1182,19 @@ const state = vm.runInContext('state', ctx);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/subscriptions/unavailable').length, 1, 'switchSubPane(unavailable) reloads when dirty');
 
-  // 18c. EmbyAudit lazy fetch when on records/items + concurrent Promise.all + gated hidden-pane mutation refreshes
+  // 18c. EmbyAudit lazy fetch when on AI records + concurrent Promise.all + gated hidden-pane mutation refreshes
   resetLogs();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embySub = 'records';
   state.embyAuditLoaded = false;
   state.embyAuditDirty = false;
+  state.subAuditLoaded = true;
   fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
-  ctx.loadEmbyTab();
+  ctx.loadAITab();
   await new Promise(r => setImmediate(r));
-  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadEmbyTab on records skips /api/v1/emby/analysis');
-  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis/status'), 'loadEmbyTab on records skips /api/v1/emby/analysis/status');
-  assert.strictEqual(state.embyAuditDirty, true, 'loadEmbyTab on records marks embyAuditDirty=true');
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadAITab on records skips /api/v1/emby/analysis');
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis/status'), 'loadAITab on records skips /api/v1/emby/analysis/status');
+  assert.strictEqual(state.embyAuditDirty, true, 'loadAITab on records marks embyAuditDirty=true');
 
   // Verify loadEmbyAudit issues analysis and status CONCURRENTLY via Promise.all
   resetLogs();
@@ -1199,9 +1220,9 @@ const state = vm.runInContext('state', ctx);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(state.embyAuditLoaded, true, 'embyAuditLoaded set after concurrent load');
 
-  // Gated hidden-pane refreshes: applyEduTags (!dry_run) on education pane must NOT fetch /emby/items
+  // Gated hidden-pane refreshes: applyEduTags (!dry_run) on AI education pane must NOT fetch /emby/items
   resetLogs();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embySub = 'education';
   fetchHandler = async (url) => {
     if (url === '/api/v1/emby/analysis/education/tag') {
@@ -1341,7 +1362,7 @@ const state = vm.runInContext('state', ctx);
 
   // 19b. Emby audit modal targets series by stable emby_item_id even after renderAuditMissing() removes/shifts items in auditMissingFiltered
   resetLogs();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embySub = 'missing';
   state.embyAuditReport = {
     id: 'rep-modal-id',
@@ -1397,11 +1418,11 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(modalPayloads[modalPayloads.length - 1].body.emby_item_id, 'ser-A', 'supplementModalSeries still targets ser-A even after ser-B occupies index 0');
   elements['audit-missing-filter'].value = 'all';
 
-  // 19c. Returning to tab-emby on records while embyAuditRunning resumes polling, completion cleans state,
+  // 19c. Returning to tab-ai on records while embyAuditRunning resumes polling, completion cleans state,
   //      poll error retries 3 times before clearing busy, and loadEmbyAudit error does NOT set embyAuditLoaded=true.
   resetLogs();
   activeTimers.clear();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embySub = 'records';
   state.embyAuditRunning = true;
   state.embyAuditPollTimer = null;
@@ -1409,9 +1430,9 @@ const state = vm.runInContext('state', ctx);
   state.embyAuditPollErrors = 0;
   document.hidden = false;
   fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
-  ctx.loadEmbyTab();
+  ctx.loadAITab();
   await new Promise(r => setImmediate(r));
-  assert(state.embyAuditPollTimer !== null, 'R3-A#2 loadEmbyTab on records resumes audit polling when embyAuditRunning=true');
+  assert(state.embyAuditPollTimer !== null, 'R3-A#2 loadAITab on records resumes audit polling when embyAuditRunning=true');
   const firstResumeTimer = activeTimers.get(state.embyAuditPollTimer);
   assert.strictEqual(firstResumeTimer.delay, 500, 'R3-A#2 resumes poll with 500ms delay');
 
@@ -1436,14 +1457,15 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(state.embyAuditPollErrors, 0, 'R3-A#2 resets embyAuditPollErrors after giving up');
   assert(toasts.some(x => x.cls.includes('warn')), 'R3-A#2 shows warning toast after poll retries exhausted');
 
-  // Async poll completion resets audit selections/expansions, refreshes status & libraries, and marks dashboard dirty
+  // Async poll completion resets audit selections/expansions and marks dashboard dirty
   resetLogs();
   activeTimers.clear();
-  state.activeTab = 'emby';
+  state.activeTab = 'ai';
   state.embySub = 'records';
   state.embyAuditRunning = true;
   state.embyAuditPolling = false;
   state.dashboardDirty = false;
+  state.auditSelectedUnrec = { 'u1': true };
   state.auditSelectedMissing = { 'm1': true };
   state.auditSelectedEdu = { 'k1': true };
   state.auditExpandedEdu = { 'k1': true };
@@ -1458,12 +1480,12 @@ const state = vm.runInContext('state', ctx);
   };
   await ctx.pollEmbyAuditStatus();
   assert.strictEqual(state.embyAuditRunning, false, 'R3-A#2 completion clears embyAuditRunning');
+  assert.strictEqual(Object.keys(state.auditSelectedUnrec).length, 0, 'R3-A#2 completion clears auditSelectedUnrec');
   assert.strictEqual(Object.keys(state.auditSelectedMissing).length, 0, 'R3-A#2 completion clears auditSelectedMissing');
   assert.strictEqual(Object.keys(state.auditSelectedEdu).length, 0, 'R3-A#2 completion clears auditSelectedEdu');
   assert.strictEqual(Object.keys(state.auditExpandedEdu).length, 0, 'R3-A#2 completion clears auditExpandedEdu');
   assert.strictEqual(state.dashboardDirty, true, 'R3-A#2 completion marks dashboardDirty');
-  assert(fetchCalls.some(c => c.url === '/api/v1/emby/status'), 'R3-A#2 completion refreshes /api/v1/emby/status');
-  assert(fetchCalls.some(c => c.url === '/api/v1/emby/libraries'), 'R3-A#2 completion refreshes /api/v1/emby/libraries');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'R3-A#2 completion reloads /api/v1/emby/analysis');
 
   // Failed /api/v1/emby/analysis fetch in loadEmbyAudit must NOT mark embyAuditLoaded=true or clear embyAuditDirty
   resetLogs();
@@ -1653,6 +1675,174 @@ const state = vm.runInContext('state', ctx);
   await ctx.saveSubscription();
   await new Promise(r => setImmediate(r));
   assert.strictEqual(state.subDirty.history, true, 'saveSubscription marks history pane dirty when hidden');
+
+  // 21. Emby Library vs AI Organize split: library card click filter, unscraped badge,
+  //     AI unrecognized item recognition & organize, and AI Douban subscription accuracy audit + one-click fix.
+  resetLogs();
+  state.activeTab = 'emby';
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/emby/libraries') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: [
+            { id: 'lib-1', name: '电影', collection_type: 'movies', paths: ['/mnt/华语电影'] },
+            { id: 'lib-2', name: '未识别', collection_type: 'mixed', paths: ['/mnt/未识别'] }
+          ]
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/emby/items?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              { id: 'u-emby-1', name: 'Doctor-X FINAL', item_type: 'Movie', year: '', tmdb_id: '', imdb_id: '', library_name: '未识别', path: '/mnt/未识别/Doctor-X.mkv', episodes: [], tags: [] }
+            ],
+            total: 1, page: 1, page_size: 20, total_pages: 1
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadEmbyLibraries();
+  assert(elements['emby-libs-grid'].innerHTML.includes('去 AI 归位'), '未识别 library card displays clickable 去 AI 归位 button');
+  assert(elements['emby-libs-grid'].innerHTML.includes('openAIUnrecFromLibCard(event)'), '未识别 AI button invokes openAIUnrecFromLibCard');
+  assert(elements['emby-libs-grid'].innerHTML.includes('filterEmbyByLibrary(1)'), 'library card renders clickable filter handler');
+  let scrolledToItems = false;
+  elements['emby-items-card'].scrollIntoView = () => { scrolledToItems = true; };
+  ctx.filterEmbyByLibrary(1);
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(state.embyActiveLibrary, '未识别', 'filterEmbyByLibrary records active library');
+  assert.strictEqual(elements['emby-item-q'].value, '未识别', 'filterEmbyByLibrary fills #emby-item-q with library name');
+  assert(elements['emby-active-lib-pill'].textContent.includes('未识别'), 'active library filter pill shown');
+  assert.strictEqual(scrolledToItems, true, 'filterEmbyByLibrary scrolls #emby-items-card into view');
+  assert(elements['emby-items-body'].innerHTML.includes('未刮削'), 'loadEmbyItems renders 未刮削 badge for unscraped items');
+  // Clicking the same library card again toggles filter off
+  ctx.filterEmbyByLibrary(1);
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(state.embyActiveLibrary, '', 'second click clears embyActiveLibrary');
+  assert.strictEqual(elements['emby-item-q'].value, '', 'second click clears #emby-item-q');
+  // Clicking the 去 AI 归位 button stops propagation and opens AI 整理 -> 未识别归位
+  let stopped = false;
+  ctx.openAIUnrecFromLibCard({ stopPropagation: () => { stopped = true; } });
+  assert.strictEqual(stopped, true, 'openAIUnrecFromLibCard stops click propagation');
+  assert.strictEqual(state.activeTab, 'ai', 'openAIUnrecFromLibCard switches to ai tab');
+  assert.strictEqual(state.embySub, 'unrecognized', 'openAIUnrecFromLibCard opens unrecognized subtab');
+
+  // Core AI Feature 1: Emby unrecognized items recognition & organize (dry-run + real)
+  resetLogs();
+  state.activeTab = 'ai';
+  state.embySub = 'unrecognized';
+  state.embyAuditReport = {
+    id: 'rep-unrec-1',
+    summary: { unrecognized_count: 2, unrecognized_recognized_count: 1, missing_series_count: 0, education_group_count: 0 },
+    unrecognized_items: [
+      {
+        emby_item_id: 'u1', raw_title: 'Doctor-X FINAL', item_type: 'Movie',
+        library_name: '未识别', source_path: '/mnt/未识别/Doctor-X.FINAL.2024.1080p.mkv',
+        unrecognized_reason: '位于 Emby「未识别」目录',
+        recognized: true, suggested_title: '剧场版 X医生', year: '2024',
+        media_type: 'movie', tmdb_id: '123456',
+        secondary_category: '外语电影', target_path: '/mnt/外语电影/剧场版 X医生 (2024)/剧场版 X医生 (2024) - 1080p.mkv',
+        confidence: 0.94, used_ai: true, ai_reason: 'AI+TMDB 识别'
+      },
+      {
+        emby_item_id: 'disk:/mnt/未识别/mystery.mkv', raw_title: 'mystery.mkv', item_type: 'File',
+        library_name: '未识别目录(磁盘)', source_path: '/mnt/未识别/mystery.mkv',
+        unrecognized_reason: '未识别目录中待归位文件', recognized: false, ai_reason: '置信度不足'
+      }
+    ],
+    missing_series: [],
+    education_groups: []
+  };
+  elements['audit-unrec-filter'].value = 'all';
+  elements['unrec-dry-run'].checked = true;
+  ctx.renderEmbyAudit(state.embyAuditReport);
+  assert(elements['audit-kpi-unrec'].textContent.includes('2 项'), 'unrecognized KPI count rendered');
+  assert.strictEqual(elements['emby-unrec-cnt'].textContent, '(2)', 'unrecognized subtab badge rendered');
+  assert(elements['audit-unrec-body'].innerHTML.includes('剧场版 X医生'), 'recognized target title rendered');
+  assert(elements['audit-unrec-body'].innerHTML.includes('/mnt/外语电影/剧场版 X医生 (2024)'), 'planned Emby target path rendered');
+  assert(elements['audit-unrec-body'].innerHTML.includes('归位到 Emby'), 'organize button rendered');
+
+  let unrecOrgBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/emby/analysis/unrecognized/organize' && opts && opts.method === 'POST') {
+      unrecOrgBody = JSON.parse(opts.body);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            dry_run: true, scanned: 1, organized: 1, quarantined: 0, skipped: 0, failed: 0,
+            items: [{ emby_item_id: 'u1', raw_title: 'Doctor-X FINAL', source_path: '/mnt/未识别/Doctor-X.FINAL.2024.1080p.mkv', target_path: '/mnt/外语电影/剧场版 X医生 (2024)/剧场版 X医生 (2024) - 1080p.mkv', status: 'dry_run' }]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.organizeUnrecByIdx(0);
+  assert(unrecOrgBody && unrecOrgBody.dry_run === true, 'organizeUnrecByIdx passes dry_run=true');
+  assert.deepStrictEqual(unrecOrgBody.item_ids, ['u1'], 'organizeUnrecByIdx passes item_ids');
+  assert(elements['unrec-action-summary'].innerHTML.includes('预计归位 1'), 'unrec dry-run summary rendered');
+
+  // Core AI Feature 3: Douban subscription AI accuracy audit + applying AI fix suggestion
+  resetLogs();
+  state.activeTab = 'ai';
+  state.embySub = 'subcheck';
+  elements['subcheck-opt-mteam'].checked = true;
+  elements['subcheck-filter'].value = 'all';
+  let appliedSubPut = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/ai/subscriptions/audit' && opts && opts.method === 'POST') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            checked_at: '2026-11-23T12:00:00Z',
+            total_checked: 2, accurate_count: 1, warning_count: 0, mismatch_count: 1, rejected_torrents: 2, used_ai: true, used_tmdb: true,
+            items: [
+              {
+                subscription_id: 31, title: '沙丘', year: '2021', media_type: 'movie', source: 'douban',
+                status: 'mismatch', confidence: 0.92, used_ai: true,
+                issues: ['中文短片名易匹配到 1984 老版或续集'],
+                summary: 'AI 核验拦截了 2 个错误种子（含 1984 版），建议补充英文原名与 TMDB ID',
+                has_suggestion: true, suggested_original_title: 'Dune', suggested_tmdb_id: '438631', suggested_keyword: 'Dune 2021',
+                mteam_checked: true, mteam_total: 5, mteam_rule_matched: 3, mteam_verified_ok: 1, mteam_rejected: 2,
+                candidates: [{ torrent_id: 't99', torrent_title: 'Dune.1984.1080p.BluRay', match: false, confidence: 0.95, reason: '年份不符(1984≠2021)' }]
+              },
+              {
+                subscription_id: 32, title: '三体', year: '2023', media_type: 'tv', source: 'douban',
+                status: 'accurate', confidence: 0.95, summary: '订阅元数据与搜种词准确', has_suggestion: false
+              }
+            ]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/subscriptions/31' && opts && opts.method === 'PUT') {
+      appliedSubPut = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 31, title: '沙丘', original_title: 'Dune', tmdb_id: '438631' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.runSubAudit();
+  assert(elements['audit-kpi-subcheck'].textContent.includes('风险/优化 1 条'), 'subcheck risk KPI count rendered');
+  assert.strictEqual(elements['ai-subcheck-cnt'].textContent, '(1)', 'subcheck tab risk badge rendered');
+  assert(elements['subcheck-body'].innerHTML.includes('Dune.1984.1080p.BluRay'), 'AI rejected torrent sample rendered');
+  assert(elements['subcheck-body'].innerHTML.includes('applySubAuditFixByIdx(0)'), 'one-click apply AI fix button rendered');
+
+  state.subDirty.list = false;
+  await ctx.applySubAuditFixByIdx(0);
+  assert(appliedSubPut && appliedSubPut.original_title === 'Dune' && appliedSubPut.tmdb_id === '438631' && appliedSubPut.search_keyword === 'Dune 2021',
+    'applySubAuditFixByIdx PUTs AI suggested fields to subscription');
+  assert.strictEqual(state.subDirty.list, true, 'applySubAuditFixByIdx marks subscription list dirty');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

@@ -1454,3 +1454,352 @@ func TestRound2Perf_ReportMuConcurrentMutationsPreserved(t *testing.T) {
 		t.Fatalf("existingSubIndex wrong season should return nil, got %+v", got)
 	}
 }
+
+type fakeFullAuditor struct {
+	fakeAuditor
+	recognizeFn func(filename, parentDir string) model.AIAnalysisResult
+	auditSubFn  func(subs []model.Subscription, mteamRuleMatched map[int64][]model.MTeamTorrent, mteamTotalCounts map[int64]int) ([]model.AISubscriptionAuditItem, int, bool, bool, error)
+}
+
+func (f *fakeFullAuditor) AnalyzeWithIndexes(_ context.Context, filename, parentDir string, _ *ai.EmbyIndex, _ *ai.SubIndex) (model.AIAnalysisResult, error) {
+	if f.recognizeFn != nil {
+		return f.recognizeFn(filename, parentDir), nil
+	}
+	return model.AIAnalysisResult{IsMedia: true, MediaType: model.MediaType("unknown")}, nil
+}
+
+func (f *fakeFullAuditor) AuditSubscriptions(
+	_ context.Context,
+	subs []model.Subscription,
+	mteamRuleMatched map[int64][]model.MTeamTorrent,
+	mteamTotalCounts map[int64]int,
+	_ bool,
+) ([]model.AISubscriptionAuditItem, int, bool, bool, error) {
+	if f.auditSubFn != nil {
+		return f.auditSubFn(subs, mteamRuleMatched, mteamTotalCounts)
+	}
+	return nil, 0, false, false, nil
+}
+
+func TestAnalyzeLibrary_UnrecognizedDetectionAndOrganize(t *testing.T) {
+	dir := t.TempDir()
+	unknownDir := filepath.Join(dir, "media", "未识别")
+	movieDir := filepath.Join(dir, "media", "movies")
+	tvDir := filepath.Join(dir, "media", "tv")
+	animeDir := filepath.Join(dir, "media", "anime")
+	eduDir := filepath.Join(dir, "media", "education")
+	for _, d := range []string{unknownDir, movieDir, tvDir, animeDir, eduDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// Create real video files (> 1 KB) and a sidecar subtitle.
+	bigBytes := make([]byte, 2048)
+	// 1. Misplaced item inside Emby "未识别" library (even WITH a TMDB ID!)
+	file1 := filepath.Join(unknownDir, "Doctor-X.FINAL.2024.1080p.mkv")
+	sub1 := filepath.Join(unknownDir, "Doctor-X.FINAL.2024.1080p.srt")
+	// 2. Unscraped movie in "电影" lacking TMDB & IMDb
+	file2 := filepath.Join(movieDir, "RandomFilm.2023.1080p.mkv")
+	// 3. Raw disk file in unknown_path NOT yet indexed by Emby
+	file3 := filepath.Join(unknownDir, "Dune.Part.Two.2024.2160p.mkv")
+	for _, p := range []string{file1, sub1, file2, file3} {
+		if err := os.WriteFile(p, bigBytes, 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("new config mgr: %v", err)
+	}
+	cfg := cfgMgr.Get()
+	cfg.Server.DataDir = dir
+	cfg.Emby.Enabled = true
+	cfg.AI.Enabled = true
+	cfg.AI.APIKey = "sk-test"
+	cfg.Organizer.MoviePath = movieDir
+	cfg.Organizer.TVPath = tvDir
+	cfg.Organizer.AnimePath = animeDir
+	cfg.Organizer.EducationPath = eduDir
+	cfg.Organizer.UnknownPath = unknownDir
+	cfg.Organizer.TransferMode = "copy"
+	cfg.Organizer.MinFileSizeMB = 0
+	cfg.Organizer.EnableSecondaryCategory = false
+	_ = cfgMgr.Update(cfg)
+
+	st, err := store.Open(filepath.Join(dir, "unrec.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	embyMock := &fakeEmby{
+		items: []model.EmbyItem{
+			{
+				ID: "emby-unrec-1", Name: "Doctor-X FINAL", ItemType: "Movie", Year: "2024", TMDBID: "123456",
+				LibraryName: "未识别", Path: file1,
+			},
+			{
+				ID: "emby-unscraped-2", Name: "RandomFilm", ItemType: "Movie", Year: "", TMDBID: "", IMDbID: "",
+				LibraryName: "电影", Path: file2,
+			},
+			{
+				// Normal scraped movie -> MUST NOT be flagged as unrecognized
+				ID: "emby-ok-1", Name: "流浪地球2", ItemType: "Movie", Year: "2023", TMDBID: "842675",
+				LibraryName: "电影", Path: filepath.Join(movieDir, "流浪地球2 (2023)", "流浪地球2.mkv"),
+			},
+			{
+				// Non-film libraries -> MUST be excluded from unrecognized
+				ID: "emby-music-1", Name: "Jay Chou Album", ItemType: "Video",
+				LibraryName: "音乐", Path: filepath.Join(dir, "music", "track.mp4"),
+			},
+			{
+				ID: "emby-bg-1", Name: "Ambient Rain", ItemType: "Video",
+				LibraryName: "背景音", Path: filepath.Join(dir, "bg", "rain.mp4"),
+			},
+			{
+				ID: "emby-edu-1", Name: "新概念英语第一册 第01课", ItemType: "Video",
+				LibraryName: "教育", Path: filepath.Join(eduDir, "01.mp4"),
+			},
+		},
+	}
+
+	auditor := &fakeFullAuditor{
+		recognizeFn: func(filename, parentDir string) model.AIAnalysisResult {
+			switch {
+			case strings.Contains(filename, "Doctor-X"):
+				return model.AIAnalysisResult{
+					IsMedia: true, MediaType: model.MediaTypeMovie, Title: "剧场版 X医生", Year: "2024",
+					TMDBID: "123456", Resolution: "1080p", Confidence: 0.95, UsedAI: true, Reason: "AI+TMDB 识别成功",
+				}
+			case strings.Contains(filename, "RandomFilm"):
+				return model.AIAnalysisResult{
+					IsMedia: true, MediaType: model.MediaTypeMovie, Title: "随机电影", Year: "2023",
+					TMDBID: "654321", Resolution: "1080p", Confidence: 0.90, UsedAI: true, Reason: "AI 识别",
+				}
+			case strings.Contains(filename, "Dune.Part.Two"):
+				return model.AIAnalysisResult{
+					IsMedia: true, MediaType: model.MediaTypeMovie, Title: "沙丘2", Year: "2024",
+					TMDBID: "693134", Resolution: "2160p", Confidence: 0.98, UsedAI: true, Reason: "AI+TMDB 识别",
+				}
+			default:
+				return model.AIAnalysisResult{IsMedia: true, MediaType: model.MediaType("unknown")}
+			}
+		},
+	}
+
+	svc := NewService(cfgMgr, st, embyMock, nil, nil, nil, auditor)
+	rep, err := svc.AnalyzeLibrary(context.Background(), AnalyzeOptions{SyncEmby: true, CheckMTeam: false})
+	if err != nil {
+		t.Fatalf("AnalyzeLibrary failed: %v", err)
+	}
+	if rep.Summary.UnrecognizedCount != 3 || rep.Summary.UnrecognizedRecognizedCount != 3 {
+		t.Fatalf("expected 3 unrecognized & 3 recognized, got summary=%+v items=%+v", rep.Summary, rep.UnrecognizedItems)
+	}
+	// Verify music/bg/edu/ok items were excluded.
+	seenIDs := map[string]model.EmbyUnrecognizedItem{}
+	for _, it := range rep.UnrecognizedItems {
+		seenIDs[it.EmbyItemID] = it
+	}
+	if _, ok := seenIDs["emby-unrec-1"]; !ok {
+		t.Fatalf("expected emby-unrec-1 (in 未识别 lib even with TMDB ID) in unrecognized_items: %+v", rep.UnrecognizedItems)
+	}
+	if _, ok := seenIDs["emby-unscraped-2"]; !ok {
+		t.Fatalf("expected emby-unscraped-2 (no TMDB/IMDb) in unrecognized_items: %+v", rep.UnrecognizedItems)
+	}
+	diskKey := "disk:" + filepath.Clean(file3)
+	if _, ok := seenIDs[diskKey]; !ok {
+		t.Fatalf("expected unindexed disk file %q in unrecognized_items: %+v", diskKey, rep.UnrecognizedItems)
+	}
+	for _, excluded := range []string{"emby-ok-1", "emby-music-1", "emby-bg-1", "emby-edu-1"} {
+		if _, found := seenIDs[excluded]; found {
+			t.Fatalf("item %q must be excluded from unrecognized_items", excluded)
+		}
+	}
+
+	// 1. Dry-Run organize must NOT modify files or refresh Emby.
+	dryRes, err := svc.OrganizeUnrecognizedItems(context.Background(), OrganizeUnrecognizedRequest{
+		ItemIDs: []string{"emby-unrec-1"},
+		DryRun:  true,
+	})
+	if err != nil {
+		t.Fatalf("DryRun OrganizeUnrecognizedItems failed: %v", err)
+	}
+	if !dryRes.DryRun || dryRes.Organized != 1 || dryRes.EmbyRefreshed {
+		t.Fatalf("unexpected dry-run result: %+v", dryRes)
+	}
+	if _, err := os.Stat(file1); err != nil {
+		t.Fatalf("dry-run must not remove source file: %v", err)
+	}
+
+	// 2. Real organize moves/copies file + sidecar, creates SQLite backup, quarantines misplaced source, logs OrganizeRecord, refreshes Emby, and patches latest report.
+	realRes, err := svc.OrganizeUnrecognizedItems(context.Background(), OrganizeUnrecognizedRequest{
+		ItemIDs: []string{"emby-unrec-1", diskKey},
+		DryRun:  false,
+	})
+	if err != nil {
+		t.Fatalf("Real OrganizeUnrecognizedItems failed: %v", err)
+	}
+	if realRes.DryRun || realRes.Organized != 2 || realRes.Failed != 0 || !realRes.EmbyRefreshed || realRes.BackupPath == "" {
+		t.Fatalf("unexpected real organize result: %+v", realRes)
+	}
+	if realRes.Quarantined != 2 {
+		t.Fatalf("expected 2 misplaced source files quarantined from unknown_path, got %+v", realRes)
+	}
+	for _, out := range realRes.Items {
+		if out.Status != "success" {
+			t.Fatalf("expected item success: %+v", out)
+		}
+		if _, err := os.Stat(out.TargetPath); err != nil {
+			t.Fatalf("expected organized target file at %s: %v", out.TargetPath, err)
+		}
+		if out.QuarantinePath == "" {
+			t.Fatalf("expected quarantine path recorded for %+v", out)
+		}
+		if _, err := os.Stat(out.QuarantinePath); err != nil {
+			t.Fatalf("expected quarantined source at %s: %v", out.QuarantinePath, err)
+		}
+	}
+	// Check sidecar subtitle was also transferred beside file1's target.
+	targetSub := strings.TrimSuffix(realRes.Items[0].TargetPath, filepath.Ext(realRes.Items[0].TargetPath)) + ".srt"
+	if _, err := os.Stat(targetSub); err != nil {
+		t.Fatalf("expected sidecar subtitle at %s: %v", targetSub, err)
+	}
+	if embyMock.refreshCalls != 1 {
+		t.Fatalf("expected Emby RefreshLibrary called once, got %d", embyMock.refreshCalls)
+	}
+
+	// Verify OrganizeRecord persisted with source_type="emby_unrecognized".
+	recs, err := st.ListOrganizeRecords(10)
+	if err != nil || len(recs) < 2 {
+		t.Fatalf("expected organize records persisted, got len=%d err=%v", len(recs), err)
+	}
+	unrecRecCount := 0
+	for _, r := range recs {
+		if r.SourceType == "emby_unrecognized" && r.Status == "success" {
+			unrecRecCount++
+		}
+	}
+	if unrecRecCount != 2 {
+		t.Fatalf("expected 2 emby_unrecognized success records, got %d (%+v)", unrecRecCount, recs)
+	}
+
+	// Verify latest report patched Organized=true for both items.
+	latestRep, err := svc.GetLatestReport()
+	if err != nil || latestRep == nil {
+		t.Fatalf("GetLatestReport failed: %v", err)
+	}
+	organizedFlagged := 0
+	for _, it := range latestRep.UnrecognizedItems {
+		if it.EmbyItemID == "emby-unrec-1" || it.EmbyItemID == diskKey {
+			if !it.Organized {
+				t.Fatalf("expected latest report item %s marked Organized=true: %+v", it.EmbyItemID, it)
+			}
+			organizedFlagged++
+		}
+	}
+	if organizedFlagged != 2 {
+		t.Fatalf("expected 2 items patched Organized=true, got %d", organizedFlagged)
+	}
+}
+
+func TestAuditSubscriptions_ReadOnlyMTeamAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("new config mgr: %v", err)
+	}
+	cfg := cfgMgr.Get()
+	cfg.MTeam.Enabled = true
+	cfg.AI.Enabled = true
+	cfg.AI.APIKey = "sk-test"
+	_ = cfgMgr.Update(cfg)
+
+	st, err := store.Open(filepath.Join(dir, "subaudit.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	sub1ID, err := st.UpsertSubscription(&model.Subscription{
+		Title:     "沙丘",
+		Year:      "2021",
+		MediaType: model.MediaTypeMovie,
+		Source:    "douban",
+		State:     "active",
+	})
+	if err != nil {
+		t.Fatalf("seed sub1: %v", err)
+	}
+	// Completed subscription should be skipped by default when SubscriptionIDs is empty.
+	_, err = st.UpsertSubscription(&model.Subscription{
+		Title:     "已完成电影",
+		Year:      "2020",
+		MediaType: model.MediaTypeMovie,
+		Source:    "douban",
+		State:     "completed",
+	})
+	if err != nil {
+		t.Fatalf("seed completed sub: %v", err)
+	}
+
+	mteamMock := &fakeMTeam{
+		results: map[string][]model.MTeamTorrent{
+			"沙丘": {
+				{ID: "t-bad", Title: "沙丘.Dune.2021.Fake.1080p.WEB-DL", Seeders: 50, Free: true},
+				{ID: "t-ok", Title: "沙丘.Dune.2021.2160p.BluRay", Seeders: 80, Free: true},
+			},
+		},
+	}
+
+	var seenMatchedCount int
+	auditor := &fakeFullAuditor{
+		auditSubFn: func(subs []model.Subscription, mteamRuleMatched map[int64][]model.MTeamTorrent, mteamTotalCounts map[int64]int) ([]model.AISubscriptionAuditItem, int, bool, bool, error) {
+			if len(subs) != 1 || subs[0].ID != sub1ID {
+				t.Errorf("expected only active sub1ID=%d audited, got %+v", sub1ID, subs)
+			}
+			seenMatchedCount = len(mteamRuleMatched[sub1ID])
+			return []model.AISubscriptionAuditItem{
+				{
+					SubscriptionID:         sub1ID,
+					Title:                  "沙丘",
+					Year:                   "2021",
+					MediaType:              model.MediaTypeMovie,
+					Source:                 "douban",
+					Status:                 "mismatch",
+					Summary:                "拦截了 1 个错配种子",
+					HasSuggestion:          true,
+					SuggestedOriginalTitle: "Dune",
+					MTeamChecked:           true,
+					MTeamTotal:             mteamTotalCounts[sub1ID],
+					MTeamRuleMatched:       seenMatchedCount,
+					MTeamVerifiedOK:        1,
+					MTeamRejected:          1,
+				},
+			}, 2, true, true, nil
+		},
+	}
+
+	svc := NewService(cfgMgr, st, nil, mteamMock, nil, nil, auditor)
+	report, err := svc.AuditSubscriptions(context.Background(), SubscriptionAuditRequest{
+		CheckMTeam:   true,
+		ForceRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("AuditSubscriptions failed: %v", err)
+	}
+	if seenMatchedCount == 0 {
+		t.Fatal("expected read-only M-Team search to feed matched candidates into auditor")
+	}
+	if report.TotalChecked != 1 || report.MismatchCount != 1 || report.RejectedTorrents != 1 || !report.UsedAI || !report.UsedTMDB {
+		t.Fatalf("unexpected subscription audit report: %+v", report)
+	}
+
+	// Fresh service instance backed by same SQLite store should retrieve cached latest report.
+	svc2 := NewService(cfgMgr, st, nil, mteamMock, nil, nil, auditor)
+	loaded, err := svc2.GetLatestSubscriptionAudit()
+	if err != nil || loaded == nil || loaded.TotalChecked != 1 || loaded.MismatchCount != 1 {
+		t.Fatalf("expected persisted subscription audit report from SQLite KV, got %+v err=%v", loaded, err)
+	}
+}
