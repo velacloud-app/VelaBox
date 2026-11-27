@@ -20,6 +20,16 @@ const (
 )
 
 var (
+	// ErrTargetConflict indicates the destination path already exists with different content.
+	// VelaBox refuses to overwrite differing content; automatic retries cannot resolve this.
+	ErrTargetConflict = errors.New("target already exists with different content")
+
+	// ErrUnsupportedMode indicates an invalid transfer mode configuration.
+	ErrUnsupportedMode = errors.New("unsupported mode")
+
+	// ErrSourceNotRegular indicates the source path is not a regular file.
+	ErrSourceNotRegular = errors.New("source is not a regular file")
+
 	// linkFileFunc wraps os.Link so unit tests can simulate cross-device (EXDEV) hardlink errors.
 	linkFileFunc = os.Link
 
@@ -171,7 +181,7 @@ func TransferFile(source, target, mode string, protectSource bool) (actualMode s
 		return "", "failed", fmt.Errorf("transfer: stat source %s: %w", source, err)
 	}
 	if !srcInfo.Mode().IsRegular() {
-		return "", "failed", fmt.Errorf("transfer: source is not a regular file: %s", source)
+		return "", "failed", fmt.Errorf("transfer: %w: %s", ErrSourceNotRegular, source)
 	}
 
 	m := strings.ToLower(strings.TrimSpace(mode))
@@ -181,7 +191,7 @@ func TransferFile(source, target, mode string, protectSource bool) (actualMode s
 	switch m {
 	case "hardlink", "copy", "softlink", "move":
 	default:
-		return "", "failed", fmt.Errorf("transfer: unsupported mode %q", mode)
+		return "", "failed", fmt.Errorf("transfer: %w %q", ErrUnsupportedMode, mode)
 	}
 
 	// Seeding protection invariant: NEVER execute move on protected sources.
@@ -197,7 +207,7 @@ func TransferFile(source, target, mode string, protectSource bool) (actualMode s
 			if sErr == nil && same {
 				return "exists", "skipped", nil
 			}
-			return "", "failed", fmt.Errorf("transfer: target already exists with different content: %s", target)
+			return "", "failed", fmt.Errorf("transfer: %w: %s", ErrTargetConflict, target)
 		}
 		same, sErr := sameFileContent(source, target)
 		if sErr != nil {
@@ -206,7 +216,7 @@ func TransferFile(source, target, mode string, protectSource bool) (actualMode s
 		if same {
 			return "exists", "skipped", nil
 		}
-		return "", "failed", fmt.Errorf("transfer: target already exists with different content: %s", target)
+		return "", "failed", fmt.Errorf("transfer: %w: %s", ErrTargetConflict, target)
 	} else if !os.IsNotExist(lErr) {
 		return "", "failed", fmt.Errorf("transfer: stat target %s: %w", target, lErr)
 	}

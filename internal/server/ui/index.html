@@ -2004,7 +2004,7 @@
           <div class="rp-dock-row"><span>Emby</span><strong id="dock-emby">检测中</strong></div>
         </div>
         <div class="rp-dock-foot">
-          <span class="rp-dock-ver"><span>VelaBox</span><span id="version-badge">v1.1.1</span></span>
+          <span class="rp-dock-ver"><span>VelaBox</span><span id="version-badge">v1.1.2</span></span>
           <button class="rp-dock-refresh" onclick="refreshCurrentTab()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
           </button>
@@ -2320,6 +2320,7 @@
                   <option value="">全部入库状态</option>
                   <option value="organized">已入库 Emby</option>
                   <option value="pending">待整理</option>
+                  <option value="failed">整理失败</option>
                 </select>
                 <button class="rp-btn sm" onclick="loadQBTasks()">筛选</button>
               </div>
@@ -2343,10 +2344,10 @@
               <div class="rp-table-wrap">
                 <table>
                   <thead>
-                    <tr><th>名称 / 媒体信息</th><th>来源 / 分类</th><th>进度 / 状态</th><th>Emby 入库 / 保护</th><th>保存路径</th></tr>
+                    <tr><th>名称 / 媒体信息</th><th>来源 / 分类</th><th>进度 / 状态</th><th>Emby 入库 / 保护</th><th>保存路径</th><th style="width:136px;">操作</th></tr>
                   </thead>
                   <tbody id="qb-tasks-body">
-                    <tr><td colspan="5"><div class="rp-empty"><strong>暂无已同步下载任务</strong></div></td></tr>
+                    <tr><td colspan="6"><div class="rp-empty"><strong>暂无已同步下载任务</strong></div></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -2744,6 +2745,7 @@
                     <option value="skipped">跳过 (skipped)</option>
                     <option value="unknown">未识别 (unknown)</option>
                   </select>
+                  <button class="rp-btn sm notice" onclick="retryAllFailedOrganize()">重试全部失败项</button>
                 </div>
 
                 <button class="rp-btn sm" onclick="loadAITab()">刷新</button>
@@ -3328,6 +3330,8 @@
       mteamAllLargePacks: [],
       mteamItems: [],
       qbTorrents: [],
+      qbTasks: [],
+      orgRecords: [],
       doubanItems: [],
       brushTasks: [],
       brushStats: null,
@@ -3864,7 +3868,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        document.getElementById('version-badge').textContent = h.version || 'v1.1.1';
+        document.getElementById('version-badge').textContent = h.version || 'v1.1.2';
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
       } catch (_) {
@@ -4019,13 +4023,15 @@
           const cls = r.status === 'success' ? 'ok' : (r.status === 'dry_run' ? 'iris' : (r.status === 'failed' ? 'err' : 'warn'));
           const epTag = formatEpisodeTag(r.season, r.episode, r.end_episode);
           const targetDisp = r.target_path || r.message || '-';
+          const showErrLine = (r.status === 'failed' || r.status === 'unknown') && r.message && r.target_path;
+          const errLine = showErrLine ? `<div class="rp-label rp-truncate" style="color:var(--rp-negative);margin-top:2px;" title="${esc(r.message)}">${esc(r.message)}</div>` : '';
           return `<tr>
             <td class="rp-mono rp-label">${fmtTime(r.created_at)}</td>
             <td><strong>${esc(r.title || '-')}</strong> <span class="rp-label">${esc(r.year || '')}${epTag ? ' ' + esc(epTag) : ''}</span></td>
             <td><span class="rp-tag">${esc(r.source_type)}</span> <span class="rp-label">${esc(r.transfer_mode || '')}</span></td>
             <td>${r.used_ai ? `<span class="rp-tag iris">AI ${(Number(r.ai_confidence || 0)*100).toFixed(0)}%</span>` : '<span class="rp-tag">规则</span>'}</td>
             <td><span class="rp-tag ${cls}"><span class="rp-tag-dot"></span>${esc(r.status)}</span></td>
-            <td class="rp-mono rp-truncate" title="${esc(targetDisp)}">${esc(targetDisp)}</td>
+            <td class="rp-mono"><div class="rp-truncate" title="${esc(targetDisp)}">${esc(targetDisp)}</div>${errLine}</td>
           </tr>`;
         }).join('');
       } catch (_) {}
@@ -4669,20 +4675,38 @@
         if (!isLatestReq('qbTasks', seq)) return;
         const paged = extractPaged(res, pg.page, pg.pageSize);
         pg.page = paged.page; pg.pageSize = paged.pageSize; pg.total = paged.total; pg.totalPages = paged.totalPages;
-        const list = paged.items;
+        const list = Array.isArray(paged.items) ? paged.items : [];
+        state.qbTasks = list;
         const tbody = document.getElementById('qb-tasks-body');
-        if (!Array.isArray(list) || list.length === 0) {
+        if (list.length === 0) {
           clearPager('qb-tasks-pager');
-          tbody.innerHTML = '<tr><td colspan="5"><div class="rp-empty"><strong>暂无同步任务</strong></div></td></tr>';
+          tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无同步任务</strong></div></td></tr>';
           return;
         }
-        tbody.innerHTML = list.map(t => `<tr>
+        tbody.innerHTML = list.map((t, idx) => {
+          const retryCnt = Number(t.organize_retry_count || 0);
+          let orgTag = '<span class="rp-tag warn">待整理</span>';
+          if (t.organized) {
+            orgTag = '<span class="rp-tag ok">已入库</span>';
+          } else if (retryCnt >= 3) {
+            orgTag = '<span class="rp-tag err">已暂停重试</span>';
+          } else if (retryCnt > 0) {
+            const nextTxt = t.organize_next_retry_at ? ` · 下次 ${fmtTime(t.organize_next_retry_at)}` : '';
+            orgTag = `<span class="rp-tag warn" title="自动退避重试中${esc(nextTxt)}">退避重试 (${retryCnt}/3)</span>`;
+          }
+          const canRetryOrIgnore = !t.organized && (!!t.organize_error || retryCnt > 0);
+          const actionBtns = canRetryOrIgnore
+            ? `<div class="rp-cluster" style="gap:6px;"><button class="rp-btn sm" onclick="retryQBTaskByIdx(${idx})">重试</button><button class="rp-btn sm quiet" onclick="ignoreQBTaskByIdx(${idx})">忽略</button></div>`
+            : '<span class="rp-label">-</span>';
+          return `<tr>
           <td><div class="rp-truncate" style="font-weight:500;" title="${esc(t.name)}">${esc(t.name)}</div><div class="rp-label">${esc(t.title || '')} ${esc(t.year || '')}</div></td>
           <td><span class="rp-tag">${esc(t.source)}</span> <span class="rp-tag accent">${esc(t.category || '-')}</span></td>
           <td class="rp-mono">${((t.progress || 0)*100).toFixed(1)}% · ${esc(t.state)}</td>
-          <td>${t.organized ? '<span class="rp-tag ok">已入库</span>' : '<span class="rp-tag warn">待整理</span>'} ${t.protected ? '<span class="rp-tag iris">保护中</span>' : ''}${t.organize_error ? `<div class="rp-label rp-truncate" style="color:var(--rp-negative);max-width:240px;" title="${esc(t.organize_error)}">${esc(t.organize_error)}</div>` : ''}</td>
+          <td>${orgTag} ${t.protected ? '<span class="rp-tag iris">保护中</span>' : ''}${t.organize_error ? `<div class="rp-label rp-truncate" style="color:var(--rp-negative);max-width:240px;" title="${esc(t.organize_error)}">${esc(t.organize_error)}</div>` : ''}</td>
           <td class="rp-mono rp-truncate rp-label" title="${esc(t.content_path || t.save_path || '')}">${esc(t.content_path || t.save_path || '-')}</td>
-        </tr>`).join('');
+          <td>${actionBtns}</td>
+        </tr>`;
+        }).join('');
         renderPager('qb-tasks-pager', 'qbTasks');
       } catch (e) {
         if (!isLatestReq('qbTasks', seq)) return;
@@ -5851,9 +5875,20 @@
     }
     async function triggerOrganizeFromDetail() {
       const subId = state.subDetail?.subscription?.id;
+      const dls = Array.isArray(state.subDetail?.downloads) ? state.subDetail.downloads : [];
+      const failedHashes = dls
+        .filter(x => !x.organized && x.organize_error && x.torrent_hash)
+        .map(x => String(x.torrent_hash).trim())
+        .filter(Boolean);
       try {
         toast('正在触发 qB 已完成下载整理入库 Emby...');
-        const res = (await api('/api/v1/organizer/sync-qb', { method: 'POST', body: { dry_run: false } })) || {};
+        let res = {};
+        if (failedHashes.length > 0) {
+          const retryRes = (await api('/api/v1/organizer/retry', { method: 'POST', body: { torrent_hashes: failedHashes, run_now: true } })) || {};
+          res = retryRes.qb_summary || {};
+        } else {
+          res = (await api('/api/v1/organizer/sync-qb', { method: 'POST', body: { dry_run: false } })) || {};
+        }
         toast(`整理完成：入库 ${res.organized || 0}，跳过 ${res.skipped || 0}，失败 ${res.failed || 0}`);
         refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
         markDashboardDirtyOrReload();
@@ -7707,24 +7742,29 @@
         if (!isLatestReq('orgRecs', seq)) return;
         const paged = extractPaged(res, pg.page, pg.pageSize);
         pg.page = paged.page; pg.pageSize = paged.pageSize; pg.total = paged.total; pg.totalPages = paged.totalPages;
-        const list = paged.items;
+        const list = Array.isArray(paged.items) ? paged.items : [];
+        state.orgRecords = list;
         const tbody = document.getElementById('org-records-body');
-        if (!Array.isArray(list) || list.length === 0) {
+        if (list.length === 0) {
           clearPager('org-records-pager');
           tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无整理记录</strong></div></td></tr>';
           return;
         }
-        tbody.innerHTML = list.map(r => {
+        tbody.innerHTML = list.map((r, idx) => {
           const stCls = r.status === 'success' ? 'ok' : (r.status === 'dry_run' ? 'iris' : (r.status === 'failed' ? 'err' : 'warn'));
           const epTag = formatEpisodeTag(r.season, r.episode, r.end_episode);
           const msgHtml = r.message ? `<div class="rp-label rp-truncate" title="${esc(r.message)}">说明: ${esc(r.message)}</div>` : '';
           const quarHtml = r.quarantine_path ? `<div class="rp-label rp-truncate" title="${esc(r.quarantine_path)}">隔离: ${esc(r.quarantine_path)}</div>` : '';
+          const canAct = (r.status === 'failed' || r.status === 'unknown') && (r.torrent_hash || r.source_path);
+          const actHtml = canAct
+            ? `<div class="rp-cluster" style="gap:4px;margin-top:6px;"><button class="rp-btn sm" onclick="retryOrganizeRecordByIdx(${idx})">重试</button><button class="rp-btn sm quiet" onclick="ignoreOrganizeRecordByIdx(${idx})">忽略</button></div>`
+            : '';
           return `<tr>
             <td class="rp-mono rp-label">${fmtTime(r.created_at)}</td>
             <td><span class="rp-tag">${esc(r.source_type)}</span> <span class="rp-label">${esc(r.transfer_mode || '')}</span></td>
             <td><strong>${esc(r.title || '-')}</strong> <span class="rp-label">${esc(r.year || '')}${epTag ? ' ' + esc(epTag) : ''}</span></td>
             <td>${r.used_ai ? `<span class="rp-tag iris">AI ${(Number(r.ai_confidence || 0)*100).toFixed(0)}%</span>` : '<span class="rp-tag">规则</span>'}</td>
-            <td><span class="rp-tag ${stCls}">${esc(r.status)}</span></td>
+            <td><span class="rp-tag ${stCls}">${esc(r.status)}</span>${actHtml}</td>
             <td class="rp-mono"><div class="rp-truncate rp-label" title="${esc(r.source_path)}">源: ${esc(r.source_path)}</div><div class="rp-truncate" title="${esc(r.target_path || '')}">目: ${esc(r.target_path || '-')}</div>${quarHtml}${msgHtml}</td>
           </tr>`;
         }).join('');
@@ -7733,6 +7773,72 @@
         if (!isLatestReq('orgRecs', seq)) return;
         reportErr('加载失败', e);
       }
+    }
+    async function runOrganizeRetry(payload, label) {
+      if (state.organizing) return;
+      state.organizing = true;
+      try {
+        const res = (await api('/api/v1/organizer/retry', { method: 'POST', body: Object.assign({ run_now: true }, payload) })) || {};
+        const qb = res.qb_summary || {};
+        const ds = res.dir_summary || {};
+        const org = Number(qb.organized || 0) + Number(ds.organized || 0);
+        const fail = Number(qb.failed || 0) + Number(ds.failed || 0) + Number(qb.unknown || 0) + Number(ds.unknown || 0);
+        toast(`${label}完成：入库 ${org}，失败 ${fail}`, fail > 0 ? 'warn' : 'ok');
+        if (state.activeTab === 'ai' && state.embySub === 'records') loadOrganizeRecords(true);
+        if (state.activeTab === 'qb') loadQBTasks(true);
+        markDashboardDirtyOrReload();
+      } catch (e) {
+        reportErr('重试失败', e);
+      } finally {
+        state.organizing = false;
+      }
+    }
+    async function runOrganizeIgnore(payload, confirmMsg) {
+      if (confirmMsg && !confirm(confirmMsg)) return;
+      try {
+        await api('/api/v1/organizer/ignore', { method: 'POST', body: payload });
+        toast('已忽略该失败项并停止自动重试');
+        if (state.activeTab === 'ai' && state.embySub === 'records') loadOrganizeRecords(true);
+        if (state.activeTab === 'qb') loadQBTasks(true);
+        markDashboardDirtyOrReload();
+      } catch (e) {
+        reportErr('忽略失败', e);
+      }
+    }
+    function retryOrganizeRecordByIdx(idx) {
+      const r = state.orgRecords[idx];
+      if (!r) return;
+      const body = { source_type: r.source_type || '' };
+      if (r.torrent_hash) body.torrent_hash = r.torrent_hash;
+      if (r.source_path) body.source_path = r.source_path;
+      return runOrganizeRetry(body, '手动重试');
+    }
+    function ignoreOrganizeRecordByIdx(idx) {
+      const r = state.orgRecords[idx];
+      if (!r) return;
+      const body = { source_type: r.source_type || '' };
+      if (r.torrent_hash) body.torrent_hash = r.torrent_hash;
+      if (r.source_path) body.source_path = r.source_path;
+      const msg = r.torrent_hash
+        ? '确定忽略该失败项？将把对应 qB 任务标记为已入库并解除防误删保护，后续不再自动重试。'
+        : '确定忽略该文件？后续目录同步将不再自动重试。';
+      return runOrganizeIgnore(body, msg);
+    }
+    function retryAllFailedOrganize() {
+      return runOrganizeRetry({ all_failed: true }, '重试全部失败项');
+    }
+    function retryQBTaskByIdx(idx) {
+      const t = state.qbTasks[idx];
+      if (!t || !t.hash) return;
+      return runOrganizeRetry({ torrent_hash: t.hash, source_type: 'qb' }, '重新整理');
+    }
+    function ignoreQBTaskByIdx(idx) {
+      const t = state.qbTasks[idx];
+      if (!t || !t.hash) return;
+      return runOrganizeIgnore(
+        { torrent_hash: t.hash, source_type: 'qb' },
+        '确定将该任务标记为已入库并忽略失败？将解除防误删保护且不再自动重试。'
+      );
     }
 
     // --- System Config ---

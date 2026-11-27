@@ -1946,6 +1946,106 @@ const state = vm.runInContext('state', ctx);
   assert(downloadedSelectionBody && downloadedSelectionBody.torrents.length === 1 && downloadedSelectionBody.torrents[0].id === '711273', 'downloadSelectedSubSearchTorrents submits recommended selected torrent');
   assert(elements['sub-search-pushed-list'].innerHTML.includes('Quan Zhi Fa Shi S01 2016 1080p'), 'Search workbench displays exact pushed torrent confirmation');
 
+  // 18. Failed organize retry/ignore controls & dashboard error line rendering
+  resetLogs();
+  let lastRetryReq = null;
+  let lastIgnoreReq = null;
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/organizer/records?limit=8')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: [{
+            created_at: '2026-11-27T15:24:18Z',
+            source_type: 'qb',
+            transfer_mode: 'copy',
+            title: '今天是太阳雨',
+            year: '2026',
+            season: 1,
+            episode: 1,
+            status: 'failed',
+            torrent_hash: 'h-sun-1',
+            source_path: '/dl/ep1.mkv',
+            target_path: '/mnt/国产剧/今天是太阳雨 (2026)/Season 1/今天是太阳雨 - S01E01 - 第1集.mkv',
+            message: 'transfer: target already exists with different content'
+          }]
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/organizer/records?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{
+              created_at: '2026-11-27T15:24:18Z',
+              source_type: 'qb',
+              transfer_mode: 'copy',
+              title: '今天是太阳雨',
+              year: '2026',
+              season: 1,
+              episode: 1,
+              status: 'failed',
+              torrent_hash: 'h-sun-1',
+              source_path: '/dl/ep1.mkv',
+              target_path: '/mnt/国产剧/今天是太阳雨 (2026)/Season 1/ep1.mkv',
+              message: 'transfer: target already exists with different content'
+            }],
+            total: 1, page: 1, page_size: 20, total_pages: 1
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/qb/tasks?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{
+              hash: 'h-sun-1',
+              name: 'Sunshower.2026',
+              source: 'subscribe',
+              category: 'tv',
+              progress: 1,
+              state: 'stalledUP',
+              organized: false,
+              protected: true,
+              organize_retry_count: 3,
+              organize_error: 'transfer: target already exists with different content'
+            }],
+            total: 1, page: 1, page_size: 20, total_pages: 1
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/organizer/retry' && opts && opts.method === 'POST') {
+      lastRetryReq = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { reset_tasks: 1, qb_summary: { organized: 1, failed: 0 } } }) };
+    }
+    if (url === '/api/v1/organizer/ignore' && opts && opts.method === 'POST') {
+      lastIgnoreReq = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ignored: true } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadDashboardRecent();
+  assert(elements['dash-recent-body'].innerHTML.includes('target already exists with different content'), 'Dashboard recent table displays failure reason under target path');
+  await ctx.loadOrganizeRecords();
+  assert(elements['org-records-body'].innerHTML.includes('retryOrganizeRecordByIdx(0)'), 'Organize records renders retry button for failed rows');
+  assert(elements['org-records-body'].innerHTML.includes('ignoreOrganizeRecordByIdx(0)'), 'Organize records renders ignore button for failed rows');
+  await ctx.retryOrganizeRecordByIdx(0);
+  assert(lastRetryReq && lastRetryReq.torrent_hash === 'h-sun-1' && lastRetryReq.source_path === '/dl/ep1.mkv', 'retryOrganizeRecordByIdx posts torrent_hash and source_path');
+  confirmResponses.push(true);
+  await ctx.ignoreOrganizeRecordByIdx(0);
+  assert(lastIgnoreReq && lastIgnoreReq.torrent_hash === 'h-sun-1', 'ignoreOrganizeRecordByIdx posts torrent_hash');
+  await ctx.loadQBTasks();
+  assert(elements['qb-tasks-body'].innerHTML.includes('已暂停重试'), 'qB tasks shows 已暂停重试 badge when retry count >= 3');
+  assert(elements['qb-tasks-body'].innerHTML.includes('retryQBTaskByIdx(0)'), 'qB tasks renders retry button');
+  assert(elements['qb-tasks-body'].innerHTML.includes('ignoreQBTaskByIdx(0)'), 'qB tasks renders ignore button');
+
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {
   console.error(err);

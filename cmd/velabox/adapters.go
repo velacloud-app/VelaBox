@@ -577,6 +577,21 @@ func (a *serverOrganizerAdapter) ListRecordsPaged(status, keyword string, limit,
 	return a.st.ListOrganizeRecordsPaged(status, keyword, limit, offset)
 }
 
+func (a *serverOrganizerAdapter) RetryFailed(ctx context.Context, req organizer.RetryRequest) (*organizer.RetryResult, error) {
+	runNow := req.RunNow == nil || *req.RunNow
+	needsQB := req.AllFailed || strings.TrimSpace(req.TorrentHash) != "" || len(req.TorrentHashes) > 0 || strings.EqualFold(strings.TrimSpace(req.SourceType), "qb")
+	if runNow && needsQB && a.downloadMgr != nil && (a.cfgMgr == nil || a.cfgMgr.ReadOnly().QBittorrent.Enabled) {
+		if err := a.downloadMgr.EnsureSyncedRecently(ctx, 5*time.Second); err != nil {
+			log.Printf("[Organizer] best-effort qB sync before retry failed: %v", err)
+		}
+	}
+	return a.svc.RetryFailed(ctx, req)
+}
+
+func (a *serverOrganizerAdapter) IgnoreFailed(ctx context.Context, req organizer.IgnoreRequest) error {
+	return a.svc.IgnoreFailed(ctx, req)
+}
+
 func (a *serverOrganizerAdapter) GetRecentDashboardStats(limit int) (server.DashboardOrganizeStats, error) {
 	if a.st == nil {
 		return server.DashboardOrganizeStats{}, fmt.Errorf("store not configured")
@@ -642,6 +657,7 @@ var (
 	_ server.EmbyPagedService               = (*serverEmbyAdapter)(nil)
 	_ server.OrganizerService               = (*serverOrganizerAdapter)(nil)
 	_ server.OrganizerPagedService          = (*serverOrganizerAdapter)(nil)
+	_ server.OrganizerRetryControlService   = (*serverOrganizerAdapter)(nil)
 	_ server.OrganizerDashboardService      = (*serverOrganizerAdapter)(nil)
 )
 

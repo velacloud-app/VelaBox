@@ -26,6 +26,7 @@ import (
 	"velabox/internal/download"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
+	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
 )
 
@@ -284,6 +285,8 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/organizer/sync-qb", s.handleOrganizerSyncQB)
 	mux.HandleFunc("POST /api/v1/organizer/sync-dirs", s.handleOrganizerSyncDirs)
 	mux.HandleFunc("POST /api/v1/organizer/ai-organize", s.handleOrganizerAIOrganize)
+	mux.HandleFunc("POST /api/v1/organizer/retry", s.handleOrganizerRetry)
+	mux.HandleFunc("POST /api/v1/organizer/ignore", s.handleOrganizerIgnore)
 	mux.HandleFunc("GET /api/v1/organizer/records", s.handleOrganizerRecords)
 
 	// JSON 404 for unknown API paths
@@ -3459,6 +3462,78 @@ func (s *Server) handleOrganizerRecords(w http.ResponseWriter, r *http.Request) 
 		recs = []model.OrganizeRecord{}
 	}
 	writeOK(w, recs)
+}
+
+func (s *Server) handleOrganizerRetry(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Organizer == nil {
+		writeServiceUnavailable(w, "organizer")
+		return
+	}
+	ctrl, ok := s.deps.Organizer.(OrganizerRetryControlService)
+	if !ok {
+		writeServiceUnavailable(w, "organizer retry control")
+		return
+	}
+	var req organizer.RetryRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid retry payload: %v", err))
+		return
+	}
+	hasHash := strings.TrimSpace(req.TorrentHash) != ""
+	if !hasHash {
+		for _, h := range req.TorrentHashes {
+			if strings.TrimSpace(h) != "" {
+				hasHash = true
+				break
+			}
+		}
+	}
+	if !req.AllFailed && !hasHash && strings.TrimSpace(req.SourcePath) == "" {
+		writeError(w, http.StatusBadRequest, "torrent_hash, source_path, or all_failed=true is required")
+		return
+	}
+	res, err := ctrl.RetryFailed(r.Context(), req)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("retry failed organize items failed: %v", err))
+		return
+	}
+	s.invalidateDashboardCache()
+	writeOK(w, res)
+}
+
+func (s *Server) handleOrganizerIgnore(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Organizer == nil {
+		writeServiceUnavailable(w, "organizer")
+		return
+	}
+	ctrl, ok := s.deps.Organizer.(OrganizerRetryControlService)
+	if !ok {
+		writeServiceUnavailable(w, "organizer retry control")
+		return
+	}
+	var req organizer.IgnoreRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid ignore payload: %v", err))
+		return
+	}
+	if strings.TrimSpace(req.TorrentHash) == "" && strings.TrimSpace(req.SourcePath) == "" {
+		writeError(w, http.StatusBadRequest, "torrent_hash or source_path is required")
+		return
+	}
+	if err := ctrl.IgnoreFailed(r.Context(), req); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "required") {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("ignore failed organize item failed: %v", err))
+		return
+	}
+	s.invalidateDashboardCache()
+	writeOK(w, map[string]any{"ignored": true})
 }
 
 // --- Helpers ---

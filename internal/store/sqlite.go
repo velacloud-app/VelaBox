@@ -166,6 +166,8 @@ func (s *Store) migrate() error {
 			organized INTEGER NOT NULL DEFAULT 0,
 			protected INTEGER NOT NULL DEFAULT 0,
 			organize_error TEXT NOT NULL DEFAULT '',
+			organize_retry_count INTEGER NOT NULL DEFAULT 0,
+			organize_next_retry_at DATETIME,
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL
 		);`,
@@ -268,6 +270,19 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_organize_records_status_id ON organize_records(status, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_organize_records_nonsucc_cr ON organize_records(created_at) WHERE status != 'success';`,
 
+		`CREATE TABLE IF NOT EXISTS organize_failures (
+			source_path TEXT PRIMARY KEY,
+			source_type TEXT NOT NULL DEFAULT '',
+			torrent_hash TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'failed',
+			message TEXT NOT NULL DEFAULT '',
+			attempts INTEGER NOT NULL DEFAULT 1,
+			permanent INTEGER NOT NULL DEFAULT 0,
+			last_failed_at DATETIME NOT NULL,
+			next_retry_at DATETIME
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_organize_failures_hash ON organize_failures(LOWER(torrent_hash));`,
+
 		`CREATE TABLE IF NOT EXISTS subscription_downloads (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			subscription_id INTEGER NOT NULL DEFAULT 0,
@@ -352,6 +367,19 @@ func (s *Store) migrate() error {
 
 	if err := s.ensureColumnExists("emby_audit_reports", "etag", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate emby_audit_reports.etag: %w", err)
+	}
+
+	dlCols := []struct {
+		name string
+		def  string
+	}{
+		{"organize_retry_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"organize_next_retry_at", "DATETIME"},
+	}
+	for _, col := range dlCols {
+		if err := s.ensureColumnExists("download_tasks", col.name, col.def); err != nil {
+			return fmt.Errorf("migrate download_tasks.%s: %w", col.name, err)
+		}
 	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_emby_audit_reports_created_etag ON emby_audit_reports(created_at DESC, etag, id);`); err != nil {
 		return fmt.Errorf("migrate idx_emby_audit_reports_created_etag: %w", err)
@@ -919,6 +947,14 @@ const upsertDownloadTaskSQL = `INSERT INTO download_tasks (
 			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') AND excluded.organized=0 THEN ''
 			ELSE download_tasks.organize_error
 		END,
+		organize_retry_count=CASE
+			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') AND excluded.organized=0 THEN 0
+			ELSE download_tasks.organize_retry_count
+		END,
+		organize_next_retry_at=CASE
+			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') AND excluded.organized=0 THEN NULL
+			ELSE download_tasks.organize_next_retry_at
+		END,
 		source=CASE
 			WHEN LOWER(download_tasks.source)='external' AND LOWER(excluded.source)!='external' THEN excluded.source
 			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') THEN excluded.source
@@ -970,13 +1006,15 @@ func (s *Store) UpsertDownloadTask(dt *model.DownloadTask) error {
 	return err
 }
 
+const downloadTaskSelectCols = `id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
+		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
+		organized, protected, organize_error, organize_retry_count, organize_next_retry_at, created_at, updated_at`
+
 func (s *Store) ListDownloadTasks(limit int) ([]model.DownloadTask, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.readDB.Query(`SELECT id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
-		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
-		organized, protected, organize_error, created_at, updated_at
+	rows, err := s.readDB.Query(`SELECT `+downloadTaskSelectCols+`
 		FROM download_tasks ORDER BY updated_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -999,6 +1037,8 @@ func (s *Store) ListDownloadTasksPaged(limit, offset int, keyword, organizedFilt
 		where += ` AND organized=1`
 	case "pending", "0", "false":
 		where += ` AND organized=0`
+	case "failed", "error":
+		where += ` AND organized=0 AND (organize_retry_count > 0 OR organize_error != '')`
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		pat := likePattern(kw)
@@ -1012,9 +1052,7 @@ func (s *Store) ListDownloadTasksPaged(limit, offset int, keyword, organizedFilt
 	if total == 0 || offset >= total {
 		return []model.DownloadTask{}, total, nil
 	}
-	q := `SELECT id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
-		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
-		organized, protected, organize_error, created_at, updated_at
+	q := `SELECT ` + downloadTaskSelectCols + `
 		FROM download_tasks ` + where + ` ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any(nil), args...), limit, offset)
 	rows, err := s.readDB.Query(q, queryArgs...)
@@ -1030,9 +1068,7 @@ func (s *Store) ListDownloadTasksPaged(limit, offset int, keyword, organizedFilt
 }
 
 func (s *Store) ListUnorganizedCompletedDownloads() ([]model.DownloadTask, error) {
-	rows, err := s.readDB.Query(`SELECT id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
-		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
-		organized, protected, organize_error, created_at, updated_at
+	rows, err := s.readDB.Query(`SELECT ` + downloadTaskSelectCols + `
 		FROM download_tasks INDEXED BY idx_download_tasks_pending_org
 		WHERE organized=0 AND progress >= 0.9999
 		  AND LOWER(source) != 'brush'
@@ -1075,9 +1111,91 @@ func (s *Store) ListUnorganizedCompletedHashes() ([]string, error) {
 
 func (s *Store) MarkDownloadOrganized(hash string, organized bool, errMsg string) error {
 	h := normalizeHash(hash)
-	_, err := s.db.Exec(`UPDATE download_tasks SET organized=?, protected=CASE WHEN ?=1 THEN 0 ELSE protected END, organize_error=?, updated_at=? WHERE LOWER(hash)=?`,
-		boolToInt(organized), boolToInt(organized), errMsg, time.Now(), h)
+	if h == "" {
+		return nil
+	}
+	if !organized {
+		_, err := s.db.Exec(`UPDATE download_tasks SET organized=0, organize_error=?, updated_at=? WHERE LOWER(hash)=?`,
+			errMsg, time.Now(), h)
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE download_tasks
+		SET organized=1, protected=0, organize_error=?, organize_retry_count=0, organize_next_retry_at=NULL, updated_at=?
+		WHERE LOWER(hash)=?`, errMsg, time.Now(), h); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`, h); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecordDownloadOrganizeFailure persists bounded retry count and cooldown timestamp for a failed download task.
+func (s *Store) RecordDownloadOrganizeFailure(hash, errMsg string, retryCount int, nextRetryAt time.Time) error {
+	h := normalizeHash(hash)
+	if h == "" {
+		return nil
+	}
+	if retryCount < 0 {
+		retryCount = 0
+	}
+	_, err := s.db.Exec(`UPDATE download_tasks
+		SET organized=0, organize_error=?, organize_retry_count=?, organize_next_retry_at=?, updated_at=?
+		WHERE LOWER(hash)=?`,
+		errMsg, retryCount, nullTime(nextRetryAt), time.Now(), h)
 	return err
+}
+
+// ResetDownloadOrganizeRetry clears retry backoff/exhaustion state for an unorganized download task
+// and removes per-file organize_failures linked to that torrent hash so the next organize pass retries it.
+func (s *Store) ResetDownloadOrganizeRetry(hash string) error {
+	h := normalizeHash(hash)
+	if h == "" {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE download_tasks
+		SET organize_retry_count=0, organize_next_retry_at=NULL, organize_error='', updated_at=?
+		WHERE LOWER(hash)=? AND organized=0`, time.Now(), h); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`, h); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ResetAllFailedDownloadOrganizeRetries clears retry backoff/exhaustion state for all unorganized
+// download tasks that previously failed and clears qB-linked organize_failures rows.
+func (s *Store) ResetAllFailedDownloadOrganizeRetries() (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE download_tasks
+		SET organize_retry_count=0, organize_next_retry_at=NULL, organize_error='', updated_at=?
+		WHERE organized=0 AND (organize_retry_count > 0 OR organize_error != '')`, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	if _, err := tx.Exec(`DELETE FROM organize_failures WHERE source_type='qb' OR torrent_hash != ''`); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return affected, nil
 }
 
 func (s *Store) SetDownloadProtected(hash string, protected bool) error {
@@ -1119,9 +1237,7 @@ func (s *Store) ListProtectedDownloadHashes() (map[string]struct{}, error) {
 
 func (s *Store) GetDownloadTaskByHash(hash string) (*model.DownloadTask, error) {
 	h := normalizeHash(hash)
-	rows, err := s.readDB.Query(`SELECT id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
-		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
-		organized, protected, organize_error, created_at, updated_at
+	rows, err := s.readDB.Query(`SELECT `+downloadTaskSelectCols+`
 		FROM download_tasks WHERE LOWER(hash)=?`, h)
 	if err != nil {
 		return nil, err
@@ -1143,8 +1259,18 @@ func (s *Store) DeleteDownloadTask(hash string) error {
 	if h == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`DELETE FROM download_tasks WHERE LOWER(hash)=?`, h)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM download_tasks WHERE LOWER(hash)=?`, h); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`, h); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteDownloadTasksBatch removes multiple download task rows inside a single transaction.
@@ -1178,8 +1304,16 @@ func (s *Store) DeleteDownloadTasksBatch(hashes []string) error {
 		return err
 	}
 	defer stmt.Close()
+	failStmt, err := tx.Prepare(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`)
+	if err != nil {
+		return err
+	}
+	defer failStmt.Close()
 	for _, nh := range uniq {
 		if _, err := stmt.Exec(nh); err != nil {
+			return err
+		}
+		if _, err := failStmt.Exec(nh); err != nil {
 			return err
 		}
 	}
@@ -1188,9 +1322,7 @@ func (s *Store) DeleteDownloadTasksBatch(hashes []string) error {
 
 // ListPendingDownloadTasks returns placeholder download tasks whose hash starts with "pending-".
 func (s *Store) ListPendingDownloadTasks() ([]model.DownloadTask, error) {
-	rows, err := s.readDB.Query(`SELECT id, hash, name, source, media_type, title, year, tmdb_id, douban_id, season, episodes,
-		category, tags, save_path, content_path, size, progress, state, ratio, uploaded, downloaded,
-		organized, protected, organize_error, created_at, updated_at
+	rows, err := s.readDB.Query(`SELECT ` + downloadTaskSelectCols + `
 		FROM download_tasks WHERE (LOWER(hash) >= 'pending-' AND LOWER(hash) < 'pending.') ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
@@ -1257,13 +1389,16 @@ func pruneMissingDownloadTasksTx(tx *sql.Tx, activeHashes map[string]struct{}, n
 	}
 
 	pendingCutoff := now.Add(-pendingStaleAge)
-	var delStmt, updStmt *sql.Stmt
+	var delStmt, updStmt, delFailStmt *sql.Stmt
 	defer func() {
 		if delStmt != nil {
 			_ = delStmt.Close()
 		}
 		if updStmt != nil {
 			_ = updStmt.Close()
+		}
+		if delFailStmt != nil {
+			_ = delFailStmt.Close()
 		}
 	}()
 
@@ -1295,6 +1430,17 @@ func pruneMissingDownloadTasksTx(tx *sql.Tx, activeHashes map[string]struct{}, n
 			}
 			if _, err := updStmt.Exec(now, r.id); err != nil {
 				return err
+			}
+			if lh != "" {
+				if delFailStmt == nil {
+					delFailStmt, err = tx.Prepare(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`)
+					if err != nil {
+						return err
+					}
+				}
+				if _, err := delFailStmt.Exec(lh); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1487,14 +1633,19 @@ func scanDownloadTasks(rows *sql.Rows) ([]model.DownloadTask, error) {
 		var dt model.DownloadTask
 		var mtype string
 		var org, prot int
+		var nextRetry sql.NullTime
 		if err := rows.Scan(&dt.ID, &dt.Hash, &dt.Name, &dt.Source, &mtype, &dt.Title, &dt.Year, &dt.TMDBID, &dt.DoubanID,
 			&dt.Season, &dt.Episodes, &dt.Category, &dt.Tags, &dt.SavePath, &dt.ContentPath, &dt.Size, &dt.Progress,
-			&dt.State, &dt.Ratio, &dt.Uploaded, &dt.Downloaded, &org, &prot, &dt.OrganizeError, &dt.CreatedAt, &dt.UpdatedAt); err != nil {
+			&dt.State, &dt.Ratio, &dt.Uploaded, &dt.Downloaded, &org, &prot, &dt.OrganizeError,
+			&dt.OrganizeRetryCount, &nextRetry, &dt.CreatedAt, &dt.UpdatedAt); err != nil {
 			return nil, err
 		}
 		dt.MediaType = model.MediaType(mtype)
 		dt.Organized = org == 1
 		dt.Protected = prot == 1
+		if nextRetry.Valid {
+			dt.OrganizeNextRetryAt = nextRetry.Time
+		}
 		list = append(list, dt)
 	}
 	return list, rows.Err()
@@ -2731,6 +2882,223 @@ func (s *Store) ListOrganizedSources(prefix string) (map[string]struct{}, error)
 		}
 	}
 	return out, rows.Err()
+}
+
+// --- Organize Failure Retry Tracking ---
+
+// UpsertOrganizeFailuresBatch persists per-file organize failure / backoff records in one transaction.
+func (s *Store) UpsertOrganizeFailuresBatch(items []*model.OrganizeFailure) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT INTO organize_failures (
+		source_path, source_type, torrent_hash, status, message, attempts, permanent, last_failed_at, next_retry_at
+	) VALUES (?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(source_path) DO UPDATE SET
+		source_type=excluded.source_type,
+		torrent_hash=CASE WHEN excluded.torrent_hash != '' THEN excluded.torrent_hash ELSE organize_failures.torrent_hash END,
+		status=excluded.status,
+		message=excluded.message,
+		attempts=excluded.attempts,
+		permanent=excluded.permanent,
+		last_failed_at=excluded.last_failed_at,
+		next_retry_at=excluded.next_retry_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	now := time.Now()
+	for _, f := range items {
+		if f == nil || strings.TrimSpace(f.SourcePath) == "" {
+			continue
+		}
+		lastFailed := f.LastFailedAt
+		if lastFailed.IsZero() {
+			lastFailed = now
+		}
+		status := strings.TrimSpace(f.Status)
+		if status == "" {
+			status = "failed"
+		}
+		attempts := f.Attempts
+		if attempts <= 0 {
+			attempts = 1
+		}
+		if _, err := stmt.Exec(
+			f.SourcePath,
+			strings.TrimSpace(f.SourceType),
+			normalizeHash(f.TorrentHash),
+			status,
+			f.Message,
+			attempts,
+			boolToInt(f.Permanent),
+			lastFailed,
+			nullTime(f.NextRetryAt),
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// GetOrganizeFailuresBatch fetches tracked failure states for the specified source paths.
+func (s *Store) GetOrganizeFailuresBatch(paths []string) (map[string]model.OrganizeFailure, error) {
+	out := make(map[string]model.OrganizeFailure)
+	if len(paths) == 0 {
+		return out, nil
+	}
+	uniq := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		uniq = append(uniq, p)
+	}
+	const chunkSize = 400
+	for start := 0; start < len(uniq); start += chunkSize {
+		end := min(start+chunkSize, len(uniq))
+		chunk := uniq[start:end]
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		args := make([]any, len(chunk))
+		for i, v := range chunk {
+			args[i] = v
+		}
+		q := fmt.Sprintf(`SELECT source_path, source_type, torrent_hash, status, message, attempts, permanent, last_failed_at, next_retry_at
+			FROM organize_failures WHERE source_path IN (%s)`, placeholders)
+		rows, err := s.readDB.Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		if err := scanOrganizeFailuresInto(rows, out); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// ListOrganizeFailures preloads tracked organize failure records, optionally restricted to paths beginning with prefix.
+func (s *Store) ListOrganizeFailures(prefix string) (map[string]model.OrganizeFailure, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	const cols = `SELECT source_path, source_type, torrent_hash, status, message, attempts, permanent, last_failed_at, next_retry_at FROM organize_failures`
+	if prefix == "" {
+		rows, err = s.readDB.Query(cols)
+	} else if upper, ok := utf8PrefixUpperBound(prefix); ok {
+		rows, err = s.readDB.Query(cols+` WHERE source_path >= ? AND source_path < ?`, prefix, upper)
+	} else {
+		rows, err = s.readDB.Query(cols+` WHERE source_path >= ?`, prefix)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]model.OrganizeFailure)
+	if err := scanOrganizeFailuresInto(rows, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func scanOrganizeFailuresInto(rows *sql.Rows, out map[string]model.OrganizeFailure) error {
+	for rows.Next() {
+		var f model.OrganizeFailure
+		var perm int
+		var nextRetry sql.NullTime
+		if err := rows.Scan(&f.SourcePath, &f.SourceType, &f.TorrentHash, &f.Status, &f.Message, &f.Attempts, &perm, &f.LastFailedAt, &nextRetry); err != nil {
+			return err
+		}
+		f.Permanent = perm == 1
+		if nextRetry.Valid {
+			f.NextRetryAt = nextRetry.Time
+		}
+		if f.SourcePath != "" {
+			out[f.SourcePath] = f
+		}
+	}
+	return rows.Err()
+}
+
+// DeleteOrganizeFailuresByPaths removes failure tracking rows for the given source paths.
+func (s *Store) DeleteOrganizeFailuresByPaths(paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	uniq := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		uniq = append(uniq, p)
+	}
+	if len(uniq) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`DELETE FROM organize_failures WHERE source_path=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, p := range uniq {
+		if _, err := stmt.Exec(p); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteOrganizeFailuresByHash removes all failure tracking rows associated with a torrent hash.
+func (s *Store) DeleteOrganizeFailuresByHash(hash string) error {
+	h := normalizeHash(hash)
+	if h == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`DELETE FROM organize_failures WHERE LOWER(torrent_hash)=?`, h)
+	return err
+}
+
+// DeleteAllOrganizeFailures removes tracked organize_failures rows, optionally restricted by sourceType.
+func (s *Store) DeleteAllOrganizeFailures(sourceType string) (int64, error) {
+	st := strings.TrimSpace(sourceType)
+	var (
+		res sql.Result
+		err error
+	)
+	if st == "" {
+		res, err = s.db.Exec(`DELETE FROM organize_failures`)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM organize_failures WHERE source_type=?`, st)
+	}
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
 }
 
 // OrganizeDashboardStats holds aggregated metrics for the recent organize records window.

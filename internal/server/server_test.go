@@ -26,6 +26,7 @@ import (
 	"velabox/internal/config"
 	"velabox/internal/download"
 	"velabox/internal/model"
+	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
 )
 
@@ -3228,5 +3229,81 @@ func TestDoubanSyncInvalidatesQBTorrentsCache(t *testing.T) {
 	rec2 := doReq(t, h, http.MethodGet, "/api/v1/qb/torrents?page=1&page_size=20", nil, nil)
 	if rec2.Code != http.StatusOK || dl.listCatCalls.Load() != 2 {
 		t.Fatalf("expected Douban sync to invalidate qB torrents cache and re-fetch (calls=2), got code=%d calls=%d", rec2.Code, dl.listCatCalls.Load())
+	}
+}
+
+type mockOrganizerRetryControl struct {
+	mockOrganizer
+	lastRetryReq  organizer.RetryRequest
+	lastIgnoreReq organizer.IgnoreRequest
+	retryCalls    int
+	ignoreCalls   int
+}
+
+func (m *mockOrganizerRetryControl) RetryFailed(ctx context.Context, req organizer.RetryRequest) (*organizer.RetryResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.retryCalls++
+	m.lastRetryReq = req
+	return &organizer.RetryResult{
+		ResetTasks: 1,
+		QBSummary:  &model.OrganizeRunSummary{RunID: "retry-run-1", Organized: 1},
+	}, nil
+}
+
+func (m *mockOrganizerRetryControl) IgnoreFailed(ctx context.Context, req organizer.IgnoreRequest) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ignoreCalls++
+	m.lastIgnoreReq = req
+	return nil
+}
+
+func TestOrganizerRetryAndIgnoreEndpoints(t *testing.T) {
+	cfgMgr, err := config.NewManager(filepath.Join(t.TempDir(), "config.yaml"))
+	if err != nil {
+		t.Fatalf("new config manager: %v", err)
+	}
+
+	// 1. Base Organizer without retry-control extension returns 503.
+	baseSrv := New(cfgMgr, Dependencies{Organizer: &mockOrganizer{}})
+	rec503 := doReq(t, baseSrv.Handler(), http.MethodPost, "/api/v1/organizer/retry", map[string]any{"all_failed": true}, nil)
+	if rec503.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 without retry control, got %d %s", rec503.Code, rec503.Body.String())
+	}
+
+	// 2. Organizer with retry-control handles validation and forwards requests cleanly.
+	org := &mockOrganizerRetryControl{}
+	srv := New(cfgMgr, Dependencies{Organizer: org})
+	h := srv.Handler()
+
+	recBadRetry := doReq(t, h, http.MethodPost, "/api/v1/organizer/retry", map[string]any{}, nil)
+	if recBadRetry.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty retry payload, got %d", recBadRetry.Code)
+	}
+	recRetry := doReq(t, h, http.MethodPost, "/api/v1/organizer/retry", map[string]any{
+		"torrent_hash": "hash-123",
+		"source_path":  "/dl/ep1.mkv",
+	}, nil)
+	if recRetry.Code != http.StatusOK {
+		t.Fatalf("retry status=%d body=%s", recRetry.Code, recRetry.Body.String())
+	}
+	if org.retryCalls != 1 || org.lastRetryReq.TorrentHash != "hash-123" || org.lastRetryReq.SourcePath != "/dl/ep1.mkv" {
+		t.Fatalf("unexpected retry invocation: calls=%d req=%+v", org.retryCalls, org.lastRetryReq)
+	}
+
+	recBadIgnore := doReq(t, h, http.MethodPost, "/api/v1/organizer/ignore", map[string]any{}, nil)
+	if recBadIgnore.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty ignore payload, got %d", recBadIgnore.Code)
+	}
+	recIgnore := doReq(t, h, http.MethodPost, "/api/v1/organizer/ignore", map[string]any{
+		"torrent_hash": "hash-123",
+		"reason":       "already in emby",
+	}, nil)
+	if recIgnore.Code != http.StatusOK {
+		t.Fatalf("ignore status=%d body=%s", recIgnore.Code, recIgnore.Body.String())
+	}
+	if org.ignoreCalls != 1 || org.lastIgnoreReq.TorrentHash != "hash-123" || org.lastIgnoreReq.Reason != "already in emby" {
+		t.Fatalf("unexpected ignore invocation: calls=%d req=%+v", org.ignoreCalls, org.lastIgnoreReq)
 	}
 }

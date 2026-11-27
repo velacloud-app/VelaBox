@@ -7,6 +7,7 @@ import (
 	"velabox/internal/config"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
+	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
 )
 
@@ -134,6 +135,11 @@ type EmbyPagedService interface {
 
 type OrganizerPagedService interface {
 	ListRecordsPaged(status, keyword string, limit, offset int) ([]model.OrganizeRecord, int, error)
+}
+
+type OrganizerRetryControlService interface {
+	RetryFailed(ctx context.Context, req organizer.RetryRequest) (*organizer.RetryResult, error)
+	IgnoreFailed(ctx context.Context, req organizer.IgnoreRequest) error
 }
 
 // DashboardDownloadStats holds aggregated download task counters for the dashboard.

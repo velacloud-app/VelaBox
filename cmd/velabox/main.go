@@ -30,7 +30,7 @@ import (
 	"velabox/internal/subscribe"
 )
 
-var version = "v1.1.1"
+var version = "v1.1.2"
 
 type application struct {
 	cfgMgr       *config.Manager

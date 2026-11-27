@@ -2564,3 +2564,99 @@ func TestStoreBrushToSubscribePromotion(t *testing.T) {
 		t.Fatalf("subsequent brush sync must preserve subscribe ownership and metadata, got %+v", afterSync)
 	}
 }
+
+func TestStoreOrganizeRetryAndFailuresPersistence(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "retry.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	const hash1 = "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
+	const hash2 = "ffff1111bbbb2222cccc3333dddd4444eeee5555"
+	now := time.Now().Truncate(time.Second)
+
+	for _, h := range []string{hash1, hash2} {
+		if err := st.UpsertDownloadTask(&model.DownloadTask{
+			Hash: h, Name: "Show-" + h[:4], Source: "subscribe", Progress: 1.0, State: "stalledUP", Protected: true,
+		}); err != nil {
+			t.Fatalf("upsert %s: %v", h, err)
+		}
+	}
+
+	nextAt := now.Add(10 * time.Minute)
+	if err := st.RecordDownloadOrganizeFailure(hash1, "disk full", 1, nextAt); err != nil {
+		t.Fatalf("RecordDownloadOrganizeFailure: %v", err)
+	}
+	if err := st.RecordDownloadOrganizeFailure(hash2, "target conflict", 3, time.Time{}); err != nil {
+		t.Fatalf("RecordDownloadOrganizeFailure permanent: %v", err)
+	}
+
+	got1, err := st.GetDownloadTaskByHash(hash1)
+	if err != nil || got1.OrganizeRetryCount != 1 || !got1.OrganizeNextRetryAt.Equal(nextAt) || got1.OrganizeError != "disk full" {
+		t.Fatalf("unexpected task1: %+v err=%v", got1, err)
+	}
+	got2, err := st.GetDownloadTaskByHash(hash2)
+	if err != nil || got2.OrganizeRetryCount != 3 || !got2.OrganizeNextRetryAt.IsZero() {
+		t.Fatalf("unexpected task2: %+v err=%v", got2, err)
+	}
+
+	// ListDownloadTasksPaged("failed") returns both failed unorganized tasks.
+	failedList, total, err := st.ListDownloadTasksPaged(20, 0, "", "failed")
+	if err != nil || total != 2 || len(failedList) != 2 {
+		t.Fatalf("ListDownloadTasksPaged failed: total=%d len=%d err=%v", total, len(failedList), err)
+	}
+
+	// Upsert & query organize_failures (batch + prefix scan).
+	if err := st.UpsertOrganizeFailuresBatch([]*model.OrganizeFailure{
+		{SourcePath: "/dl/show1/ep1.mkv", SourceType: "qb", TorrentHash: hash1, Status: "failed", Message: "disk full", Attempts: 1, Permanent: false, LastFailedAt: now, NextRetryAt: nextAt},
+		{SourcePath: "/dl/show2/ep1.mkv", SourceType: "qb", TorrentHash: hash2, Status: "failed", Message: "target conflict", Attempts: 1, Permanent: true, LastFailedAt: now},
+		{SourcePath: "/sync/dir/a.mkv", SourceType: "dir_sync", Status: "unknown", Message: "missing ep", Attempts: 1, Permanent: true, LastFailedAt: now},
+	}); err != nil {
+		t.Fatalf("UpsertOrganizeFailuresBatch: %v", err)
+	}
+
+	batch, err := st.GetOrganizeFailuresBatch([]string{"/dl/show1/ep1.mkv", "/dl/show2/ep1.mkv", "/nonexistent.mkv"})
+	if err != nil || len(batch) != 2 || batch["/dl/show1/ep1.mkv"].Permanent || !batch["/dl/show2/ep1.mkv"].Permanent {
+		t.Fatalf("GetOrganizeFailuresBatch unexpected: %+v err=%v", batch, err)
+	}
+	syncOnly, err := st.ListOrganizeFailures("/sync/")
+	if err != nil || len(syncOnly) != 1 || syncOnly["/sync/dir/a.mkv"].Status != "unknown" {
+		t.Fatalf("ListOrganizeFailures('/sync/') unexpected: %+v err=%v", syncOnly, err)
+	}
+
+	// ResetDownloadOrganizeRetry clears hash1 task retry state AND hash1 organize_failures only.
+	if err := st.ResetDownloadOrganizeRetry(hash1); err != nil {
+		t.Fatalf("ResetDownloadOrganizeRetry: %v", err)
+	}
+	got1After, _ := st.GetDownloadTaskByHash(hash1)
+	if got1After.OrganizeRetryCount != 0 || !got1After.OrganizeNextRetryAt.IsZero() || got1After.OrganizeError != "" {
+		t.Fatalf("expected hash1 retry reset, got %+v", got1After)
+	}
+	remAfterReset, _ := st.ListOrganizeFailures("")
+	if _, ok := remAfterReset["/dl/show1/ep1.mkv"]; ok {
+		t.Fatalf("expected hash1 failure row deleted on reset")
+	}
+	if _, ok := remAfterReset["/dl/show2/ep1.mkv"]; !ok {
+		t.Fatalf("expected hash2 failure row preserved")
+	}
+
+	// MarkDownloadOrganized(hash2, true, ...) clears retry state and hash2 organize_failures.
+	if err := st.MarkDownloadOrganized(hash2, true, "已手动忽略"); err != nil {
+		t.Fatalf("MarkDownloadOrganized: %v", err)
+	}
+	got2After, _ := st.GetDownloadTaskByHash(hash2)
+	if !got2After.Organized || got2After.Protected || got2After.OrganizeRetryCount != 0 {
+		t.Fatalf("expected hash2 marked organized and reset, got %+v", got2After)
+	}
+	remAfterOrg, _ := st.ListOrganizeFailures("")
+	if len(remAfterOrg) != 1 {
+		t.Fatalf("expected only dir_sync failure remaining, got %+v", remAfterOrg)
+	}
+
+	// DeleteAllOrganizeFailures clears remaining dir_sync failure.
+	n, err := st.DeleteAllOrganizeFailures("dir_sync")
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteAllOrganizeFailures(dir_sync): n=%d err=%v", n, err)
+	}
+}

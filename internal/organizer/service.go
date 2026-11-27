@@ -46,9 +46,17 @@ type Service struct {
 	ai              *ai.Analyzer
 	emby            EmbyProvider
 	qb              QBProvider
+	nowFunc         func() time.Time
 	aiOrgMu         sync.Mutex
 	syncDownloadsMu sync.Mutex
 	syncDirsMu      sync.Mutex
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
 }
 
 // NewService constructs an Emby-aware organizer service.
@@ -275,11 +283,12 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 
 	cfg := s.getConfig()
 	dryRun = dryRun || cfg.Organizer.DryRun
+	runNow := s.now()
 	summary := &model.OrganizeRunSummary{
 		RunID:     newRunID(),
 		Trigger:   "qb_completed",
 		DryRun:    dryRun,
-		StartedAt: time.Now(),
+		StartedAt: runNow,
 	}
 
 	tasks, err := s.st.ListUnorganizedCompletedDownloads()
@@ -287,7 +296,7 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 		return nil, fmt.Errorf("organizer: list completed downloads: %w", err)
 	}
 	if len(tasks) == 0 {
-		summary.FinishedAt = time.Now()
+		summary.FinishedAt = s.now()
 		return summary, nil
 	}
 
@@ -304,8 +313,10 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 	pendingSubReconciles := make(map[int64][]int)
 	sidecarCache := NewSidecarCache()
 	recBuf := &organizeRecordBuffer{st: s.st}
+	failBuf := &organizeFailureBuffer{st: s.st}
 	defer func() {
 		recBuf.flush(summary)
+		failBuf.flush()
 		s.flushPendingSubReconciles(pendingSubReconciles)
 	}()
 
@@ -334,10 +345,28 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			continue
 		}
 
+		// Skip tasks whose automatic retries are exhausted (permanent failure or >= MaxOrganizeAutoRetries)
+		// or still within their exponential backoff cooldown window.
+		if isTaskAutoRetrySkipped(task, runNow) {
+			summary.Skipped++
+			continue
+		}
+
 		files, resolveErr := s.resolveDownloadFiles(ctx, task)
 		if resolveErr != nil && len(files) == 0 {
 			if !dryRun {
-				_ = s.st.MarkDownloadOrganized(task.Hash, false, resolveErr.Error())
+				if IsPermanentOrganizeError(resolveErr) {
+					_ = s.st.RecordDownloadOrganizeFailure(task.Hash, resolveErr.Error(), MaxOrganizeAutoRetries, time.Time{})
+				} else {
+					nextCount := task.OrganizeRetryCount + 1
+					var nextRetry time.Time
+					if nextCount < MaxOrganizeAutoRetries {
+						if delay := organizeRetryBackoff(nextCount); delay > 0 {
+							nextRetry = runNow.Add(delay)
+						}
+					}
+					_ = s.st.RecordDownloadOrganizeFailure(task.Hash, resolveErr.Error(), nextCount, nextRetry)
+				}
 			}
 			summary.Failed++
 			continue
@@ -392,6 +421,7 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 		}
 
 		var organizedSet map[string]struct{}
+		var failedMap map[string]model.OrganizeFailure
 		var batchFallback bool
 		if ctx.Err() == nil && len(checkPaths) > 0 {
 			var batchErr error
@@ -399,11 +429,17 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			if batchErr != nil {
 				batchFallback = true
 			}
+			failedMap, _ = s.st.GetOrganizeFailuresBatch(checkPaths)
 		}
 
-		taskFailures := 0
+		taskRetryableFailures := 0
+		taskPermanentFailures := 0
+		hasCoolingDownFailed := false
+		hasExhaustedFailed := false
+		var earliestCoolingRetry time.Time
 		taskHandled := 0
 		var firstErrMsg string
+		var firstBlockedErrMsg string
 
 		for _, ef := range eligible {
 			if ctx.Err() != nil {
@@ -428,6 +464,23 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 				continue
 			}
 
+			prevFail, hasPrevFail := failedMap[srcFile]
+			if hasPrevFail && isFailureRetryBlocked(prevFail, runNow) {
+				summary.Skipped++
+				if isFailureExhausted(prevFail) {
+					hasExhaustedFailed = true
+				} else {
+					hasCoolingDownFailed = true
+					if earliestCoolingRetry.IsZero() || (!prevFail.NextRetryAt.IsZero() && prevFail.NextRetryAt.Before(earliestCoolingRetry)) {
+						earliestCoolingRetry = prevFail.NextRetryAt
+					}
+				}
+				if firstBlockedErrMsg == "" && prevFail.Message != "" {
+					firstBlockedErrMsg = prevFail.Message
+				}
+				continue
+			}
+
 			octx := ensureContext()
 			filename := filepath.Base(srcFile)
 			parentDir := effectiveParentDir(srcFile)
@@ -449,10 +502,17 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 					rec.Message = rec.Message + "; ai: " + aiErr.Error()
 				}
 				recBuf.add(summary, rec, !dryRun)
+				perm := aiErr == nil
+				failState := nextFileFailureState(prevFail, hasPrevFail, srcFile, "qb", task.Hash, "unknown", rec.Message, perm, runNow)
+				failBuf.record(failState, !dryRun)
+				if perm || isFailureExhausted(failState) {
+					taskPermanentFailures++
+				} else {
+					taskRetryableFailures++
+				}
 				summary.Unknown++
-				taskFailures++
 				if firstErrMsg == "" {
-					firstErrMsg = planErr.Error()
+					firstErrMsg = rec.Message
 				}
 				continue
 			}
@@ -471,8 +531,15 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			if tErr != nil {
 				rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, targetPath, cfg.Organizer.TransferMode, analysis, secCat, "failed", tErr.Error(), fileSize)
 				recBuf.add(summary, rec, true)
+				perm := IsPermanentOrganizeError(tErr)
+				failState := nextFileFailureState(prevFail, hasPrevFail, srcFile, "qb", task.Hash, "failed", tErr.Error(), perm, runNow)
+				failBuf.record(failState, true)
+				if perm || isFailureExhausted(failState) {
+					taskPermanentFailures++
+				} else {
+					taskRetryableFailures++
+				}
 				summary.Failed++
-				taskFailures++
 				if firstErrMsg == "" {
 					firstErrMsg = tErr.Error()
 				}
@@ -494,6 +561,9 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 
 			if status == "success" || (status == "skipped" && actualMode == "exists") {
 				organizedThisRun[srcFile] = struct{}{}
+				if hasPrevFail {
+					failBuf.clear(srcFile, true)
+				}
 			}
 			if status == "success" {
 				summary.Organized++
@@ -511,10 +581,57 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 		}
 
 		if !dryRun && ctx.Err() == nil {
-			if taskFailures == 0 && taskHandled > 0 {
+			if taskRetryableFailures > 0 {
+				nextCount := task.OrganizeRetryCount + 1
+				var nextRetry time.Time
+				if nextCount < MaxOrganizeAutoRetries {
+					if delay := organizeRetryBackoff(nextCount); delay > 0 {
+						nextRetry = runNow.Add(delay)
+					}
+				}
+				if hasCoolingDownFailed && !earliestCoolingRetry.IsZero() && (nextRetry.IsZero() || earliestCoolingRetry.Before(nextRetry)) {
+					if nextCount >= MaxOrganizeAutoRetries {
+						nextCount = MaxOrganizeAutoRetries - 1
+					}
+					nextRetry = earliestCoolingRetry
+				}
+				_ = s.st.RecordDownloadOrganizeFailure(task.Hash, firstErrMsg, nextCount, nextRetry)
+			} else if taskPermanentFailures > 0 {
+				if hasCoolingDownFailed && !earliestCoolingRetry.IsZero() {
+					rc := task.OrganizeRetryCount
+					if rc < 1 {
+						rc = 1
+					}
+					if rc >= MaxOrganizeAutoRetries {
+						rc = MaxOrganizeAutoRetries - 1
+					}
+					_ = s.st.RecordDownloadOrganizeFailure(task.Hash, firstErrMsg, rc, earliestCoolingRetry)
+				} else {
+					_ = s.st.RecordDownloadOrganizeFailure(task.Hash, firstErrMsg, MaxOrganizeAutoRetries, time.Time{})
+				}
+			} else if hasCoolingDownFailed {
+				errMsg := firstBlockedErrMsg
+				if errMsg == "" {
+					errMsg = task.OrganizeError
+				}
+				rc := task.OrganizeRetryCount
+				if rc < 1 {
+					rc = 1
+				}
+				if rc >= MaxOrganizeAutoRetries {
+					rc = MaxOrganizeAutoRetries - 1
+				}
+				_ = s.st.RecordDownloadOrganizeFailure(task.Hash, errMsg, rc, earliestCoolingRetry)
+			} else if hasExhaustedFailed {
+				errMsg := firstBlockedErrMsg
+				if errMsg == "" {
+					errMsg = task.OrganizeError
+				}
+				_ = s.st.RecordDownloadOrganizeFailure(task.Hash, errMsg, MaxOrganizeAutoRetries, time.Time{})
+			} else if taskHandled > 0 {
 				_ = s.st.MarkDownloadOrganized(task.Hash, true, "")
-				_ = s.st.MarkSubscriptionDownloadStatusByHash(task.Hash, "organized", time.Now())
-			} else if taskFailures == 0 && taskHandled == 0 {
+				_ = s.st.MarkSubscriptionDownloadStatusByHash(task.Hash, "organized", runNow)
+			} else {
 				skipMsg := "skipped: no eligible media files"
 				if skippedSmallCount > 0 {
 					effMinMB := effectiveMinFileBytes(minBytes, largestSmallPath, task.MediaType, isSubscribedTask) / (1024 * 1024)
@@ -535,27 +652,26 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 							Status:       "skipped",
 							Message:      skipMsg,
 							FileSize:     largestSmallSize,
-							CreatedAt:    time.Now(),
+							CreatedAt:    runNow,
 						}
 						recBuf.add(summary, rec, true)
 					}
 					summary.Skipped++
 				}
 				_ = s.st.MarkDownloadOrganized(task.Hash, true, skipMsg)
-			} else if taskFailures > 0 {
-				_ = s.st.MarkDownloadOrganized(task.Hash, false, firstErrMsg)
 			}
 		}
 	}
 
 	recBuf.flush(summary)
+	failBuf.flush()
 	s.flushPendingSubReconciles(pendingSubReconciles)
 
 	if cfg.Emby.Enabled && cfg.Emby.AutoRefresh && !dryRun && len(refreshTargets) > 0 {
 		summary.EmbyRefreshed = s.refreshEmbyTargets(ctx, refreshTargets)
 	}
 
-	summary.FinishedAt = time.Now()
+	summary.FinishedAt = s.now()
 	return summary, nil
 }
 
@@ -569,11 +685,12 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 
 	cfg := s.getConfig()
 	dryRun = dryRun || cfg.Organizer.DryRun
+	runNow := s.now()
 	summary := &model.OrganizeRunSummary{
 		RunID:     newRunID(),
 		Trigger:   "dir_sync",
 		DryRun:    dryRun,
-		StartedAt: time.Now(),
+		StartedAt: runNow,
 	}
 
 	var dirs []config.SyncDirConfig
@@ -591,7 +708,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 		return nil, fmt.Errorf("organizer: sync directory %q not found", syncDirID)
 	}
 	if len(dirs) == 0 {
-		summary.FinishedAt = time.Now()
+		summary.FinishedAt = s.now()
 		return summary, nil
 	}
 
@@ -606,8 +723,10 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 	pendingSubReconciles := make(map[int64][]int)
 	sidecarCache := NewSidecarCache()
 	recBuf := &organizeRecordBuffer{st: s.st}
+	failBuf := &organizeFailureBuffer{st: s.st}
 	defer func() {
 		recBuf.flush(summary)
+		failBuf.flush()
 		s.flushPendingSubReconciles(pendingSubReconciles)
 	}()
 
@@ -625,7 +744,9 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			continue
 		}
 		planCfg := resolveSyncDirPlanConfig(cfg.Organizer, sd.TargetDir)
-		orgCache := &organizedSourceCache{st: s.st, prefix: organizedPrefixForDir(sd.SourceDir)}
+		dirPrefix := organizedPrefixForDir(sd.SourceDir)
+		orgCache := &organizedSourceCache{st: s.st, prefix: dirPrefix}
+		failCache := &organizeFailureCache{st: s.st, prefix: dirPrefix}
 		ignoreMatch := newIgnoreMatcher(cfg.Organizer.IgnoredPaths, cfg.Organizer.IgnoredFiles, sd.IgnoredKeywords)
 
 		mode := strings.TrimSpace(sd.Mode)
@@ -663,6 +784,12 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 				summary.Skipped++
 				return nil
 			}
+			prevFail, hasPrevFail := failCache.get(path)
+			if hasPrevFail && isFailureRetryBlocked(prevFail, runNow) {
+				summary.Scanned++
+				summary.Skipped++
+				return nil
+			}
 			fi, statErr := dirEntryInfoFunc(d)
 			if statErr != nil || !fi.Mode().IsRegular() {
 				return nil
@@ -677,9 +804,12 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			octx := ensureContext()
 			filename := filepath.Base(path)
 			parentDir := effectiveParentDir(path)
-			var analysis model.AIAnalysisResult
+			var (
+				analysis model.AIAnalysisResult
+				aiErr    error
+			)
 			if sd.UseAI {
-				analysis, _ = s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
+				analysis, aiErr = s.ai.AnalyzeWithIndexes(ctx, filename, parentDir, octx.embyIdx, octx.aiSubIdx)
 				if analysis.UsedAI {
 					summary.AICalls++
 				}
@@ -694,8 +824,18 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 
 			targetPath, secCat, matchedEmbyID, planErr := planTargetPathWithIndex(planCfg, analysis, filepath.Ext(path), octx.plannerIdx)
 			if planErr != nil {
-				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, "", mode, analysis, secCat, "unknown", planErr.Error(), fi.Size())
+				msg := planErr.Error()
+				if aiErr != nil {
+					msg = msg + "; ai: " + aiErr.Error()
+				}
+				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, "", mode, analysis, secCat, "unknown", msg, fi.Size())
 				recBuf.add(summary, rec, !dryRun)
+				if !dryRun {
+					perm := !sd.UseAI || aiErr == nil
+					failState := nextFileFailureState(prevFail, hasPrevFail, path, "dir_sync", "", "unknown", msg, perm, runNow)
+					failBuf.record(failState, true)
+					failCache.set(failState)
+				}
 				summary.Unknown++
 				return nil
 			}
@@ -716,6 +856,10 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			if tErr != nil {
 				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, mode, analysis, secCat, "failed", tErr.Error(), fi.Size())
 				recBuf.add(summary, rec, true)
+				perm := IsPermanentOrganizeError(tErr)
+				failState := nextFileFailureState(prevFail, hasPrevFail, path, "dir_sync", "", "failed", tErr.Error(), perm, runNow)
+				failBuf.record(failState, true)
+				failCache.set(failState)
 				summary.Failed++
 				return nil
 			}
@@ -735,6 +879,10 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 
 			if status == "success" || (status == "skipped" && actualMode == "exists") {
 				orgCache.add(path)
+				if hasPrevFail {
+					failBuf.clear(path, true)
+					failCache.clear(path)
+				}
 			}
 			if status == "success" {
 				summary.Organized++
@@ -752,19 +900,21 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 		})
 		if walkErr != nil && !errors.Is(walkErr, context.Canceled) {
 			recBuf.flush(summary)
+			failBuf.flush()
 			s.flushPendingSubReconciles(pendingSubReconciles)
 			return summary, walkErr
 		}
 	}
 
 	recBuf.flush(summary)
+	failBuf.flush()
 	s.flushPendingSubReconciles(pendingSubReconciles)
 
 	if cfg.Emby.Enabled && cfg.Emby.AutoRefresh && !dryRun && len(refreshTargets) > 0 {
 		summary.EmbyRefreshed = s.refreshEmbyTargets(ctx, refreshTargets)
 	}
 
-	summary.FinishedAt = time.Now()
+	summary.FinishedAt = s.now()
 	return summary, nil
 }
 
@@ -851,8 +1001,10 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 	orgCache := &organizedSourceCache{st: s.st, prefix: organizedPrefixForDir(targetDir)}
 	sidecarCache := NewSidecarCache()
 	recBuf := &organizeRecordBuffer{st: s.st}
+	failBuf := &organizeFailureBuffer{st: s.st}
 	defer func() {
 		recBuf.flush(summary)
+		failBuf.flush()
 		s.flushPendingSubReconciles(pendingSubReconciles)
 	}()
 
@@ -993,6 +1145,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 
 		if status == "success" || (status == "skipped" && actualMode == "exists") {
 			orgCache.add(path)
+			failBuf.clear(path, true)
 		}
 		if status == "success" || qPath != "" {
 			summary.Organized++
@@ -1010,6 +1163,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 	})
 
 	recBuf.flush(summary)
+	failBuf.flush()
 	s.flushPendingSubReconciles(pendingSubReconciles)
 
 	if walkErr != nil && !errors.Is(walkErr, context.Canceled) {

@@ -226,11 +226,13 @@ type DownloadTask struct {
 	Ratio         float64   `json:"ratio"`
 	Uploaded      int64     `json:"uploaded"`
 	Downloaded    int64     `json:"downloaded"`
-	Organized     bool      `json:"organized"`
-	Protected     bool      `json:"protected"` // prevents auto-remove/brush-delete before Emby sync completes
-	OrganizeError string    `json:"organize_error"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Organized           bool      `json:"organized"`
+	Protected           bool      `json:"protected"` // prevents auto-remove/brush-delete before Emby sync completes
+	OrganizeError       string    `json:"organize_error"`
+	OrganizeRetryCount  int       `json:"organize_retry_count,omitempty"`
+	OrganizeNextRetryAt time.Time `json:"organize_next_retry_at,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 // DoubanItem represents a movie/TV item fetched from Douban wish/do/collect or search.
@@ -412,6 +414,20 @@ type OrganizeRecord struct {
 	Message          string    `json:"message"`
 	FileSize         int64     `json:"file_size"`
 	CreatedAt        time.Time `json:"created_at"`
+}
+
+// OrganizeFailure tracks bounded retry / permanent-failure suppression state per source file path
+// so automatic organizer runs do not endlessly retry deterministic conflicts or persistent errors.
+type OrganizeFailure struct {
+	SourcePath   string    `json:"source_path"`
+	SourceType   string    `json:"source_type"`
+	TorrentHash  string    `json:"torrent_hash,omitempty"`
+	Status       string    `json:"status"` // failed, unknown, ignored
+	Message      string    `json:"message"`
+	Attempts     int       `json:"attempts"`
+	Permanent    bool      `json:"permanent"`
+	LastFailedAt time.Time `json:"last_failed_at"`
+	NextRetryAt  time.Time `json:"next_retry_at,omitempty"`
 }
 
 // OrganizeRunSummary summarizes a batch organize / AI calibration run.
