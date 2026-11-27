@@ -199,6 +199,7 @@ type TMDBInfo struct {
 	Title            string          `json:"title"`
 	OriginalTitle    string          `json:"original_title"`
 	Year             string          `json:"year"`
+	PosterPath       string          `json:"poster_path,omitempty"`
 	GenreIDs         []int           `json:"genre_ids"`
 	OriginCountry    []string        `json:"origin_country"`
 	OriginalLanguage string          `json:"original_language"`
@@ -211,6 +212,7 @@ type TMDBSeasonInfo struct {
 	Name         string `json:"name"`
 	EpisodeCount int    `json:"episode_count"`
 	AirDate      string `json:"air_date"`
+	PosterPath   string `json:"poster_path,omitempty"`
 }
 
 // TMDBTVDetails holds detailed season and airing metadata for a TV/Anime series from TMDB.
@@ -219,6 +221,8 @@ type TMDBTVDetails struct {
 	Name             string           `json:"name"`
 	OriginalName     string           `json:"original_name"`
 	FirstAirDate     string           `json:"first_air_date"`
+	PosterPath       string           `json:"poster_path,omitempty"`
+	Overview         string           `json:"overview,omitempty"`
 	Status           string           `json:"status"`
 	InProduction     bool             `json:"in_production"`
 	NumberOfSeasons  int              `json:"number_of_seasons"`
@@ -418,6 +422,7 @@ type tmdbSearchItem struct {
 	OriginalName     string   `json:"original_name"`  // tv
 	ReleaseDate      string   `json:"release_date"`   // movie
 	FirstAirDate     string   `json:"first_air_date"` // tv
+	PosterPath       string   `json:"poster_path"`
 	GenreIDs         []int    `json:"genre_ids"`
 	OriginCountry    []string `json:"origin_country"`
 	OriginalLanguage string   `json:"original_language"`
@@ -580,6 +585,7 @@ func (c *TMDBClient) searchAndVerify(ctx context.Context, title, year string, me
 			Title:            best.displayTitle(isMovie),
 			OriginalTitle:    best.origTitle(isMovie),
 			Year:             best.year(isMovie),
+			PosterPath:       strings.TrimSpace(best.PosterPath),
 			GenreIDs:         append([]int(nil), best.GenreIDs...),
 			OriginCountry:    append([]string(nil), best.OriginCountry...),
 			OriginalLanguage: strings.ToLower(strings.TrimSpace(best.OriginalLanguage)),
@@ -696,6 +702,8 @@ type tmdbTVDetailsResp struct {
 	Name             string   `json:"name"`
 	OriginalName     string   `json:"original_name"`
 	FirstAirDate     string   `json:"first_air_date"`
+	PosterPath       string   `json:"poster_path"`
+	Overview         string   `json:"overview"`
 	Status           string   `json:"status"`
 	InProduction     bool     `json:"in_production"`
 	NumberOfSeasons  int      `json:"number_of_seasons"`
@@ -772,6 +780,8 @@ func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDe
 			Name:             strings.TrimSpace(parsed.Name),
 			OriginalName:     strings.TrimSpace(parsed.OriginalName),
 			FirstAirDate:     strings.TrimSpace(parsed.FirstAirDate),
+			PosterPath:       strings.TrimSpace(parsed.PosterPath),
+			Overview:         strings.TrimSpace(parsed.Overview),
 			Status:           strings.TrimSpace(parsed.Status),
 			InProduction:     parsed.InProduction,
 			NumberOfSeasons:  parsed.NumberOfSeasons,

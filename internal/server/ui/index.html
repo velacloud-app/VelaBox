@@ -1389,6 +1389,456 @@
     .rp-toast.err { background: var(--rp-negative); color: var(--rp-on-negative); }
     .rp-toast.warn { background: var(--rp-notice); color: var(--rp-on-notice); }
     @keyframes rp-pop { from { opacity: 0; transform: translateY(8px) scale(0.96); } to { opacity: 1; transform: none; } }
+
+    /* =========================================================================
+       Subscription Poster Wall, Season/Episode Picker & Search Workbench
+       ========================================================================= */
+    .sub-view-toggle {
+      display: inline-flex;
+      padding: 2px;
+      gap: 2px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-overlay);
+      border: 1px solid color-mix(in srgb, var(--rp-hl-med) 75%, transparent);
+    }
+    .sub-view-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: var(--rp-r-sm);
+      background: transparent;
+      color: var(--rp-subtle);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background var(--rp-duration) var(--rp-ease), color var(--rp-duration) var(--rp-ease);
+    }
+    .sub-view-btn:hover { color: var(--rp-text); }
+    .sub-view-btn.active {
+      background: var(--rp-surface);
+      color: var(--rp-accent);
+      box-shadow: var(--rp-shadow);
+    }
+    .sub-wall-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 540px) {
+      .sub-wall-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+    }
+    .sub-poster-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: 14px;
+      background: var(--rp-surface);
+      border: 1px solid color-mix(in srgb, var(--rp-hl-med) 80%, transparent);
+      overflow: hidden;
+      min-width: 0;
+      box-shadow: var(--rp-shadow);
+      transition: transform 180ms var(--rp-ease-out), border-color 180ms var(--rp-ease), box-shadow 180ms var(--rp-ease);
+    }
+    .sub-poster-card:hover {
+      transform: translateY(-4px);
+      border-color: color-mix(in srgb, var(--rp-accent) 70%, transparent);
+      box-shadow: var(--rp-elevated);
+    }
+    .sub-poster-media {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      overflow: hidden;
+      cursor: pointer;
+      background: var(--rp-overlay);
+      user-select: none;
+    }
+    .sub-poster-fallback {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 14px 12px 46px;
+      color: #f4fbfa;
+      background: linear-gradient(155deg, var(--poster-c1, #123747) 0%, var(--poster-c2, #0c7a72) 100%);
+    }
+    .sub-poster-fallback::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(circle at 82% 18%, rgba(255,255,255,0.18), transparent 52%),
+                        linear-gradient(180deg, transparent 45%, rgba(6, 15, 20, 0.55) 100%);
+      pointer-events: none;
+    }
+    .sub-poster-fallback-mark {
+      position: relative;
+      z-index: 1;
+      margin-top: 28px;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      opacity: 0.72;
+      font-weight: 700;
+    }
+    .sub-poster-fallback-title {
+      position: relative;
+      z-index: 1;
+      font-size: 18px;
+      line-height: 1.28;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      word-break: break-word;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+    }
+    .sub-poster-img {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      transition: transform 260ms var(--rp-ease-out);
+    }
+    .sub-poster-card:hover .sub-poster-img { transform: scale(1.04); }
+    .sub-poster-img.is-broken { display: none; }
+    .sub-poster-top {
+      position: absolute;
+      inset: 8px 8px auto 8px;
+      z-index: 3;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .sub-poster-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: var(--rp-r-pill);
+      background: rgba(11, 22, 28, 0.74);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f4fbfa;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 15px;
+      max-width: 100%;
+    }
+    .sub-poster-pill .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #26b8ab;
+      flex: none;
+    }
+    .sub-poster-pill.warn .dot { background: #f6c177; }
+    .sub-poster-pill.err .dot { background: #f07188; }
+    .sub-poster-pill.done .dot { background: #74d9cf; }
+    .sub-poster-pill.muted .dot { background: #93a8b0; }
+    .sub-poster-scrim {
+      position: absolute;
+      inset: auto 0 0 0;
+      z-index: 3;
+      padding: 28px 10px 9px;
+      background: linear-gradient(180deg, transparent 0%, rgba(8, 17, 22, 0.86) 72%, rgba(8, 17, 22, 0.94) 100%);
+      color: #f4fbfa;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .sub-poster-prog-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(244, 251, 250, 0.92);
+    }
+    .sub-poster-prog-bar {
+      width: 100%;
+      height: 4px;
+      border-radius: var(--rp-r-pill);
+      background: rgba(255, 255, 255, 0.22);
+      overflow: hidden;
+    }
+    .sub-poster-prog-fill {
+      height: 100%;
+      border-radius: var(--rp-r-pill);
+      background: #26b8ab;
+      transition: width 220ms var(--rp-ease-out);
+    }
+    .sub-poster-body {
+      padding: 10px 11px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex: 1;
+      min-width: 0;
+    }
+    .sub-poster-title {
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 19px;
+      color: var(--rp-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .sub-poster-title:hover { color: var(--rp-accent); }
+    .sub-poster-sub {
+      font-size: 11.5px;
+      line-height: 16px;
+      color: var(--rp-subtle);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .sub-poster-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: auto;
+      padding-top: 2px;
+    }
+    .sub-poster-actions .rp-btn { flex: 1; min-width: 0; padding-inline: 8px; }
+    .sub-poster-actions .rp-btn.icon-sm { flex: none; width: 26px; padding: 0; }
+
+    /* Detail Modal (Hero + Multi-Season Tabs + Episode Picker Grid) */
+    .sub-detail-hero {
+      display: grid;
+      grid-template-columns: 126px minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 600px) {
+      .sub-detail-hero { grid-template-columns: 92px minmax(0, 1fr); gap: 12px; }
+    }
+    .sub-detail-poster {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--rp-hl-med);
+      background: var(--rp-overlay);
+      box-shadow: var(--rp-shadow);
+    }
+    .sub-detail-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .sub-detail-overview {
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--rp-subtle);
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .sub-season-strip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 8px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+    }
+    .sub-season-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid var(--rp-hl-med);
+      background: var(--rp-surface);
+      color: var(--rp-text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 140ms var(--rp-ease);
+    }
+    .sub-season-tab:hover { border-color: var(--rp-accent); }
+    .sub-season-tab.active {
+      background: var(--rp-accent);
+      border-color: var(--rp-accent);
+      color: var(--rp-on-accent);
+    }
+    .sub-season-tab .s-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--rp-muted);
+    }
+    .sub-season-tab .s-dot.sub-active { background: #26b8ab; }
+    .sub-season-tab .s-dot.sub-done { background: var(--rp-iris); }
+    .sub-season-tab.active .s-dot { background: currentColor; }
+    .sub-season-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+    }
+    .sub-ep-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+      gap: 6px;
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 2px;
+    }
+    .ep-chip {
+      height: 32px;
+      border-radius: var(--rp-r-md);
+      border: 1px solid var(--rp-hl-med);
+      background: var(--rp-surface);
+      color: var(--rp-subtle);
+      font-family: var(--rp-font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      transition: all 120ms var(--rp-ease);
+    }
+    .ep-chip:hover { border-color: var(--rp-accent); color: var(--rp-text); }
+    .ep-chip.emby {
+      background: color-mix(in srgb, var(--rp-positive) 16%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-positive) 55%, transparent);
+      color: var(--rp-text);
+    }
+    .ep-chip.inflight {
+      background: color-mix(in srgb, var(--rp-notice) 18%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-notice) 60%, transparent);
+      color: var(--rp-text);
+    }
+    .ep-chip.selected {
+      background: var(--rp-accent);
+      border-color: var(--rp-accent);
+      color: var(--rp-on-accent);
+      font-weight: 700;
+    }
+    .ep-chip.emby.selected {
+      box-shadow: inset 0 0 0 2px #74d9cf;
+    }
+    .sub-ep-legend {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+      color: var(--rp-subtle);
+    }
+    .sub-ep-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .sub-ep-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      border: 1px solid var(--rp-hl-high);
+      background: var(--rp-surface);
+      display: inline-block;
+    }
+    .sub-ep-swatch.emby { background: color-mix(in srgb, var(--rp-positive) 35%, var(--rp-surface)); border-color: var(--rp-positive); }
+    .sub-ep-swatch.selected { background: var(--rp-accent); border-color: var(--rp-accent); }
+    .sub-ep-swatch.inflight { background: color-mix(in srgb, var(--rp-notice) 40%, var(--rp-surface)); border-color: var(--rp-notice); }
+
+    /* Interactive Search Workbench Modal */
+    .sub-search-pushed {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 14px;
+      border-radius: var(--rp-r-lg);
+      background: color-mix(in srgb, var(--rp-positive) 14%, var(--rp-surface));
+      border: 1px solid color-mix(in srgb, var(--rp-positive) 48%, transparent);
+    }
+    .sub-search-pushed.show { display: flex; }
+    .sub-search-pushed-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 10px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      font-size: 12.5px;
+    }
+    .sub-search-filters {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .sub-filter-pill {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid var(--rp-hl-med);
+      background: var(--rp-base);
+      color: var(--rp-subtle);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sub-filter-pill:hover { color: var(--rp-text); border-color: var(--rp-hl-high); }
+    .sub-filter-pill.active {
+      background: var(--rp-selected);
+      border-color: var(--rp-accent);
+      color: var(--rp-accent);
+    }
+    .sub-cand-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--rp-text);
+      text-decoration: none;
+      word-break: break-word;
+    }
+    .sub-cand-title:hover { color: var(--rp-accent); text-decoration: underline; }
+    .sub-cand-reasons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .sub-reason-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: var(--rp-r-sm);
+      background: color-mix(in srgb, var(--rp-notice) 18%, var(--rp-overlay));
+      color: var(--rp-text);
+      font-size: 11px;
+      line-height: 15px;
+    }
+    .sub-reason-chip.ai-err {
+      background: color-mix(in srgb, var(--rp-negative) 20%, var(--rp-overlay));
+    }
+    .sub-reason-chip.ai-ok {
+      background: color-mix(in srgb, var(--rp-positive) 20%, var(--rp-overlay));
+    }
   </style>
 </head>
 <body>
@@ -1554,7 +2004,7 @@
           <div class="rp-dock-row"><span>Emby</span><strong id="dock-emby">检测中</strong></div>
         </div>
         <div class="rp-dock-foot">
-          <span class="rp-dock-ver"><span>VelaBox</span><span id="version-badge">v1.0.0</span></span>
+          <span class="rp-dock-ver"><span>VelaBox</span><span id="version-badge">v1.1.1</span></span>
           <button class="rp-dock-refresh" onclick="refreshCurrentTab()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
           </button>
@@ -1957,9 +2407,13 @@
             <div class="rp-row">
               <div>
                 <h3 class="rp-h3">影视追更订阅</h3>
-                <span class="rp-label">仅展示追更中与已暂停订阅，已完成的订阅已自动归入 <button type="button" class="rp-inline-link" onclick="jumpSubPane('history')">订阅完成记录 →</button></span>
+                <span class="rp-label">点击海报查看详情、切换季数与勾选单集订阅；点击「搜种」可预览候选并自选下载 · 已完成项在 <button type="button" class="rp-inline-link" onclick="jumpSubPane('history')">订阅完成记录 →</button></span>
               </div>
               <div class="rp-cluster">
+                <div class="sub-view-toggle" role="group" aria-label="视图切换">
+                  <button type="button" class="sub-view-btn active" id="sub-view-btn-wall" onclick="setSubViewMode('wall')">海报墙</button>
+                  <button type="button" class="sub-view-btn" id="sub-view-btn-table" onclick="setSubViewMode('table')">列表</button>
+                </div>
                 <input type="text" id="sub-filter-q" placeholder="搜索片名 / 关键词 / ID" style="width:180px;" onkeydown="if(event.key==='Enter')loadSubscriptions()" />
                 <select id="sub-state-filter" onchange="loadSubscriptions()" style="width:140px;">
                   <option value="unfinished">进行中（全部）</option>
@@ -1969,10 +2423,13 @@
                 <button class="rp-btn sm" onclick="loadSubscriptions()">刷新</button>
               </div>
             </div>
-            <div class="rp-table-wrap">
+            <div id="sub-wall-grid" class="sub-wall-grid">
+              <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无进行中的订阅</strong>点击「同步豆瓣想看」或「新增订阅」开始追更；已完成的订阅可在「订阅完成记录」中查看</div>
+            </div>
+            <div class="rp-table-wrap" id="sub-list-table-wrap" style="display:none;">
               <table>
                 <thead>
-                  <tr><th>标题 / 年份</th><th>类型 / 季集进度</th><th>过滤规则</th><th>来源 / 资源状态</th><th>最后搜种</th><th style="width:196px;">操作</th></tr>
+                  <tr><th>标题 / 年份</th><th>类型 / 季集进度</th><th>过滤规则</th><th>来源 / 资源状态</th><th>最后搜种</th><th style="width:220px;">操作</th></tr>
                 </thead>
                 <tbody id="sub-list-body">
                   <tr><td colspan="6"><div class="rp-empty"><strong>暂无进行中的订阅</strong>点击「同步豆瓣想看」或「新增订阅」开始追更；已完成的订阅可在「订阅完成记录」中查看</div></td></tr>
@@ -2025,7 +2482,8 @@
                   <button class="rp-btn sm" onclick="loadCompletedSubscriptions()">刷新</button>
                 </div>
               </div>
-              <div class="rp-table-wrap">
+              <div id="sub-completed-wall" class="sub-wall-grid"></div>
+              <div class="rp-table-wrap" id="sub-completed-table-wrap" style="display:none;">
                 <table>
                   <thead>
                     <tr><th>标题 / 年份</th><th>类型 / 季集</th><th>过滤规则</th><th>来源 / 完成说明</th><th>完成时间</th><th style="width:214px;">操作</th></tr>
@@ -2077,10 +2535,13 @@
 
           <div id="sub-pane-douban" class="rp-card" style="display:none;">
             <div class="rp-cluster">
-              <input type="text" id="db-keyword" placeholder="输入中文或外文片名搜索豆瓣电影 / 剧集 / 动漫..." style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')searchDouban()" />
+              <input type="text" id="db-keyword" placeholder="输入中文或外文片名搜索豆瓣电影 / 剧集 / 动漫（例如：全职法师）..." style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')searchDouban()" />
               <button class="rp-btn accent" onclick="searchDouban()">搜索豆瓣</button>
             </div>
-            <div class="rp-table-wrap">
+            <div id="db-results-wall" class="sub-wall-grid">
+              <div class="rp-empty" style="grid-column:1/-1;"><strong>搜索豆瓣条目后可一键加入订阅</strong>剧集/动漫订阅后支持点开海报墙按季或按集灵活追更</div>
+            </div>
+            <div class="rp-table-wrap" id="db-results-table-wrap" style="display:none;">
               <table>
                 <thead>
                   <tr><th>标题 / 年份</th><th>类型 / 评分</th><th>豆瓣 ID</th><th style="width:110px;">操作</th></tr>
@@ -2682,11 +3143,89 @@
           <div class="rp-field"><label>排除正则</label><input type="text" id="sub-exc" /></div>
           <div class="rp-field"><label>豆瓣 ID</label><input type="text" id="sub-douban-id" /></div>
           <div class="rp-field"><label>TMDB ID</label><input type="text" id="sub-tmdb-id" /></div>
+          <div class="rp-field"><label>起始集</label><input type="number" id="sub-start-ep" value="1" min="1" step="1" /></div>
+          <div class="rp-field"><label>海报地址 (可选)</label><input type="text" id="sub-poster-url" placeholder="留空自动从 Emby / 豆瓣 / TMDB 获取" /></div>
           <label class="rp-switch span-2"><span>优先选择 Free 免费种子</span><input type="checkbox" id="sub-prefer-free" checked /><span class="rp-switch-track"></span></label>
         </div>
         <div class="rp-dialog-foot">
           <button class="rp-btn" onclick="closeModal('sub-add-modal')">取消</button>
           <button class="rp-btn accent" id="sub-save-btn" onclick="saveSubscription()">添加订阅</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Subscription Detail & Season/Episode Selector -->
+  <div class="rp-underlay" id="sub-detail-modal">
+    <div class="rp-modal" style="width:min(880px, 100%);">
+      <div class="rp-dialog">
+        <div class="rp-row">
+          <h3 class="rp-h3" id="sub-detail-modal-title">订阅详情与剧集选择</h3>
+          <button class="rp-btn quiet sm" onclick="closeModal('sub-detail-modal')">关闭</button>
+        </div>
+        <div id="sub-detail-body">
+          <div class="rp-empty"><strong>加载中...</strong>正在拉取 Emby 媒体库、季集信息与下载入库状态</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Interactive Subscription Torrent Search & Pick Workbench -->
+  <div class="rp-underlay" id="sub-search-modal">
+    <div class="rp-modal" style="width:min(980px, 100%); max-height:86vh;">
+      <div class="rp-dialog" style="gap:14px;">
+        <div class="rp-row">
+          <div>
+            <h3 class="rp-h3" id="sub-search-modal-title">交互式搜种与选种</h3>
+            <div class="rp-label" id="sub-search-modal-meta">查看 M-Team 检索结果、过滤原因与已推送记录，确认后再下载</div>
+          </div>
+          <button class="rp-btn quiet sm" onclick="closeModal('sub-search-modal')">关闭</button>
+        </div>
+        <div class="rp-cluster" style="align-items:center;">
+          <input type="text" id="sub-search-kw-input" placeholder="自定义搜索关键词（留空按订阅标题/季数自动组合搜索）" style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')runSubPreviewSearch(false)" />
+          <input type="number" id="sub-search-season-input" min="0" step="1" placeholder="季数" style="width:82px;" title="季数（剧集/动漫生效）" />
+          <button class="rp-btn accent" id="sub-search-run-btn" onclick="runSubPreviewSearch(false)">搜索候选</button>
+          <button class="rp-btn positive" id="sub-search-ai-btn" onclick="runSubPreviewSearch(true)" title="使用 AI 对命中规则的候选进行真伪/错配核验">AI 核验</button>
+        </div>
+        <div class="sub-search-pushed" id="sub-search-pushed-box">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:13px;" id="sub-search-pushed-title">本次已推送下载</strong>
+            <button class="rp-btn sm" onclick="jumpToDownloadsFromWorkbench()">前往下载管理查看进度 →</button>
+          </div>
+          <div id="sub-search-pushed-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+        </div>
+        <div class="rp-row" style="min-height:0;">
+          <div class="rp-label" id="sub-search-summary">准备搜种...</div>
+          <div class="sub-search-filters" id="sub-search-filter-bar">
+            <button type="button" class="sub-filter-pill active" data-sf="all" onclick="setSubSearchFilter('all')">全部</button>
+            <button type="button" class="sub-filter-pill" data-sf="recommended" onclick="setSubSearchFilter('recommended')">推荐</button>
+            <button type="button" class="sub-filter-pill" data-sf="matched" onclick="setSubSearchFilter('matched')">符合规则</button>
+            <button type="button" class="sub-filter-pill" data-sf="unmatched" onclick="setSubSearchFilter('unmatched')">未命中规则</button>
+            <button type="button" class="sub-filter-pill" data-sf="downloaded" onclick="setSubSearchFilter('downloaded')">已推送过</button>
+          </div>
+        </div>
+        <div class="rp-table-wrap" style="max-height:44vh;overflow:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:34px;"><input type="checkbox" class="rp-check" id="sub-search-check-all" onchange="toggleSubSearchSelectAll(this.checked)" /></th>
+                <th>种子标题 / 解析季集 / 规则诊断</th>
+                <th style="width:132px;">体积 / 做种</th>
+                <th style="width:116px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="sub-search-cands-body">
+              <tr><td colspan="4"><div class="rp-empty"><strong>等待搜索...</strong></div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="rp-dialog-foot" style="justify-content:space-between;align-items:center;flex-wrap:wrap;">
+          <div class="rp-label" id="sub-search-sel-info">勾选需要的种子后点击「下载已选种子」，或直接点击单行「下载此种」</div>
+          <div class="rp-cluster">
+            <button class="rp-btn" id="sub-search-auto-btn" onclick="autoSearchFromWorkbench()" title="由系统自动选择最优未下载种子并立即推送">一键自动精选</button>
+            <button class="rp-btn accent" id="sub-search-dl-btn" onclick="downloadSelectedSubSearchTorrents()" disabled>下载已选种子</button>
+            <button class="rp-btn quiet" onclick="closeModal('sub-search-modal')">关闭</button>
+          </div>
         </div>
       </div>
     </div>
@@ -2798,6 +3337,17 @@
       subUnavailable: null,
       subHistory: [],
       editingSubId: null,
+      subViewMode: localStorage.getItem('velabox_sub_view') || 'wall',
+      subDetail: null,
+      subDetailSeason: 1,
+      subDetailSelectedEps: {},
+      subDetailTotalEps: 0,
+      subDetailStartEp: 1,
+      subSearchSubId: null,
+      subSearchData: null,
+      subSearchFilter: 'all',
+      subSearchSelected: {},
+      subSearchPushed: [],
       pagers: {
         mteam:      { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         brushTasks: { page: 1, pageSize: 20, total: 0, totalPages: 0 },
@@ -3008,6 +3558,16 @@
       if (id === 'apikey-modal') state.authPrompted = false;
       if (id === 'brush-modal') state.editingBrushTaskId = null;
       if (id === 'sub-add-modal') state.editingSubId = null;
+      if (id === 'sub-detail-modal') {
+        state.subDetail = null;
+        state.subDetailSelectedEps = {};
+      }
+      if (id === 'sub-search-modal') {
+        state.subSearchSubId = null;
+        state.subSearchData = null;
+        state.subSearchSelected = {};
+        state.subSearchPushed = [];
+      }
       if (id === 'audit-mteam-modal') {
         state.auditModalSeriesId = '';
         state.auditModalSeriesFallbackKey = '';
@@ -3304,7 +3864,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        document.getElementById('version-badge').textContent = h.version || 'v1.0.0';
+        document.getElementById('version-badge').textContent = h.version || 'v1.1.1';
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
       } catch (_) {
@@ -4261,26 +4821,177 @@
       }
       catch (e) { reportErr('豆瓣同步失败', e); }
     }
+    const POSTER_PALETTES = [
+      ['#123747', '#0c7a72'],
+      ['#1f2d4d', '#2b6b84'],
+      ['#3b2548', '#7d4d7e'],
+      ['#1c3f3a', '#248277'],
+      ['#472536', '#9b445b'],
+      ['#2d3142', '#4f5d75'],
+      ['#1d3557', '#457b9d'],
+      ['#3a2e1f', '#8c5e34']
+    ];
+    function posterPaletteFor(title) {
+      const s = String(title || 'VelaBox');
+      let h = 0;
+      for (let i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+      return POSTER_PALETTES[h % POSTER_PALETTES.length];
+    }
+    function subPosterSrc(id) {
+      const base = `/api/v1/subscriptions/${encodeURIComponent(id)}/poster`;
+      return state.apiKey ? `${base}?apikey=${encodeURIComponent(state.apiKey)}` : base;
+    }
+    function proxyPosterSrc(url) {
+      if (!url) return '';
+      const base = `/api/v1/poster?url=${encodeURIComponent(url)}`;
+      return state.apiKey ? `${base}?apikey=${encodeURIComponent(state.apiKey)}` : base;
+    }
+    function handlePosterImgError(img) {
+      if (img && img.classList) img.classList.add('is-broken');
+    }
+    function setSubViewMode(mode) {
+      state.subViewMode = mode === 'table' ? 'table' : 'wall';
+      localStorage.setItem('velabox_sub_view', state.subViewMode);
+      applySubViewMode();
+    }
+    function applySubViewMode() {
+      const isTable = state.subViewMode === 'table';
+      const wallEl = document.getElementById('sub-wall-grid');
+      const tblWrap = document.getElementById('sub-list-table-wrap');
+      const compWall = document.getElementById('sub-completed-wall');
+      const compTbl = document.getElementById('sub-completed-table-wrap');
+      const btnWall = document.getElementById('sub-view-btn-wall');
+      const btnTbl = document.getElementById('sub-view-btn-table');
+      if (wallEl) wallEl.style.display = isTable ? 'none' : '';
+      if (tblWrap) tblWrap.style.display = isTable ? '' : 'none';
+      if (compWall) compWall.style.display = isTable ? 'none' : '';
+      if (compTbl) compTbl.style.display = isTable ? '' : 'none';
+      if (btnWall) btnWall.classList.toggle('active', !isTable);
+      if (btnTbl) btnTbl.classList.toggle('active', isTable);
+    }
+    function subPosterStatusMeta(s) {
+      if (s.state === 'completed' || s.last_search_status === 'completed') return { label: '已完成', cls: 'done' };
+      if (s.state === 'paused') return { label: '已暂停', cls: 'muted' };
+      switch (s.last_search_status) {
+        case 'downloaded': return { label: '已推送', cls: '' };
+        case 'no_resource': return { label: '暂无资源', cls: 'warn' };
+        case 'error': return { label: '搜种异常', cls: 'err' };
+        default: return { label: '待搜种', cls: 'muted' };
+      }
+    }
+    function renderSubPosterCard(s, isCompleted = false) {
+      const [c1, c2] = posterPaletteFor(s.title);
+      const isSeries = s.media_type === 'tv' || s.media_type === 'anime';
+      const st = subPosterStatusMeta(s);
+      const seasonTag = isSeries && s.season > 0 ? ` · S${String(s.season).padStart(2, '0')}` : '';
+      const typeLabel = `${mediaTypeLabel(s.media_type)}${seasonTag}`;
+      const total = Number(s.total_episodes || 0);
+      const missLen = Array.isArray(s.missing_episodes) ? s.missing_episodes.length : 0;
+      let progLabel = isSeries ? (s.season > 0 ? `S${String(s.season).padStart(2, '0')} 连载追更` : '剧集追更中') : '电影订阅';
+      let progPct = 0;
+      if (isCompleted || s.state === 'completed') {
+        progLabel = isSeries && total > 0 ? `已齐全 · 共 ${total} 集` : '订阅已完成';
+        progPct = 100;
+      } else if (isSeries && total > 0) {
+        const have = Math.max(0, total - missLen);
+        progPct = Math.round((have / total) * 100);
+        progLabel = missLen > 0 ? `已覆盖 ${have}/${total} 集 · 缺 ${missLen} 集` : `共 ${total} 集 · 等待入库`;
+      } else if (s.last_search_status === 'downloaded') {
+        progPct = 65;
+        progLabel = isSeries ? '已推送下载 · 点击查看入库' : '已推送下载';
+      }
+      const subLine = s.last_search_message || `${s.resolution || '不限分辨率'} / ${s.quality || '不限画质'}${s.prefer_free ? ' · Free优先' : ''}`;
+      const posterSrc = subPosterSrc(s.id);
+      const actionsHtml = isCompleted
+        ? `<button class="rp-btn sm" onclick="resubscribeCompletedSub(${s.id})">重新订阅</button>
+           <button class="rp-btn sm accent" onclick="openSubDetailModal(${s.id})">${isSeries ? '选季/详情' : '详情'}</button>`
+        : `<button class="rp-btn sm accent" onclick="openSubSearchModal(${s.id})">搜种</button>
+           <button class="rp-btn sm" onclick="openSubDetailModal(${s.id})">${isSeries ? '选集' : '详情'}</button>
+           <button class="rp-btn sm icon-sm" title="编辑订阅规则" onclick="openSubModal(${s.id})">✎</button>`;
+      return `<article class="sub-poster-card">
+        <div class="sub-poster-media" onclick="openSubDetailModal(${s.id})" title="点击查看详情${isSeries ? '与选择季/集订阅' : ''}">
+          <div class="sub-poster-fallback" style="--poster-c1:${c1};--poster-c2:${c2};">
+            <div class="sub-poster-fallback-mark">${esc(typeLabel)}</div>
+            <div class="sub-poster-fallback-title">${esc(s.title)}</div>
+          </div>
+          <img class="sub-poster-img" loading="lazy" src="${esc(posterSrc)}" alt="${esc(s.title)}" onerror="handlePosterImgError(this)" />
+          <div class="sub-poster-top">
+            <span class="sub-poster-pill">${esc(typeLabel)}</span>
+            <span class="sub-poster-pill ${st.cls}"><span class="dot"></span>${esc(st.label)}</span>
+          </div>
+          <div class="sub-poster-scrim">
+            <div class="sub-poster-prog-row">
+              <span class="rp-truncate" style="max-width:100%;">${esc(progLabel)}</span>
+            </div>
+            <div class="sub-poster-prog-bar"><div class="sub-poster-prog-fill" style="width:${progPct}%;"></div></div>
+          </div>
+        </div>
+        <div class="sub-poster-body">
+          <div class="sub-poster-title" onclick="openSubDetailModal(${s.id})" title="${esc(s.title)}${s.year ? ' (' + esc(s.year) + ')' : ''}">${esc(s.title)}${s.year ? ` <span class="rp-label" style="font-weight:500;">${esc(s.year)}</span>` : ''}</div>
+          <div class="sub-poster-sub" title="${esc(subLine)}">${esc(subLine)}</div>
+          <div class="sub-poster-actions">${actionsHtml}</div>
+        </div>
+      </article>`;
+    }
     function renderDoubanResults() {
       const tbody = document.getElementById('db-results');
+      const wall = document.getElementById('db-results-wall');
       const pg = getPager('douban');
       if (!Array.isArray(state.doubanItems) || state.doubanItems.length === 0) {
         pg.total = 0; pg.totalPages = 0;
         clearPager('db-results-pager');
-        tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>无搜索结果</strong></div></td></tr>';
+        if (tbody) tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>无搜索结果</strong></div></td></tr>';
+        if (wall) wall.innerHTML = '<div class="rp-empty" style="grid-column:1/-1;"><strong>无搜索结果</strong>可尝试更换中文/英文片名</div>';
         return;
       }
       const sl = sliceClientPage(state.doubanItems, pg.page, pg.pageSize);
       pg.page = sl.page; pg.pageSize = sl.pageSize; pg.total = sl.total; pg.totalPages = sl.totalPages;
-      tbody.innerHTML = sl.items.map((it, i) => {
-        const gIdx = sl.start + i;
-        return `<tr>
-          <td><strong>${esc(it.title)}</strong> <span class="rp-label">${esc(it.year || '')}</span></td>
-          <td><span class="rp-tag accent">${esc(it.media_type)}</span> <span class="rp-tag warn">★ ${esc(it.rating || '-')}</span></td>
-          <td class="rp-mono rp-label">${esc(it.douban_id)}</td>
-          <td><button class="rp-btn sm accent" onclick="subscribeDoubanByIdx(${gIdx},this)">一键订阅</button></td>
-        </tr>`;
-      }).join('');
+      if (tbody) {
+        tbody.innerHTML = sl.items.map((it, i) => {
+          const gIdx = sl.start + i;
+          return `<tr>
+            <td><strong>${esc(it.title)}</strong> <span class="rp-label">${esc(it.year || '')}</span></td>
+            <td><span class="rp-tag accent">${esc(it.media_type)}</span> <span class="rp-tag warn">★ ${esc(it.rating || '-')}</span></td>
+            <td class="rp-mono rp-label">${esc(it.douban_id)}</td>
+            <td><button class="rp-btn sm accent" onclick="subscribeDoubanByIdx(${gIdx},this)">一键订阅</button></td>
+          </tr>`;
+        }).join('');
+      }
+      if (wall) {
+        wall.innerHTML = sl.items.map((it, i) => {
+          const gIdx = sl.start + i;
+          const [c1, c2] = posterPaletteFor(it.title);
+          const isSeries = it.media_type === 'tv' || it.media_type === 'anime';
+          const sTag = isSeries && it.season > 0 ? ` · S${String(it.season).padStart(2, '0')}` : '';
+          const typeLabel = `${mediaTypeLabel(it.media_type)}${sTag}`;
+          const pUrl = it.poster_url ? proxyPosterSrc(it.poster_url) : '';
+          const ratingPill = it.rating > 0 ? `<span class="sub-poster-pill warn">★ ${esc(it.rating)}</span>` : '';
+          return `<article class="sub-poster-card">
+            <div class="sub-poster-media" onclick="subscribeDoubanAndOpenDetail(${gIdx},this)" title="点击订阅并展开详情">
+              <div class="sub-poster-fallback" style="--poster-c1:${c1};--poster-c2:${c2};">
+                <div class="sub-poster-fallback-mark">${esc(typeLabel)}</div>
+                <div class="sub-poster-fallback-title">${esc(it.title)}</div>
+              </div>
+              ${pUrl ? `<img class="sub-poster-img" loading="lazy" src="${esc(pUrl)}" alt="${esc(it.title)}" onerror="handlePosterImgError(this)" />` : ''}
+              <div class="sub-poster-top">
+                <span class="sub-poster-pill">${esc(typeLabel)}</span>
+                ${ratingPill}
+              </div>
+              <div class="sub-poster-scrim">
+                <div class="sub-poster-prog-row"><span>${esc(it.year || '未知年份')}</span><span>豆瓣 #${esc(it.douban_id)}</span></div>
+              </div>
+            </div>
+            <div class="sub-poster-body">
+              <div class="sub-poster-title" title="${esc(it.title)}">${esc(it.title)}${isSeries && it.season > 0 ? ` <span class="rp-label">第${it.season}季</span>` : ''}</div>
+              <div class="sub-poster-sub" title="${esc(it.summary || '')}">${esc(it.summary || (it.episodes_count ? `共 ${it.episodes_count} 集` : '豆瓣影视条目'))}</div>
+              <div class="sub-poster-actions">
+                <button class="rp-btn sm accent" onclick="subscribeDoubanByIdx(${gIdx},this)">一键订阅</button>
+                ${isSeries ? `<button class="rp-btn sm" onclick="subscribeDoubanAndOpenDetail(${gIdx},this)">选集</button>` : ''}
+              </div>
+            </div>
+          </article>`;
+        }).join('');
+      }
       renderPager('db-results-pager', 'douban');
     }
     async function searchDouban() {
@@ -4294,28 +5005,37 @@
       } catch (e) { reportErr('豆瓣搜索失败', e); }
     }
     async function subscribeDoubanByIdx(idx, btn) {
-      const it = state.doubanItems[idx]; if (!it) return;
+      const it = state.doubanItems[idx]; if (!it) return null;
       const key = `douban:${idx}`;
-      if (state.inFlightActions[key] || (btn && btn.disabled)) return;
+      if (state.inFlightActions[key] || (btn && btn.disabled)) return null;
       state.inFlightActions[key] = true;
       if (btn) btn.disabled = true;
       try {
-        await api('/api/v1/subscriptions', { method: 'POST', body: { title: it.title, original_title: it.original_title || '', year: it.year || '', media_type: it.media_type || 'movie', douban_id: it.douban_id || '', imdb_id: it.imdb_id || '', season: it.season || 0, total_episodes: it.episodes_count || 0, poster_url: it.poster_url || '', prefer_free: true, source: 'douban', state: 'active' } });
+        const created = await api('/api/v1/subscriptions', { method: 'POST', body: { title: it.title, original_title: it.original_title || '', year: it.year || '', media_type: it.media_type || 'movie', douban_id: it.douban_id || '', imdb_id: it.imdb_id || '', season: it.season || 0, total_episodes: it.episodes_count || 0, poster_url: it.poster_url || '', prefer_free: true, source: 'douban', state: 'active' } });
         toast(`已添加订阅: ${it.title}`);
         refreshOrMarkSubPanes(['list', 'unavailable']);
         markDashboardDirtyOrReload();
+        return created;
       } catch (e) {
         reportErr('添加失败', e);
+        return null;
       } finally {
         delete state.inFlightActions[key];
         if (btn) btn.disabled = false;
+      }
+    }
+    async function subscribeDoubanAndOpenDetail(idx, btn) {
+      const created = await subscribeDoubanByIdx(idx, btn);
+      if (created && created.id) {
+        openSubDetailModal(created.id, created.season || 1);
       }
     }
     function openSubModal(id) {
       const s = id ? (
         (state.subscriptions || []).find(x => Number(x.id) === Number(id)) ||
         (state.completedSubscriptions || []).find(x => Number(x.id) === Number(id)) ||
-        (state.subUnavailable?.items || []).find(x => Number(x.id) === Number(id))
+        (state.subUnavailable?.items || []).find(x => Number(x.id) === Number(id)) ||
+        (state.subDetail && Number(state.subDetail.subscription?.id) === Number(id) ? state.subDetail.subscription : null)
       ) : null;
       state.editingSubId = s ? s.id : null;
       document.getElementById('sub-modal-title').textContent = s ? `编辑订阅 #${s.id}` : '新增影视订阅';
@@ -4328,6 +5048,8 @@
       setV('sub-state', s ? (s.state || 'active') : 'active');
       setV('sub-season', s ? (s.season || 0) : 0);
       setV('sub-total-ep', s ? (s.total_episodes || 0) : 0);
+      setV('sub-start-ep', s ? (s.start_episode || 1) : 1);
+      setV('sub-poster-url', s ? (s.poster_url || '') : '');
       setV('sub-res', s ? (s.resolution || '') : '');
       setV('sub-qual', s ? (s.quality || '') : '');
       setV('sub-inc', s ? (s.include_regex || '') : '');
@@ -4349,6 +5071,8 @@
         media_type: document.getElementById('sub-type').value,
         season: Math.trunc(Number(document.getElementById('sub-season').value || 0)),
         total_episodes: Math.trunc(Number(document.getElementById('sub-total-ep').value || 0)),
+        start_episode: Math.max(1, Math.trunc(Number(document.getElementById('sub-start-ep')?.value || 1))),
+        poster_url: document.getElementById('sub-poster-url')?.value.trim() || '',
         resolution: document.getElementById('sub-res').value.trim(),
         quality: document.getElementById('sub-qual').value.trim(),
         search_keyword: document.getElementById('sub-kw').value.trim(),
@@ -4454,10 +5178,16 @@
           });
         }
         const tbody = document.getElementById('sub-list-body');
+        const wall = document.getElementById('sub-wall-grid');
+        applySubViewMode();
         if (state.subscriptions.length === 0) {
           clearPager('sub-list-pager');
           tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无进行中的订阅</strong>已完成的订阅已自动归入「订阅完成记录」</div></td></tr>';
+          if (wall) wall.innerHTML = '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无进行中的订阅</strong>点击「同步豆瓣想看」或「新增订阅」开始追更；已完成的订阅已自动归入「订阅完成记录」</div>';
           return;
+        }
+        if (wall) {
+          wall.innerHTML = state.subscriptions.map(s => renderSubPosterCard(s, false)).join('');
         }
         tbody.innerHTML = state.subscriptions.map(s => {
           const ep = s.season > 0
@@ -4465,12 +5195,12 @@
             : (s.media_type === 'movie' ? '电影' : `${mediaTypeLabel(s.media_type)}${s.total_episodes ? ` · 共${s.total_episodes}集` : ''}`);
           const reason = s.last_search_message ? `<div class="rp-label rp-truncate" style="max-width:220px;" title="${esc(s.last_search_message)}">${esc(s.last_search_message)}</div>` : '';
           return `<tr>
-            <td><strong>${esc(s.title)}</strong> <span class="rp-label">${esc(s.year || '')}</span>${s.search_keyword ? `<div class="rp-label">词: ${esc(s.search_keyword)}</div>` : ''}</td>
+            <td><strong style="cursor:pointer;" onclick="openSubDetailModal(${s.id})">${esc(s.title)}</strong> <span class="rp-label">${esc(s.year || '')}</span>${s.search_keyword ? `<div class="rp-label">词: ${esc(s.search_keyword)}</div>` : ''}</td>
             <td><span class="rp-tag accent">${esc(s.media_type)}</span> <span class="rp-label">${esc(ep)}</span></td>
             <td class="rp-label">${esc(s.resolution || '不限')} / ${esc(s.quality || '不限')} ${s.prefer_free ? '· Free' : ''}</td>
             <td><span class="rp-tag">${esc(s.source)}</span> ${subSearchBadge(s)}${reason}</td>
             <td class="rp-mono rp-label">${fmtTime(s.last_searched_at)}</td>
-            <td><div class="rp-cluster" style="gap:4px;"><button class="rp-btn sm" onclick="openSubModal(${s.id})">编辑</button><button class="rp-btn sm accent" onclick="searchOneSub(${s.id})">搜种</button><button class="rp-btn sm negative" onclick="deleteSub(${s.id})">删除</button></div></td>
+            <td><div class="rp-cluster" style="gap:4px;"><button class="rp-btn sm" onclick="openSubDetailModal(${s.id})">详情</button><button class="rp-btn sm accent" onclick="openSubSearchModal(${s.id})">搜种</button><button class="rp-btn sm" onclick="openSubModal(${s.id})">编辑</button><button class="rp-btn sm negative" onclick="deleteSub(${s.id})">删除</button></div></td>
           </tr>`;
         }).join('');
         renderPager('sub-list-pager', 'subList');
@@ -4499,10 +5229,16 @@
           if (compCntEl) compCntEl.textContent = paged.total > 0 ? `(${paged.total})` : '';
         }
         const tbody = document.getElementById('sub-completed-body');
+        const compWall = document.getElementById('sub-completed-wall');
+        applySubViewMode();
         if (state.completedSubscriptions.length === 0) {
           clearPager('sub-completed-pager');
           tbody.innerHTML = '<tr><td colspan="6"><div class="rp-empty"><strong>暂无已完成订阅</strong>追更完成或 Emby 媒体库已存在全部剧集后将自动归入此处</div></td></tr>';
+          if (compWall) compWall.innerHTML = '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无已完成订阅</strong>追更完成或 Emby 媒体库已存在全部剧集后将自动归入此处</div>';
           return true;
+        }
+        if (compWall) {
+          compWall.innerHTML = state.completedSubscriptions.map(s => renderSubPosterCard(s, true)).join('');
         }
         tbody.innerHTML = state.completedSubscriptions.map(s => {
           const ep = s.season > 0
@@ -4593,7 +5329,7 @@
           <td><span class="rp-tag accent">${esc(s.media_type)}</span> <span class="rp-label">${esc(ep)}</span></td>
           <td>${subSearchBadge(s)}<div class="rp-label" style="margin-top:3px;">${esc(msg)}</div></td>
           <td class="rp-mono rp-label">${fmtTime(s.last_searched_at)}</td>
-          <td><div class="rp-cluster" style="gap:4px;"><button class="rp-btn sm accent" onclick="searchOneSub(${s.id})">重搜</button><button class="rp-btn sm" onclick="openSubModal(${s.id})">改规则</button><button class="rp-btn sm negative" onclick="deleteSub(${s.id})">删除</button></div></td>
+          <td><div class="rp-cluster" style="gap:4px;"><button class="rp-btn sm accent" onclick="openSubSearchModal(${s.id})">搜种选种</button><button class="rp-btn sm" onclick="openSubDetailModal(${s.id})">选集</button><button class="rp-btn sm negative" onclick="deleteSub(${s.id})">删除</button></div></td>
         </tr>`;
       }).join('');
       renderPager('sub-unavail-pager', 'subUnavail');
@@ -4712,6 +5448,745 @@
         markDashboardDirtyOrReload();
       }
       catch (e) { reportErr('删除失败', e); }
+    }
+
+    // --- Subscription Detail & Multi-Season / Episode Picker Modal ---
+    async function openSubDetailModal(id, preferredSeason = 0) {
+      const modalBody = document.getElementById('sub-detail-body');
+      const modalTitle = document.getElementById('sub-detail-modal-title');
+      if (modalTitle) modalTitle.textContent = '订阅详情与剧集选择';
+      if (modalBody) modalBody.innerHTML = '<div class="rp-empty"><strong>加载中...</strong>正在获取海报、Emby 入库进度、多季列表与下载记录</div>';
+      openModal('sub-detail-modal');
+      const seq = nextReqSeq('subDetail');
+      try {
+        const data = await api(`/api/v1/subscriptions/${id}/detail`);
+        if (!isLatestReq('subDetail', seq)) return;
+        state.subDetail = data || null;
+        const sub = data?.subscription || {};
+        const seasons = Array.isArray(data?.seasons) ? data.seasons : [];
+        let targetSeason = Number(preferredSeason || sub.season || (seasons[0]?.season) || 1);
+        if (seasons.length > 0 && !seasons.some(s => Number(s.season) === targetSeason)) {
+          targetSeason = Number(seasons[0].season || 1);
+        }
+        initDetailSeasonSelection(targetSeason);
+        renderSubDetailModal();
+      } catch (e) {
+        if (!isLatestReq('subDetail', seq)) return;
+        if (modalBody) modalBody.innerHTML = `<div class="rp-empty"><strong>加载详情失败</strong>${esc(e.message || String(e))}</div>`;
+        reportErr('加载订阅详情失败', e);
+      }
+    }
+    function getDetailSeasonObj(seasonNum) {
+      const seasons = Array.isArray(state.subDetail?.seasons) ? state.subDetail.seasons : [];
+      return seasons.find(x => Number(x.season) === Number(seasonNum)) || null;
+    }
+    function initDetailSeasonSelection(seasonNum) {
+      state.subDetailSeason = Number(seasonNum || 1);
+      const ov = getDetailSeasonObj(state.subDetailSeason);
+      const sub = state.subDetail?.subscription || {};
+      const related = Array.isArray(state.subDetail?.related_subscriptions) ? state.subDetail.related_subscriptions : [];
+      const seasonSub = ov && ov.subscription_id ? (related.find(x => Number(x.id) === Number(ov.subscription_id)) || (Number(sub.id) === Number(ov.subscription_id) ? sub : null)) : null;
+
+      let total = Number(ov?.episode_count || seasonSub?.total_episodes || 0);
+      if (total <= 0 && Array.isArray(ov?.missing_episodes) && ov.missing_episodes.length > 0) {
+        total = Math.max(...ov.missing_episodes);
+      }
+      if (total <= 0 && Array.isArray(ov?.emby_episodes) && ov.emby_episodes.length > 0) {
+        total = Math.max(...ov.emby_episodes);
+      }
+      state.subDetailTotalEps = total;
+      state.subDetailStartEp = Math.max(1, Number(seasonSub?.start_episode || 1));
+
+      const selected = {};
+      const embySet = new Set(Array.isArray(ov?.emby_episodes) ? ov.emby_episodes : []);
+      if (seasonSub && Array.isArray(seasonSub.missing_episodes) && seasonSub.missing_episodes.length > 0) {
+        seasonSub.missing_episodes.forEach(ep => { if (ep > 0) selected[ep] = true; });
+      } else if (total > 0) {
+        // Default select all episodes not yet in Emby (from start_episode).
+        for (let ep = state.subDetailStartEp; ep <= total; ep++) {
+          if (!embySet.has(ep)) selected[ep] = true;
+        }
+      }
+      state.subDetailSelectedEps = selected;
+    }
+    function selectDetailSeason(seasonNum) {
+      initDetailSeasonSelection(seasonNum);
+      renderSubDetailModal();
+    }
+    function promptAddDetailSeason() {
+      if (!state.subDetail) return;
+      const seasons = Array.isArray(state.subDetail.seasons) ? state.subDetail.seasons : [];
+      const nextDefault = seasons.length > 0 ? Math.max(...seasons.map(x => Number(x.season || 0))) + 1 : 2;
+      const raw = prompt('输入要添加或切换的季数（例如：2、3、6、7）：', String(nextDefault));
+      if (raw === null) return;
+      const sn = Math.trunc(Number(String(raw).trim()));
+      if (!sn || sn < 1 || sn > 99) return toast('请输入 1~99 之间的有效季数', 'warn');
+      if (!seasons.some(x => Number(x.season) === sn)) {
+        seasons.push({ season: sn, name: `第 ${sn} 季`, episode_count: 12, source: 'manual' });
+        seasons.sort((a, b) => Number(a.season) - Number(b.season));
+        state.subDetail.seasons = seasons;
+      }
+      selectDetailSeason(sn);
+    }
+    function toggleDetailEpisode(ep) {
+      ep = Math.trunc(Number(ep));
+      if (ep <= 0) return;
+      if (state.subDetailSelectedEps[ep]) delete state.subDetailSelectedEps[ep];
+      else state.subDetailSelectedEps[ep] = true;
+      renderSubDetailModal();
+    }
+    function onDetailSeasonTotalChange(val, kind) {
+      const prevTotal = Number(state.subDetailTotalEps || 0);
+      let nextTotal = prevTotal;
+      let nextStart = Number(state.subDetailStartEp || 1);
+      if (kind === 'total') {
+        nextTotal = Math.max(0, Math.min(2000, Math.trunc(Number(val || 0))));
+      } else if (kind === 'start') {
+        nextStart = Math.max(1, Math.min(2000, Math.trunc(Number(val || 1))));
+      }
+      state.subDetailTotalEps = nextTotal;
+      state.subDetailStartEp = nextStart;
+      const ov = getDetailSeasonObj(state.subDetailSeason);
+      const embySet = new Set(Array.isArray(ov?.emby_episodes) ? ov.emby_episodes : []);
+      if (nextTotal > prevTotal) {
+        const from = Math.max(nextStart, prevTotal + 1);
+        for (let ep = from; ep <= nextTotal; ep++) {
+          if (!embySet.has(ep)) state.subDetailSelectedEps[ep] = true;
+        }
+      } else if (nextTotal > 0 && nextTotal < prevTotal) {
+        Object.keys(state.subDetailSelectedEps).forEach(k => {
+          if (Number(k) > nextTotal) delete state.subDetailSelectedEps[k];
+        });
+      }
+      renderSubDetailModal();
+    }
+    function detailEpQuickSelect(mode) {
+      const ov = getDetailSeasonObj(state.subDetailSeason);
+      let total = Number(state.subDetailTotalEps || 0);
+      if (total <= 0) {
+        total = 12;
+        state.subDetailTotalEps = 12;
+      }
+      const start = Math.max(1, Number(state.subDetailStartEp || 1));
+      const embySet = new Set(Array.isArray(ov?.emby_episodes) ? ov.emby_episodes : []);
+      const next = {};
+      if (mode === 'all') {
+        for (let ep = start; ep <= total; ep++) next[ep] = true;
+      } else if (mode === 'missing') {
+        for (let ep = start; ep <= total; ep++) {
+          if (!embySet.has(ep)) next[ep] = true;
+        }
+      }
+      state.subDetailSelectedEps = next;
+      renderSubDetailModal();
+    }
+    function getSelectedDetailEpisodesSorted() {
+      return Object.keys(state.subDetailSelectedEps || {})
+        .filter(k => state.subDetailSelectedEps[k])
+        .map(k => Math.trunc(Number(k)))
+        .filter(n => n > 0)
+        .sort((a, b) => a - b);
+    }
+    function renderSubDetailModal() {
+      const body = document.getElementById('sub-detail-body');
+      const titleEl = document.getElementById('sub-detail-modal-title');
+      const d = state.subDetail;
+      if (!body || !d || !d.subscription) return;
+      const sub = d.subscription;
+      const isSeries = sub.media_type === 'tv' || sub.media_type === 'anime';
+      const [c1, c2] = posterPaletteFor(sub.title);
+      if (titleEl) titleEl.textContent = `${sub.title}${sub.year ? ' (' + sub.year + ')' : ''}`;
+
+      const embyTag = d.emby_matched
+        ? `<span class="rp-tag ok">Emby 已入库${d.emby_library_name ? ' · ' + esc(d.emby_library_name) : ''}${isSeries ? ' · 共 ' + (d.emby_total_episodes || 0) + ' 集' : ''}</span>`
+        : '<span class="rp-tag warn">Emby 暂未检测到此片</span>';
+      const ratingTag = d.rating > 0 ? `<span class="rp-tag warn">★ ${esc(d.rating)}</span>` : '';
+      const pauseLabel = sub.state === 'paused' ? '恢复追更' : '暂停订阅';
+
+      let seasonsHtml = '';
+      if (isSeries) {
+        const seasons = Array.isArray(d.seasons) ? d.seasons : [];
+        const ov = getDetailSeasonObj(state.subDetailSeason) || { season: state.subDetailSeason, name: `第 ${state.subDetailSeason} 季`, episode_count: state.subDetailTotalEps };
+        const related = Array.isArray(d.related_subscriptions) ? d.related_subscriptions : [];
+        const seasonSub = ov.subscription_id ? (related.find(x => Number(x.id) === Number(ov.subscription_id)) || (Number(sub.id) === Number(ov.subscription_id) ? sub : null)) : null;
+
+        const tabsHtml = seasons.map(sObj => {
+          const active = Number(sObj.season) === Number(state.subDetailSeason);
+          const dotCls = sObj.subscription_state === 'completed' ? 'sub-done' : (sObj.subscription_state === 'active' ? 'sub-active' : '');
+          const metaTxt = sObj.year ? ` (${sObj.year})` : '';
+          const tagTxt = sObj.subscription_state === 'completed' ? ' · 已完' : (sObj.subscription_state === 'active' ? ' · 追更' : '');
+          return `<button type="button" class="sub-season-tab${active ? ' active' : ''}" onclick="selectDetailSeason(${sObj.season})"><span class="s-dot ${dotCls}"></span>第 ${sObj.season} 季${esc(metaTxt)}${esc(tagTxt)}</button>`;
+        }).join('') + `<button type="button" class="sub-season-tab" onclick="promptAddDetailSeason()">+ 其他季</button>`;
+
+        const embySet = new Set(Array.isArray(ov.emby_episodes) ? ov.emby_episodes : []);
+        const inflightSet = new Set(Array.isArray(ov.in_flight_episodes) ? ov.in_flight_episodes : []);
+        const total = Math.max(0, Number(state.subDetailTotalEps || 0));
+        const selectedEps = getSelectedDetailEpisodesSorted();
+
+        let epGridHtml = '';
+        if (total > 0) {
+          const chips = [];
+          for (let ep = 1; ep <= total; ep++) {
+            const inEmby = embySet.has(ep);
+            const inFlight = ov.in_flight_full_pack || inflightSet.has(ep);
+            const isSel = !!state.subDetailSelectedEps[ep];
+            const cls = ['ep-chip'];
+            if (inEmby) cls.push('emby');
+            else if (inFlight) cls.push('inflight');
+            if (isSel) cls.push('selected');
+            const tip = `第 ${ep} 集${inEmby ? ' · Emby已入库' : ''}${inFlight ? ' · 下载/待整理中' : ''}${isSel ? ' · 已勾选订阅' : ' · 点击勾选'}`;
+            chips.push(`<button type="button" class="${cls.join(' ')}" title="${esc(tip)}" onclick="toggleDetailEpisode(${ep})">${inEmby && !isSel ? '✓' : ''}E${String(ep).padStart(2, '0')}</button>`);
+          }
+          epGridHtml = `<div class="sub-ep-grid">${chips.join('')}</div>`;
+        } else {
+          epGridHtml = `<div class="rp-empty" style="padding:16px 10px;"><strong>尚未设定本季总集数（当前为连载整季追更模式）</strong>可在上方输入本季总集数（如 12 或 24）即可按单集自由勾选订阅</div>`;
+        }
+
+        const seasonStatusBadge = seasonSub
+          ? `${subSearchBadge(seasonSub)} <span class="rp-label">订阅 #${seasonSub.id}</span>`
+          : '<span class="rp-tag">本季尚未订阅</span>';
+        const seasonActionBtns = seasonSub
+          ? `<button class="rp-btn sm accent" onclick="saveDetailSeasonEpisodes()">保存第 ${ov.season} 季选集 (${selectedEps.length} 集)</button>
+             <button class="rp-btn sm positive" onclick="openSubSearchModal(${seasonSub.id})">🔍 搜第 ${ov.season} 季种子</button>`
+          : `<button class="rp-btn sm accent" onclick="subscribeDetailSeason(false)">订阅第 ${ov.season} 季${selectedEps.length > 0 ? ` (${selectedEps.length} 集)` : ' (整季)'}</button>
+             <button class="rp-btn sm positive" onclick="subscribeDetailSeason(true)">订阅并立即搜种</button>`;
+
+        seasonsHtml = `<div style="display:flex;flex-direction:column;gap:10px;">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:14px;">季数与单集订阅选择</strong>
+            <span class="rp-label">可切换不同季数，点击集数方块勾选需要下载追更的集数</span>
+          </div>
+          <div class="sub-season-strip">${tabsHtml}</div>
+          <div class="sub-season-panel">
+            <div class="rp-row" style="min-height:0;">
+              <div class="rp-cluster">
+                <strong>第 ${ov.season} 季${ov.year ? ` (${esc(ov.year)})` : ''}</strong>
+                ${seasonStatusBadge}
+                ${embySet.size > 0 ? `<span class="rp-tag ok">Emby 已有 ${embySet.size} 集</span>` : ''}
+              </div>
+              <div class="rp-cluster">
+                <label class="rp-label">总集数</label>
+                <input type="number" value="${total}" min="0" max="2000" step="1" style="width:76px;height:28px;" onchange="onDetailSeasonTotalChange(this.value, 'total')" />
+                <label class="rp-label">起始集</label>
+                <input type="number" value="${state.subDetailStartEp}" min="1" max="2000" step="1" style="width:68px;height:28px;" onchange="onDetailSeasonTotalChange(this.value, 'start')" />
+              </div>
+            </div>
+            <div class="rp-row" style="min-height:0;">
+              <div class="sub-ep-legend">
+                <span><i class="sub-ep-swatch emby"></i>Emby 已入库</span>
+                <span><i class="sub-ep-swatch selected"></i>已勾选订阅</span>
+                <span><i class="sub-ep-swatch inflight"></i>下载 / 待整理</span>
+                <span><i class="sub-ep-swatch"></i>未勾选</span>
+              </div>
+              <div class="rp-cluster" style="gap:4px;">
+                <button type="button" class="rp-btn sm" onclick="detailEpQuickSelect('missing')">全选缺失</button>
+                <button type="button" class="rp-btn sm" onclick="detailEpQuickSelect('all')">全选本季</button>
+                <button type="button" class="rp-btn sm quiet" onclick="detailEpQuickSelect('none')">清空</button>
+              </div>
+            </div>
+            ${epGridHtml}
+            <div class="rp-row" style="min-height:0;padding-top:4px;border-top:1px solid var(--rp-line);">
+              <span class="rp-label">${total > 0 ? `已选中 ${selectedEps.length} / ${total} 集` : '连载追更模式（未限定总集数）'}</span>
+              <div class="rp-cluster">${seasonActionBtns}</div>
+            </div>
+          </div>
+        </div>`;
+      }
+
+      const dls = Array.isArray(d.downloads) ? d.downloads : [];
+      const hasPendingOrganize = dls.some(x => x.status === 'completed' || (x.organize_error && !x.organized));
+      let dlHtml = '';
+      if (dls.length > 0) {
+        dlHtml = `<div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:14px;">下载与入库 Emby 链路记录 (${dls.length})</strong>
+            ${hasPendingOrganize ? '<button class="rp-btn sm positive" onclick="triggerOrganizeFromDetail()">立即整理入库 Emby</button>' : ''}
+          </div>
+          <div class="rp-table-wrap">
+            <table>
+              <thead><tr><th>季集 / 种子标题</th><th style="width:120px;">状态</th><th style="width:150px;">时间</th></tr></thead>
+              <tbody>${dls.map(rec => {
+                let badge = '<span class="rp-tag ok">已入库 Emby</span>';
+                if (rec.status === 'downloading') {
+                  const pct = Math.min(100, Math.max(0, Number(rec.progress || 0) * 100)).toFixed(0);
+                  badge = `<span class="rp-tag accent">下载中 ${pct}%</span>`;
+                } else if (rec.status === 'completed') {
+                  badge = '<span class="rp-tag warn">已下载待整理</span>';
+                }
+                const errLine = rec.organize_error ? `<div class="rp-label" style="color:var(--rp-negative);margin-top:2px;">整理说明: ${esc(rec.organize_error)}</div>` : '';
+                return `<tr>
+                  <td><div><span class="rp-tag">${esc(rec.episodes || (rec.season > 0 ? 'S' + String(rec.season).padStart(2, '0') : '影片'))}</span> <strong>${esc(rec.torrent_title || rec.note || '-')}</strong></div>${rec.torrent_size > 0 ? `<span class="rp-label rp-mono">${fmtBytes(rec.torrent_size)}</span>` : ''}${errLine}</td>
+                  <td>${badge}</td>
+                  <td class="rp-mono rp-label">${fmtTime(pickValidTime(rec.completed_at, rec.downloaded_at))}</td>
+                </tr>`;
+              }).join('')}</tbody>
+            </table>
+          </div>
+        </div>`;
+      } else {
+        dlHtml = `<div class="rp-label" style="padding:10px 12px;border-radius:var(--rp-r-md);background:var(--rp-base);border:1px solid var(--rp-line);">暂无下载推送记录，可点击上方「搜种选种」查看 M-Team 候选资源。</div>`;
+      }
+
+      body.innerHTML = `<div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="sub-detail-hero">
+          <div class="sub-detail-poster">
+            <div class="sub-poster-fallback" style="--poster-c1:${c1};--poster-c2:${c2};padding:10px;">
+              <div class="sub-poster-fallback-mark" style="margin-top:8px;">${esc(mediaTypeLabel(sub.media_type))}</div>
+              <div class="sub-poster-fallback-title" style="font-size:15px;">${esc(sub.title)}</div>
+            </div>
+            <img class="sub-poster-img" src="${esc(subPosterSrc(sub.id))}" alt="${esc(sub.title)}" onerror="handlePosterImgError(this)" />
+          </div>
+          <div class="sub-detail-meta">
+            <div class="rp-cluster" style="gap:6px;">
+              <span class="rp-tag accent">${esc(mediaTypeLabel(sub.media_type))}${isSeries && sub.season > 0 ? ' · S' + String(sub.season).padStart(2, '0') : ''}</span>
+              ${subSearchBadge(sub)}
+              ${embyTag}
+              ${ratingTag}
+              <span class="rp-tag">${esc(sub.source || 'manual')}</span>
+            </div>
+            ${sub.original_title ? `<div class="rp-label">原名：${esc(sub.original_title)}</div>` : ''}
+            ${d.overview ? `<div class="sub-detail-overview" title="${esc(d.overview)}">${esc(d.overview)}</div>` : ''}
+            <div class="rp-label">规则：${esc(sub.resolution || '不限分辨率')} / ${esc(sub.quality || '不限画质')}${sub.prefer_free ? ' · Free优先' : ''}${sub.search_keyword ? ` · 关键词: ${esc(sub.search_keyword)}` : ''}${sub.last_search_message ? ` · ${esc(sub.last_search_message)}` : ''}</div>
+            <div class="rp-cluster" style="margin-top:4px;">
+              <button class="rp-btn sm accent" onclick="openSubSearchModal(${sub.id})">🔍 交互式搜种选种</button>
+              <button class="rp-btn sm" onclick="openSubModalFromDetail(${sub.id})">编辑规则</button>
+              <button class="rp-btn sm" onclick="toggleSubStateFromDetail()">${pauseLabel}</button>
+              <button class="rp-btn sm negative" onclick="deleteSubFromDetail(${sub.id})">删除</button>
+            </div>
+          </div>
+        </div>
+        ${seasonsHtml}
+        ${dlHtml}
+      </div>`;
+    }
+    function openSubModalFromDetail(id) {
+      closeModal('sub-detail-modal');
+      openSubModal(id);
+    }
+    async function deleteSubFromDetail(id) {
+      if (!confirm(`确定删除订阅 #${id} 吗？`)) return;
+      try {
+        await api(`/api/v1/subscriptions/${id}`, { method: 'DELETE' });
+        toast(`已删除订阅 #${id}`);
+        closeModal('sub-detail-modal');
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+      } catch (e) { reportErr('删除失败', e); }
+    }
+    async function toggleSubStateFromDetail() {
+      const sub = state.subDetail?.subscription;
+      if (!sub || !sub.id) return;
+      const nextState = sub.state === 'paused' ? 'active' : 'paused';
+      try {
+        await api(`/api/v1/subscriptions/${sub.id}`, { method: 'PUT', body: { state: nextState } });
+        toast(nextState === 'paused' ? '已暂停订阅' : '已恢复追更');
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        openSubDetailModal(sub.id, state.subDetailSeason);
+      } catch (e) { reportErr('更新状态失败', e); }
+    }
+    async function saveDetailSeasonEpisodes() {
+      const ov = getDetailSeasonObj(state.subDetailSeason);
+      if (!ov || !ov.subscription_id) return subscribeDetailSeason(false);
+      const selected = getSelectedDetailEpisodesSorted();
+      const total = Math.max(0, Number(state.subDetailTotalEps || 0));
+      const start = Math.max(1, Number(state.subDetailStartEp || 1));
+      try {
+        await api(`/api/v1/subscriptions/${ov.subscription_id}`, {
+          method: 'PUT',
+          body: {
+            season: Number(ov.season),
+            total_episodes: total,
+            start_episode: start,
+            missing_episodes: selected,
+            state: 'active'
+          }
+        });
+        toast(`已保存第 ${ov.season} 季选集设置（共选 ${selected.length} 集）`);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        openSubDetailModal(ov.subscription_id, ov.season);
+      } catch (e) { reportErr('保存选集失败', e); }
+    }
+    async function subscribeDetailSeason(andSearch = false) {
+      const base = state.subDetail?.subscription;
+      if (!base) return;
+      const ov = getDetailSeasonObj(state.subDetailSeason) || { season: state.subDetailSeason };
+      const selected = getSelectedDetailEpisodesSorted();
+      const total = Math.max(0, Number(state.subDetailTotalEps || ov.episode_count || 0));
+      const start = Math.max(1, Number(state.subDetailStartEp || 1));
+      try {
+        const created = await api('/api/v1/subscriptions', {
+          method: 'POST',
+          body: {
+            title: base.title,
+            original_title: base.original_title || '',
+            year: ov.year || base.year || '',
+            media_type: base.media_type === 'movie' ? 'tv' : base.media_type,
+            douban_id: ov.douban_id || '',
+            tmdb_id: base.tmdb_id || '',
+            imdb_id: base.imdb_id || '',
+            season: Number(ov.season),
+            total_episodes: total,
+            start_episode: start,
+            missing_episodes: selected,
+            resolution: base.resolution || '',
+            quality: base.quality || '',
+            include_regex: base.include_regex || '',
+            exclude_regex: base.exclude_regex || '',
+            prefer_free: !!base.prefer_free,
+            poster_url: ov.poster_url || base.poster_url || '',
+            source: 'manual',
+            state: 'active'
+          }
+        });
+        toast(`已新增订阅：${base.title} 第 ${ov.season} 季`);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+        if (andSearch && created && created.id) {
+          closeModal('sub-detail-modal');
+          openSubSearchModal(created.id);
+        } else if (created && created.id) {
+          openSubDetailModal(created.id, ov.season);
+        }
+      } catch (e) { reportErr('新增季订阅失败', e); }
+    }
+    async function triggerOrganizeFromDetail() {
+      const subId = state.subDetail?.subscription?.id;
+      try {
+        toast('正在触发 qB 已完成下载整理入库 Emby...');
+        const res = (await api('/api/v1/organizer/sync-qb', { method: 'POST', body: { dry_run: false } })) || {};
+        toast(`整理完成：入库 ${res.organized || 0}，跳过 ${res.skipped || 0}，失败 ${res.failed || 0}`);
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+        if (subId) openSubDetailModal(subId, state.subDetailSeason);
+      } catch (e) { reportErr('整理入库失败', e); }
+    }
+
+    // --- Interactive Subscription Search & Pick Workbench Modal ---
+    function findCachedSubscriptionById(id) {
+      return (state.subscriptions || []).find(x => Number(x.id) === Number(id)) ||
+        (state.completedSubscriptions || []).find(x => Number(x.id) === Number(id)) ||
+        (state.subUnavailable?.items || []).find(x => Number(x.id) === Number(id)) ||
+        (state.subDetail && Number(state.subDetail.subscription?.id) === Number(id) ? state.subDetail.subscription : null) ||
+        null;
+    }
+    async function openSubSearchModal(id, seasonOverride = 0) {
+      closeModal('sub-detail-modal');
+      state.subSearchSubId = Number(id);
+      state.subSearchData = null;
+      state.subSearchFilter = 'all';
+      state.subSearchSelected = {};
+      state.subSearchPushed = [];
+      const cached = findCachedSubscriptionById(id);
+      const isSeries = cached && (cached.media_type === 'tv' || cached.media_type === 'anime');
+      const titleEl = document.getElementById('sub-search-modal-title');
+      const metaEl = document.getElementById('sub-search-modal-meta');
+      if (titleEl) titleEl.textContent = cached ? `交互式搜种 · ${cached.title}${isSeries && cached.season > 0 ? ' S' + String(cached.season).padStart(2, '0') : ''}` : `交互式搜种 · 订阅 #${id}`;
+      if (metaEl) metaEl.textContent = '先预览 M-Team 全部候选种子与匹配原因，再自行决定下载哪些种子';
+      setV('sub-search-kw-input', cached?.search_keyword || '');
+      const seasonInp = document.getElementById('sub-search-season-input');
+      if (seasonInp) {
+        seasonInp.style.display = (!cached || isSeries) ? '' : 'none';
+        seasonInp.value = seasonOverride > 0 ? String(seasonOverride) : (cached?.season > 0 ? String(cached.season) : '');
+      }
+      renderSubSearchPushed();
+      setSubSearchFilter('all');
+      openModal('sub-search-modal');
+      await runSubPreviewSearch(false);
+    }
+    async function runSubPreviewSearch(useAI = false) {
+      const subId = Number(state.subSearchSubId || 0);
+      if (!subId) return;
+      const seq = nextReqSeq('subPreviewSearch');
+      const tbody = document.getElementById('sub-search-cands-body');
+      const summaryEl = document.getElementById('sub-search-summary');
+      const runBtn = document.getElementById('sub-search-run-btn');
+      const aiBtn = document.getElementById('sub-search-ai-btn');
+      const kw = document.getElementById('sub-search-kw-input')?.value.trim() || '';
+      const seasonRaw = Math.trunc(Number(document.getElementById('sub-search-season-input')?.value || 0));
+      if (runBtn) runBtn.disabled = true;
+      if (aiBtn) aiBtn.disabled = true;
+      if (summaryEl) summaryEl.textContent = useAI ? '正在搜索 M-Team 并调用 AI 核验候选...' : '正在 M-Team 检索候选种子...';
+      if (tbody) tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>正在搜索 M-Team 候选资源...</strong>不会自动下载任何种子，请稍候</div></td></tr>';
+      try {
+        const res = await api(`/api/v1/subscriptions/${subId}/preview-search`, {
+          method: 'POST',
+          body: { keyword: kw, season: seasonRaw > 0 ? seasonRaw : 0, use_ai_verify: !!useAI }
+        });
+        if (!isLatestReq('subPreviewSearch', seq)) return;
+        state.subSearchData = res || { candidates: [] };
+        state.subSearchSelected = {};
+        const cands = Array.isArray(state.subSearchData.candidates) ? state.subSearchData.candidates : [];
+        // Pre-select recommended fresh candidates so user sees exact picks and can adjust before downloading.
+        cands.forEach((c, idx) => {
+          if (c.recommended && !c.already_downloaded) state.subSearchSelected[idx] = true;
+        });
+        const titleEl = document.getElementById('sub-search-modal-title');
+        const metaEl = document.getElementById('sub-search-modal-meta');
+        const isSeries = res.media_type === 'tv' || res.media_type === 'anime';
+        if (titleEl && res.title) {
+          titleEl.textContent = `交互式搜种 · ${res.title}${isSeries && res.season > 0 ? ' S' + String(res.season).padStart(2, '0') : ''}`;
+        }
+        if (metaEl) {
+          const kwStr = Array.isArray(res.keywords_used) && res.keywords_used.length > 0 ? res.keywords_used.join(' / ') : '-';
+          const missStr = Array.isArray(res.missing_episodes) && res.missing_episodes.length > 0 ? ` · 当前缺 ${res.missing_episodes.length} 集` : (res.emby_already_complete ? ' · Emby 已齐全' : '');
+          metaEl.textContent = `已搜索关键词：${kwStr}${missStr}`;
+        }
+        updateSubSearchFilterCounts();
+        renderSubSearchCandidates();
+      } catch (e) {
+        if (!isLatestReq('subPreviewSearch', seq)) return;
+        if (summaryEl) summaryEl.textContent = `搜索失败：${e.message || e}`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="4"><div class="rp-empty"><strong>搜索 M-Team 失败</strong>${esc(e.message || String(e))}</div></td></tr>`;
+        reportErr('搜种预览失败', e);
+      } finally {
+        if (runBtn) runBtn.disabled = false;
+        if (aiBtn) aiBtn.disabled = false;
+      }
+    }
+    function updateSubSearchFilterCounts() {
+      const cands = Array.isArray(state.subSearchData?.candidates) ? state.subSearchData.candidates : [];
+      const counts = {
+        all: cands.length,
+        recommended: cands.filter(c => c.recommended).length,
+        matched: cands.filter(c => c.matched).length,
+        unmatched: cands.filter(c => !c.matched).length,
+        downloaded: cands.filter(c => c.already_downloaded).length
+      };
+      const labels = { all: '全部', recommended: '推荐', matched: '符合规则', unmatched: '未命中规则', downloaded: '已推送过' };
+      const bar = document.getElementById('sub-search-filter-bar');
+      if (bar) {
+        bar.querySelectorAll('.sub-filter-pill').forEach(btn => {
+          const k = btn.dataset?.sf;
+          if (k && labels[k]) {
+            btn.textContent = `${labels[k]} (${counts[k] || 0})`;
+            btn.classList.toggle('active', state.subSearchFilter === k);
+          }
+        });
+      }
+    }
+    function setSubSearchFilter(filter) {
+      state.subSearchFilter = filter || 'all';
+      updateSubSearchFilterCounts();
+      renderSubSearchCandidates();
+    }
+    function getFilteredSubSearchEntries() {
+      const cands = Array.isArray(state.subSearchData?.candidates) ? state.subSearchData.candidates : [];
+      const f = state.subSearchFilter || 'all';
+      const out = [];
+      cands.forEach((c, idx) => {
+        if (f === 'recommended' && !c.recommended) return;
+        if (f === 'matched' && !c.matched) return;
+        if (f === 'unmatched' && c.matched) return;
+        if (f === 'downloaded' && !c.already_downloaded) return;
+        out.push({ c, idx });
+      });
+      return out;
+    }
+    function renderSubSearchCandidates() {
+      const tbody = document.getElementById('sub-search-cands-body');
+      const summaryEl = document.getElementById('sub-search-summary');
+      const d = state.subSearchData;
+      if (!tbody) return;
+      if (!d) return;
+      if (summaryEl) summaryEl.textContent = d.message || `共 ${d.total_candidates || 0} 条候选`;
+      const entries = getFilteredSubSearchEntries();
+      if (entries.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4"><div class="rp-empty"><strong>当前筛选下无候选种子</strong>可切换到「全部」或修改上方关键词重新搜索</div></td></tr>';
+        updateSubSearchSelectionUI();
+        return;
+      }
+      const pushedIds = new Set((state.subSearchPushed || []).filter(x => x.status === 'submitted').map(x => String(x.torrent_id || '')));
+      tbody.innerHTML = entries.map(({ c, idx }) => {
+        const t = c.torrent || {};
+        const checked = !!state.subSearchSelected[idx];
+        const justPushed = t.id && pushedIds.has(String(t.id));
+        const badges = [];
+        if (c.recommended) badges.push('<span class="rp-tag accent">★ 推荐下载</span>');
+        else if (c.matched) badges.push('<span class="rp-tag ok">✓ 符合规则</span>');
+        else badges.push('<span class="rp-tag warn">已过滤</span>');
+        if (c.episodes_label) badges.push(`<span class="rp-tag">${esc(c.episodes_label)}</span>`);
+        if (Array.isArray(c.covered_missing) && c.covered_missing.length > 0) {
+          badges.push(`<span class="rp-tag ok">覆盖缺集 ${c.covered_missing.length} 集</span>`);
+        }
+        if (justPushed) {
+          badges.push('<span class="rp-tag ok">✓ 本次已开始下载</span>');
+        } else if (c.already_downloaded) {
+          const dsMap = { downloading: '下载中', completed: '已下载待整理', organized: '已入库 Emby' };
+          badges.push(`<span class="rp-tag iris">曾推送 (${esc(dsMap[c.download_status] || c.download_status || '已记录')})</span>`);
+        }
+        if (t.double_free) badges.push('<span class="rp-tag ok">2xFree</span>');
+        else if (t.free) badges.push('<span class="rp-tag ok">Free</span>');
+        else if (t.discount && t.discount !== 'NORMAL') badges.push(`<span class="rp-tag warn">${esc(t.discount)}</span>`);
+        if (t.hr) badges.push('<span class="rp-tag err">H&R</span>');
+
+        const reasons = [];
+        if (c.ai_verdict) {
+          const av = c.ai_verdict;
+          reasons.push(`<span class="sub-reason-chip ${av.match ? 'ai-ok' : 'ai-err'}">AI ${av.match ? '通过' : '拦截'}：${esc(av.reason || '')}</span>`);
+        }
+        if (Array.isArray(c.reject_reasons)) {
+          c.reject_reasons.forEach(r => reasons.push(`<span class="sub-reason-chip">${esc(r)}</span>`));
+        }
+
+        const titleHtml = t.page_url
+          ? `<a class="sub-cand-title" href="${esc(t.page_url)}" target="_blank" rel="noopener">${esc(t.title)}</a>`
+          : `<span class="sub-cand-title">${esc(t.title)}</span>`;
+        const btnLabel = justPushed ? '已推送' : (c.already_downloaded ? '再次下载' : '下载此种');
+        const btnCls = justPushed ? 'rp-btn sm' : (c.recommended ? 'rp-btn sm accent' : 'rp-btn sm positive');
+        return `<tr>
+          <td><input type="checkbox" class="rp-check" ${checked ? 'checked' : ''} onchange="toggleSubSearchCand(${idx}, this.checked)" /></td>
+          <td>
+            <div>${titleHtml}</div>
+            ${t.small_descr ? `<div class="rp-label" style="margin-top:2px;word-break:break-word;">${esc(t.small_descr)}</div>` : ''}
+            <div class="rp-cluster" style="gap:4px;margin-top:5px;">${badges.join('')}</div>
+            ${reasons.length > 0 ? `<div class="sub-cand-reasons">${reasons.join('')}</div>` : ''}
+          </td>
+          <td>
+            <div class="rp-mono" style="font-weight:600;">${fmtBytes(t.size)}</div>
+            <div class="rp-label rp-mono">做种 ${t.seeders || 0} / 下载 ${t.leechers || 0}</div>
+          </td>
+          <td><button class="${btnCls}" ${justPushed ? 'disabled' : ''} onclick="downloadSubSearchCandByIdx(${idx}, this)">${btnLabel}</button></td>
+        </tr>`;
+      }).join('');
+      updateSubSearchSelectionUI();
+    }
+    function toggleSubSearchCand(idx, checked) {
+      if (checked) state.subSearchSelected[idx] = true;
+      else delete state.subSearchSelected[idx];
+      updateSubSearchSelectionUI();
+    }
+    function toggleSubSearchSelectAll(checked) {
+      const entries = getFilteredSubSearchEntries();
+      entries.forEach(({ idx }) => {
+        if (checked) state.subSearchSelected[idx] = true;
+        else delete state.subSearchSelected[idx];
+      });
+      renderSubSearchCandidates();
+    }
+    function updateSubSearchSelectionUI() {
+      const cands = Array.isArray(state.subSearchData?.candidates) ? state.subSearchData.candidates : [];
+      const selectedIdxs = Object.keys(state.subSearchSelected || {}).filter(k => state.subSearchSelected[k]).map(Number);
+      let totalSize = 0;
+      selectedIdxs.forEach(i => { totalSize += Number(cands[i]?.torrent?.size || 0); });
+      const infoEl = document.getElementById('sub-search-sel-info');
+      const dlBtn = document.getElementById('sub-search-dl-btn');
+      const checkAll = document.getElementById('sub-search-check-all');
+      if (infoEl) {
+        infoEl.textContent = selectedIdxs.length > 0
+          ? `已勾选 ${selectedIdxs.length} 个种子 · 合计 ${fmtBytes(totalSize)}`
+          : '勾选需要的种子后点击「下载已选种子」，或直接点击单行「下载此种」';
+      }
+      if (dlBtn) {
+        dlBtn.disabled = selectedIdxs.length === 0;
+        dlBtn.textContent = selectedIdxs.length > 0 ? `下载已选种子 (${selectedIdxs.length})` : '下载已选种子';
+      }
+      if (checkAll) {
+        const visible = getFilteredSubSearchEntries();
+        checkAll.checked = visible.length > 0 && visible.every(({ idx }) => !!state.subSearchSelected[idx]);
+      }
+    }
+    function renderSubSearchPushed() {
+      const box = document.getElementById('sub-search-pushed-box');
+      const titleEl = document.getElementById('sub-search-pushed-title');
+      const listEl = document.getElementById('sub-search-pushed-list');
+      const items = Array.isArray(state.subSearchPushed) ? state.subSearchPushed : [];
+      if (!box || !listEl) return;
+      if (items.length === 0) {
+        box.classList.remove('show');
+        listEl.innerHTML = '';
+        return;
+      }
+      const okCnt = items.filter(x => x.status === 'submitted').length;
+      if (titleEl) titleEl.textContent = `已推送至 qBittorrent 开始下载（成功 ${okCnt} / 共 ${items.length}）`;
+      listEl.innerHTML = items.map(it => {
+        const isOk = it.status === 'submitted';
+        return `<div class="sub-search-pushed-item">
+          <div style="min-width:0;">
+            <strong>${esc(it.torrent_title || it.torrent_id || '-')}</strong>
+            <div class="rp-label">${it.episodes ? esc(it.episodes) + ' · ' : ''}${it.torrent_size > 0 ? fmtBytes(it.torrent_size) + ' · ' : ''}${isOk ? '已加入 qBittorrent 队列，完成后将自动整理入库 Emby' : esc(it.error || '推送失败')}</div>
+          </div>
+          <span class="rp-tag ${isOk ? 'ok' : 'err'}">${isOk ? '✓ 开始下载' : '✕ 失败'}</span>
+        </div>`;
+      }).join('');
+      box.classList.add('show');
+    }
+    async function submitSelectedSubTorrents(torrents, btn) {
+      const subId = Number(state.subSearchSubId || 0);
+      if (!subId || !Array.isArray(torrents) || torrents.length === 0) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = (await api(`/api/v1/subscriptions/${subId}/download-torrents`, {
+          method: 'POST',
+          body: { torrents }
+        })) || {};
+        const items = Array.isArray(res.items) ? res.items : [];
+        state.subSearchPushed = items.concat(state.subSearchPushed || []);
+        // Mark submitted torrents as already_downloaded in current preview data.
+        const cands = Array.isArray(state.subSearchData?.candidates) ? state.subSearchData.candidates : [];
+        items.forEach(it => {
+          if (it.status !== 'submitted') return;
+          cands.forEach((c, idx) => {
+            if (c.torrent && String(c.torrent.id) === String(it.torrent_id)) {
+              c.already_downloaded = true;
+              c.download_status = 'downloading';
+              delete state.subSearchSelected[idx];
+            }
+          });
+        });
+        renderSubSearchPushed();
+        updateSubSearchFilterCounts();
+        renderSubSearchCandidates();
+        toast(res.message || `已推送 ${res.submitted || 0} 个种子开始下载`, res.submitted > 0 ? 'ok' : 'err');
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+      } catch (e) {
+        reportErr('推送下载失败', e);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    async function downloadSubSearchCandByIdx(idx, btn) {
+      const cand = state.subSearchData?.candidates?.[idx];
+      if (!cand || !cand.torrent) return;
+      if (cand.already_downloaded && !confirm(`该种子「${cand.torrent.title}」之前已推送过下载，确定再次推送吗？`)) return;
+      await submitSelectedSubTorrents([cand.torrent], btn);
+    }
+    async function downloadSelectedSubSearchTorrents() {
+      const cands = Array.isArray(state.subSearchData?.candidates) ? state.subSearchData.candidates : [];
+      const torrents = Object.keys(state.subSearchSelected || {})
+        .filter(k => state.subSearchSelected[k])
+        .map(k => cands[Number(k)]?.torrent)
+        .filter(Boolean);
+      if (torrents.length === 0) return toast('请先勾选要下载的种子', 'warn');
+      await submitSelectedSubTorrents(torrents, document.getElementById('sub-search-dl-btn'));
+    }
+    async function autoSearchFromWorkbench() {
+      const subId = Number(state.subSearchSubId || 0);
+      if (!subId) return;
+      const btn = document.getElementById('sub-search-auto-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = (await api(`/api/v1/subscriptions/${subId}/search`, { method: 'POST' })) || {};
+        const details = Array.isArray(res.downloaded_details) ? res.downloaded_details : [];
+        if (details.length > 0) {
+          state.subSearchPushed = details.concat(state.subSearchPushed || []);
+          renderSubSearchPushed();
+          toast(`自动精选并开始下载 ${details.length} 个种子：${details[0].torrent_title || ''}`);
+        } else {
+          const msg = res.message || res.status || '未发现新的可下载种子';
+          toast(`自动搜种结果：${msg}`, res.status === 'error' ? 'err' : 'warn');
+        }
+        refreshOrMarkSubPanes(['list', 'unavailable', 'history']);
+        markDashboardDirtyOrReload();
+      } catch (e) {
+        reportErr('自动搜种失败', e);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    function jumpToDownloadsFromWorkbench() {
+      closeModal('sub-search-modal');
+      switchTab('qb');
     }
 
     // --- Emby Library & AI Organize ---

@@ -2449,3 +2449,118 @@ func TestOrganizedExistsSkipSemanticsAndMaintenancePreservation(t *testing.T) {
 		t.Fatalf("expected 5 surviving organize_records after RunMaintenance (4 organized + 1 recent dry_run), got %d err=%v", remainingCount, err)
 	}
 }
+
+func TestStoreBrushToSubscribePromotion(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "brush_claim.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	const hash = "6aaa6f84bac02cc5cbc949713c0ed38a9cabec1b"
+
+	// 1. Seed a completed brush torrent that was even previously marked organized=1 ("skipped: brush torrent").
+	if err := st.UpsertDownloadTask(&model.DownloadTask{
+		Hash:          hash,
+		Name:          "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
+		Source:        "brush",
+		MediaType:     model.MediaTypeOther,
+		Tags:          "PT馒头, nt_brush_1_90",
+		SavePath:      "/download/MT/PT刷流",
+		ContentPath:   "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+		Progress:      1.0,
+		State:         "stalledUP",
+		Organized:     true,
+		Protected:     false,
+		OrganizeError: "skipped: brush torrent",
+	}); err != nil {
+		t.Fatalf("seed brush task: %v", err)
+	}
+	if err := st.MarkDownloadOrganized(hash, true, "skipped: brush torrent"); err != nil {
+		t.Fatalf("mark brush skipped: %v", err)
+	}
+
+	// Verify brush task is excluded from pending organize list and non-brush protection list.
+	if unorg, err := st.ListUnorganizedCompletedDownloads(); err != nil || len(unorg) != 0 {
+		t.Fatalf("expected 0 unorganized before claim, got %+v err=%v", unorg, err)
+	}
+	if nonBrush, err := st.ListNonBrushTorrentHashes(); err != nil || len(nonBrush) != 0 {
+		t.Fatalf("expected 0 non-brush hashes before claim, got %+v err=%v", nonBrush, err)
+	}
+
+	// 2. Claim the existing brush torrent for a subscription via SyncDownloadTasksBatch.
+	if err := st.SyncDownloadTasksBatch(DownloadSyncBatchInput{
+		Tasks: []*model.DownloadTask{{
+			Hash:        hash,
+			Name:        "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
+			Source:      "subscribe",
+			MediaType:   model.MediaTypeTV,
+			Title:       "诛仙",
+			Year:        "2022",
+			TMDBID:      "206484",
+			Season:      4,
+			Episodes:    "S04E17",
+			Tags:        "PT馒头, nt_brush_1_90, VELABOX, TV",
+			SavePath:    "/download/MT/PT刷流",
+			ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+			Progress:    1.0,
+			State:       "stalledUP",
+			Organized:   false,
+			Protected:   true,
+		}},
+		ProtectedHashes: []string{hash},
+	}); err != nil {
+		t.Fatalf("claim brush task: %v", err)
+	}
+
+	claimed, err := st.GetDownloadTaskByHash(hash)
+	if err != nil {
+		t.Fatalf("get claimed task: %v", err)
+	}
+	if claimed.Source != "subscribe" || !claimed.Protected || claimed.Organized || claimed.OrganizeError != "" {
+		t.Fatalf("expected promoted unorganized protected subscribe task, got %+v", claimed)
+	}
+	if claimed.MediaType != model.MediaTypeTV || claimed.Title != "诛仙" || claimed.Season != 4 || claimed.Episodes != "S04E17" {
+		t.Fatalf("expected subscription metadata persisted, got %+v", claimed)
+	}
+
+	// Must now appear in BOTH ListUnorganizedCompletedDownloads and ListNonBrushTorrentHashes.
+	unorg, err := st.ListUnorganizedCompletedDownloads()
+	if err != nil || len(unorg) != 1 || unorg[0].Hash != hash {
+		t.Fatalf("expected claimed task in ListUnorganizedCompletedDownloads, got %+v err=%v", unorg, err)
+	}
+	nonBrush, err := st.ListNonBrushTorrentHashes()
+	if err != nil {
+		t.Fatalf("ListNonBrushTorrentHashes: %v", err)
+	}
+	if _, ok := nonBrush[hash]; !ok {
+		t.Fatalf("expected claimed task in ListNonBrushTorrentHashes, got %+v", nonBrush)
+	}
+
+	// 3. Subsequent qB SyncTorrents classifying it as "brush" (due to lingering brush tags) must NOT downgrade it!
+	if err := st.SyncDownloadTasksBatch(DownloadSyncBatchInput{
+		Tasks: []*model.DownloadTask{{
+			Hash:        hash,
+			Name:        "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
+			Source:      "brush",
+			MediaType:   model.MediaTypeOther,
+			Tags:        "PT馒头, nt_brush_1_90, VELABOX, TV",
+			SavePath:    "/download/MT/PT刷流",
+			ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+			Progress:    1.0,
+			State:       "stalledUP",
+			Ratio:       0.5,
+			Organized:   false,
+		}},
+		ActiveHashes: map[string]struct{}{hash: {}},
+	}); err != nil {
+		t.Fatalf("subsequent sync: %v", err)
+	}
+	afterSync, err := st.GetDownloadTaskByHash(hash)
+	if err != nil {
+		t.Fatalf("get task after sync: %v", err)
+	}
+	if afterSync.Source != "subscribe" || !afterSync.Protected || afterSync.Title != "诛仙" || afterSync.Season != 4 || afterSync.Ratio != 0.5 {
+		t.Fatalf("subsequent brush sync must preserve subscribe ownership and metadata, got %+v", afterSync)
+	}
+}

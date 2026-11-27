@@ -1537,6 +1537,46 @@ func (c *Client) TryRefreshByMedia(ctx context.Context, mediaType model.MediaTyp
 	return true, nil
 }
 
+// FetchPrimaryImage fetches an Emby item's Primary poster image bytes and content-type.
+func (c *Client) FetchPrimaryImage(ctx context.Context, itemID string) ([]byte, string, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, "", errors.New("emby: itemID is required")
+	}
+	baseURL, apiKey, cfg, err := c.embyConfig()
+	if err != nil {
+		return nil, "", err
+	}
+	q := url.Values{}
+	q.Set("maxWidth", "400")
+	q.Set("quality", "88")
+	q.Set("api_key", apiKey)
+	reqURL := fmt.Sprintf("%s/emby/Items/%s/Images/Primary?%s", baseURL, url.PathEscape(itemID), q.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, "", scrubSecretErr(err, apiKey)
+	}
+	req.Header.Set("X-Emby-Token", apiKey)
+	resp, err := c.clientFor(cfg).Do(req)
+	if err != nil {
+		return nil, "", scrubSecretErr(err, apiKey)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, embyDrainTailBytes))
+		return nil, "", fmt.Errorf("emby image HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, "", err
+	}
+	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if ct == "" {
+		ct = http.DetectContentType(data)
+	}
+	return data, ct, nil
+}
+
 // RefreshByMedia finds an existing Movie or Series item in Emby for targeted refresh,
 // falling back to RefreshLibrary for brand-new media.
 func (c *Client) RefreshByMedia(ctx context.Context, mediaType model.MediaType, title, year string) error {

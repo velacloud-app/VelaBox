@@ -257,6 +257,16 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 	tags := firstNonEmpty(req.OverrideTags, plan.Tags)
 	paused := plan.Paused || req.Paused
 
+	source := strings.TrimSpace(req.Source)
+	if source == "" {
+		if req.IsBrush {
+			source = "brush"
+		} else {
+			source = "manual"
+		}
+	}
+	protected := !req.IsBrush && !strings.EqualFold(source, "brush")
+
 	// Best-effort extraction of deterministic infohash from magnet URI or .torrent bytes.
 	extractedHash := ""
 	if len(req.TorrentData) > 0 {
@@ -290,6 +300,11 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 		SeedingTimeLimit: plan.SeedingTimeLimit,
 	}
 
+	var (
+		matched         *model.QBTorrent
+		claimedExisting bool
+		addErr          error
+	)
 	if len(req.TorrentData) > 0 {
 		filename := strings.TrimSpace(req.Filename)
 		if filename == "" {
@@ -300,54 +315,73 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 			}
 		}
 		if err := m.qb.AddTorrentFile(ctx, filename, req.TorrentData, addOpts); err != nil {
-			return nil, fmt.Errorf("add torrent file to qbittorrent: %w", err)
+			addErr = fmt.Errorf("add torrent file to qbittorrent: %w", err)
 		}
 	} else {
 		if err := m.qb.AddTorrentURL(ctx, urlStr, addOpts); err != nil {
-			return nil, fmt.Errorf("add torrent url to qbittorrent: %w", err)
+			addErr = fmt.Errorf("add torrent url to qbittorrent: %w", err)
+		}
+	}
+	if addErr != nil {
+		// When a non-brush submission (e.g. subscription or manual media download) matches a torrent
+		// already present in qBittorrent (commonly pre-downloaded by a PT brush task), qBittorrent v5+
+		// rejects duplicate /api/v2/torrents/add calls with "Fails.". Look up the existing torrent by
+		// deterministic infohash and claim/reuse it in place without disrupting active seeding.
+		if protected && extractedHash != "" {
+			if existing := m.findExistingTorrentByHash(ctx, extractedHash); existing != nil {
+				claimed := m.claimExistingTorrent(ctx, *existing, plan, tags, paused)
+				matched = &claimed
+				claimedExisting = true
+				addErr = nil
+			}
+		}
+		if addErr != nil {
+			return nil, addErr
 		}
 	}
 	m.InvalidateTorrentCache()
 
-	var matched *model.QBTorrent
-	if extractedHash != "" {
-		var matchErr error
-		matched, matchErr = m.matchAddedByHash(ctx, category, extractedHash)
-		if matchErr != nil {
-			return nil, matchErr
-		}
-	} else {
-		const maxPollAttempts = 4
-		for attempt := 1; attempt <= maxPollAttempts; attempt++ {
-			matched = m.matchNewlyAddedTorrent(ctx, category, preHashes, req)
-			if matched != nil {
-				break
+	if !claimedExisting {
+		if extractedHash != "" {
+			var matchErr error
+			matched, matchErr = m.matchAddedByHash(ctx, category, extractedHash)
+			if matchErr != nil {
+				return nil, matchErr
 			}
-			if attempt < maxPollAttempts && m.pollWait > 0 {
-				timer := time.NewTimer(m.pollWait)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return nil, ctx.Err()
-				case <-timer.C:
+		} else {
+			const maxPollAttempts = 4
+			for attempt := 1; attempt <= maxPollAttempts; attempt++ {
+				matched = m.matchNewlyAddedTorrent(ctx, category, preHashes, req)
+				if matched != nil {
+					break
 				}
+				if attempt < maxPollAttempts && m.pollWait > 0 {
+					timer := time.NewTimer(m.pollWait)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return nil, ctx.Err()
+					case <-timer.C:
+					}
+				}
+			}
+		}
+		// qBittorrent v4 silently returns "Ok." when adding an already-existing torrent without
+		// modifying its tags or file priorities. If the matched torrent is still classified as a
+		// brush torrent (or already existed under a brush tag), claim it cleanly in place too.
+		if protected && matched != nil {
+			classifier := newTorrentClassifier(m.configSnapshot())
+			if existingSrc, _, _ := classifier.classify(*matched); existingSrc == "brush" {
+				claimed := m.claimExistingTorrent(ctx, *matched, plan, tags, paused)
+				matched = &claimed
 			}
 		}
 	}
 
-	source := strings.TrimSpace(req.Source)
-	if source == "" {
-		if req.IsBrush {
-			source = "brush"
-		} else {
-			source = "manual"
-		}
-	}
 	mediaType := req.MediaType
 	if mediaType == "" {
 		mediaType = model.MediaTypeOther
 	}
-	protected := !req.IsBrush && !strings.EqualFold(source, "brush")
 
 	now := m.now()
 	task := &model.DownloadTask{
@@ -423,6 +457,111 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 	}
 
 	return task, nil
+}
+
+func (m *Manager) findExistingTorrentByHash(ctx context.Context, extractedHash string) *model.QBTorrent {
+	h := strings.ToLower(strings.TrimSpace(extractedHash))
+	if h == "" || m.qb == nil {
+		return nil
+	}
+	list, err := m.qb.ListTorrents(ctx, []string{h}, "", "")
+	if err != nil || len(list) == 0 {
+		return nil
+	}
+	for i := range list {
+		if strings.EqualFold(strings.TrimSpace(list[i].Hash), h) {
+			t := list[i]
+			return &t
+		}
+	}
+	return nil
+}
+
+// claimExistingTorrent attaches subscription/manual tags to a torrent already present in qBittorrent
+// without modifying its SavePath or Category (preserving active seeding and avoiding autoTMM moves).
+// If the existing torrent was fraction-downloaded with skipped (priority=0) files, it restores those
+// files to normal priority and resumes the torrent so the claimed media completes cleanly.
+func (m *Manager) claimExistingTorrent(
+	ctx context.Context,
+	existing model.QBTorrent,
+	plan config.DownloadCategoryPlan,
+	plannedTags string,
+	paused bool,
+) model.QBTorrent {
+	hash := strings.TrimSpace(existing.Hash)
+	if hash == "" || m.qb == nil {
+		return existing
+	}
+
+	// Append missing planned tags (e.g. VELABOX,TV / VELABOX,ANIME) while retaining existing tags.
+	var missingTags []string
+	for _, part := range strings.Split(plannedTags, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "" || hasTag(existing.Tags, tag) {
+			continue
+		}
+		missingTags = append(missingTags, tag)
+	}
+	if len(missingTags) > 0 {
+		if err := m.qb.AddTags(ctx, []string{hash}, missingTags); err == nil {
+			if strings.TrimSpace(existing.Tags) == "" {
+				existing.Tags = strings.Join(missingTags, ", ")
+			} else {
+				existing.Tags = existing.Tags + ", " + strings.Join(missingTags, ", ")
+			}
+		}
+	}
+
+	// Restore any skipped (priority=0) files if this torrent was previously fraction-downloaded by brush.
+	restoredFiles := false
+	if files, err := m.qb.GetTorrentFiles(ctx, hash); err == nil && len(files) > 0 {
+		var skippedIDs []int
+		var totalBytes int64
+		var doneBytes float64
+		hasIncompleteSkipped := false
+		for _, f := range files {
+			if f.Size > 0 {
+				totalBytes += f.Size
+				doneBytes += float64(f.Size) * f.Progress
+			}
+			if f.Priority == 0 {
+				skippedIDs = append(skippedIDs, f.Index)
+				if f.Progress < 0.9999 {
+					hasIncompleteSkipped = true
+				}
+			}
+		}
+		if len(skippedIDs) > 0 {
+			if err := m.qb.SetFilePriority(ctx, hash, skippedIDs, 1); err == nil {
+				restoredFiles = true
+				if hasIncompleteSkipped {
+					if totalBytes > 0 {
+						p := doneBytes / float64(totalBytes)
+						if p >= 0.9999 {
+							p = 0.99
+						}
+						existing.Progress = p
+					} else if existing.Progress >= 0.9999 {
+						existing.Progress = 0
+					}
+					existing.State = "downloading"
+				}
+			}
+		}
+	}
+
+	// Resume if paused and still incomplete (or after restoring skipped fraction files).
+	if !paused && existing.Progress < 0.9999 {
+		st := strings.TrimSpace(existing.State)
+		if restoredFiles || st == "pausedDL" || st == "stoppedDL" || st == "pausedUP" || st == "stoppedUP" {
+			if err := m.qb.ResumeTorrents(ctx, []string{hash}); err == nil {
+				existing.State = "downloading"
+			}
+		}
+	}
+
+	m.InvalidateTorrentCache()
+	return existing
 }
 
 func (m *Manager) matchAddedByHash(ctx context.Context, category, extractedHash string) (*model.QBTorrent, error) {

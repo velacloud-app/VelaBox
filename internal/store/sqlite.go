@@ -910,8 +910,20 @@ const upsertDownloadTaskSQL = `INSERT INTO download_tasks (
 		ratio=excluded.ratio,
 		uploaded=excluded.uploaded,
 		downloaded=excluded.downloaded,
-		organized=CASE WHEN download_tasks.organized=1 OR excluded.organized=1 THEN 1 ELSE 0 END,
-		source=CASE WHEN download_tasks.source='external' AND excluded.source!='external' THEN excluded.source ELSE download_tasks.source END,
+		organized=CASE
+			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') AND excluded.organized=0 THEN 0
+			WHEN download_tasks.organized=1 OR excluded.organized=1 THEN 1
+			ELSE 0
+		END,
+		organize_error=CASE
+			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') AND excluded.organized=0 THEN ''
+			ELSE download_tasks.organize_error
+		END,
+		source=CASE
+			WHEN LOWER(download_tasks.source)='external' AND LOWER(excluded.source)!='external' THEN excluded.source
+			WHEN LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual') THEN excluded.source
+			ELSE download_tasks.source
+		END,
 		media_type=CASE WHEN download_tasks.media_type='other' AND excluded.media_type!='other' THEN excluded.media_type ELSE download_tasks.media_type END,
 		title=CASE WHEN download_tasks.title='' THEN excluded.title ELSE download_tasks.title END,
 		year=CASE WHEN download_tasks.year='' THEN excluded.year ELSE download_tasks.year END,
@@ -932,7 +944,8 @@ const upsertDownloadTaskSQL = `INSERT INTO download_tasks (
 	   OR download_tasks.uploaded IS NOT excluded.uploaded
 	   OR download_tasks.downloaded IS NOT excluded.downloaded
 	   OR (download_tasks.organized=0 AND excluded.organized=1)
-	   OR (download_tasks.source='external' AND excluded.source!='external')
+	   OR (LOWER(download_tasks.source)='external' AND LOWER(excluded.source)!='external')
+	   OR (LOWER(download_tasks.source)='brush' AND LOWER(excluded.source) IN ('subscribe','manual'))
 	   OR (download_tasks.media_type='other' AND excluded.media_type!='other')
 	   OR (download_tasks.title='' AND excluded.title!='')
 	   OR (download_tasks.year='' AND excluded.year!='')

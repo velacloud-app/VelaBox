@@ -1,6 +1,7 @@
 package subscribe
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -62,6 +63,7 @@ var (
 	reReleaseYr  = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:$|[^0-9])`)
 
 	reStripKeywordTail = regexp.MustCompile(`(?i)(?:[\s._\-]+(?:S\d{1,2}|Season[\s._\-]*\d{1,2}|第[一二两三四五六七八九十\d]+季|(?:19|20)\d{2}))+$`)
+	reSpecialMarker    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【])(?:SP\d*|OVA\d*|OAD\d*|Specials?)(?:$|[\s._\-\]\)）】])|特别篇|番外篇?|剧场版|电影版`)
 )
 
 // ParseTorrentSeasonEpisodes extracts season numbers, episode numbers, and full-season pack status
@@ -296,11 +298,13 @@ type compiledSubMatcher struct {
 	teamsLower     []string
 	includeRe      *regexp.Regexp
 	excludeRe      *regexp.Regexp
+	wantsSpecial   bool
 	preferFree     bool
 	orderMode      string
 }
 
 func newCompiledSubMatcher(sub model.Subscription, defaultFilter config.FilterRule, orderBy string) *compiledSubMatcher {
+	subHintText := strings.TrimSpace(sub.Title + " " + sub.OriginalTitle + " " + sub.SearchKeyword)
 	m := &compiledSubMatcher{
 		sub:            sub,
 		isSeries:       sub.MediaType == model.MediaTypeTV || sub.MediaType == model.MediaTypeAnime,
@@ -310,6 +314,7 @@ func newCompiledSubMatcher(sub model.Subscription, defaultFilter config.FilterRu
 		maxSizeGB:      defaultFilter.MaxSizeGB,
 		minSeeders:     defaultFilter.MinSeeders,
 		hasTeamsFilter: len(defaultFilter.Teams) > 0,
+		wantsSpecial:   reSpecialMarker.MatchString(subHintText),
 		preferFree:     sub.PreferFree || defaultFilter.PreferFree,
 	}
 
@@ -406,17 +411,34 @@ func (m *compiledSubMatcher) filterBatch(candidates []model.MTeamTorrent) []matc
 }
 
 func (m *compiledSubMatcher) matchCandidate(cand model.MTeamTorrent) (matchedCandidate, bool) {
-	// Cheap numeric bounds first before string normalization or regex parsing.
+	mc, reasons := m.evaluateCandidate(cand)
+	return mc, len(reasons) == 0
+}
+
+// evaluateCandidate runs all subscription filters against cand, always populating parsed
+// season/episode metadata and returning human-readable Chinese reject reasons when unmatched.
+func (m *compiledSubMatcher) evaluateCandidate(cand model.MTeamTorrent) (matchedCandidate, []string) {
+	var reasons []string
+	var se TorrentSEInfo
+	if m.isSeries {
+		se = ParseTorrentSeasonEpisodes(cand.Title, cand.SmallDescr)
+	}
+	mc := matchedCandidate{
+		torrent:   cand,
+		se:        se,
+		freeScore: freeScore(cand),
+	}
+
 	if m.minSeeders > 0 && cand.Seeders < m.minSeeders {
-		return matchedCandidate{}, false
+		reasons = append(reasons, fmt.Sprintf("做种数不足（%d < %d）", cand.Seeders, m.minSeeders))
 	}
 	if m.minSizeGB > 0 || m.maxSizeGB > 0 {
 		sizeGB := float64(cand.Size) / bytesPerGB
 		if m.minSizeGB > 0 && sizeGB < m.minSizeGB {
-			return matchedCandidate{}, false
+			reasons = append(reasons, fmt.Sprintf("体积过小（%.2fGB < %.2fGB）", sizeGB, m.minSizeGB))
 		}
 		if m.maxSizeGB > 0 && sizeGB > m.maxSizeGB {
-			return matchedCandidate{}, false
+			reasons = append(reasons, fmt.Sprintf("体积过大（%.2fGB > %.2fGB）", sizeGB, m.maxSizeGB))
 		}
 	}
 
@@ -424,7 +446,12 @@ func (m *compiledSubMatcher) matchCandidate(cand model.MTeamTorrent) (matchedCan
 
 	// 1. Identity match (IMDb / Title / OriginalTitle / SearchKeyword + movie year check)
 	if !m.matchesIdentity(cand, combined) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, "片名、IMDb 或年份与订阅不匹配")
+	}
+
+	// 1.5. Reject specials / spin-offs (SP/OVA/特别篇/番外/剧场版) unless subscription explicitly asks for them.
+	if m.isSeries && !m.wantsSpecial && reSpecialMarker.MatchString(combined) {
+		reasons = append(reasons, "特别篇 / SP / OVA / 剧场版与正片订阅不符")
 	}
 
 	// 2. Resolution, Quality, Teams, and Include/Exclude regexes
@@ -437,35 +464,29 @@ func (m *compiledSubMatcher) matchCandidate(cand model.MTeamTorrent) (matchedCan
 	}
 
 	if m.resolutionKind != "" && !m.matchesResolution(combined, getCombinedLower) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, fmt.Sprintf("分辨率不满足（要求 %s）", m.resolutionKind))
 	}
 	if m.qualityKind != "" && !m.matchesQuality(combined, getCombinedLower) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, fmt.Sprintf("画质来源不满足（要求 %s）", m.qualityKind))
 	}
 	if m.hasTeamsFilter && !m.matchesTeams(getCombinedLower) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, "制作组不在允许列表中")
 	}
 	if m.includeRe != nil && !m.includeRe.MatchString(combined) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, "未命中包含正则")
 	}
 	if m.excludeRe != nil && m.excludeRe.MatchString(combined) {
-		return matchedCandidate{}, false
+		reasons = append(reasons, "被排除正则过滤")
 	}
 
-	// 3. TV / Anime season & episode match (preserved on matchedCandidate to avoid re-parsing)
-	var se TorrentSEInfo
+	// 3. TV / Anime season & episode match
 	if m.isSeries {
-		se = ParseTorrentSeasonEpisodes(cand.Title, cand.SmallDescr)
-		if !matchesSeriesSeasonEpisodes(m.sub, se, m.missingSet) {
-			return matchedCandidate{}, false
+		if reason := seriesSeasonEpisodeRejectReason(m.sub, se, m.missingSet); reason != "" {
+			reasons = append(reasons, reason)
 		}
 	}
 
-	return matchedCandidate{
-		torrent:   cand,
-		se:        se,
-		freeScore: freeScore(cand),
-	}, true
+	return mc, reasons
 }
 
 func (m *compiledSubMatcher) matchesIdentity(cand model.MTeamTorrent, combined string) bool {
@@ -750,10 +771,14 @@ func containsHan(s string) bool {
 }
 
 func matchesSeriesSeasonEpisodes(sub model.Subscription, se TorrentSEInfo, missingSet map[int]struct{}) bool {
+	return seriesSeasonEpisodeRejectReason(sub, se, missingSet) == ""
+}
+
+func seriesSeasonEpisodeRejectReason(sub model.Subscription, se TorrentSEInfo, missingSet map[int]struct{}) string {
 	// Reject non-episodic torrents (e.g. movies sharing a TV/anime title) that have
 	// no season, episode, or season-pack indicator at all.
 	if len(se.Seasons) == 0 && len(se.Episodes) == 0 && !se.IsSeasonPack {
-		return false
+		return "无季/集标识（疑似电影或非剧集种子）"
 	}
 
 	targetSeason := sub.Season
@@ -762,11 +787,15 @@ func matchesSeriesSeasonEpisodes(sub model.Subscription, se TorrentSEInfo, missi
 	if targetSeason > 0 {
 		if len(se.Seasons) > 0 {
 			if !containsInt(se.Seasons, targetSeason) {
-				return false
+				parts := make([]string, len(se.Seasons))
+				for i, sn := range se.Seasons {
+					parts[i] = fmt.Sprintf("S%02d", sn)
+				}
+				return fmt.Sprintf("季数不符（种子为 %s，订阅为 S%02d）", strings.Join(parts, "/"), targetSeason)
 			}
 		} else if targetSeason > 1 {
 			// For Season 2+, reject torrents that do not specify the season at all
-			return false
+			return fmt.Sprintf("未标注季数（当前订阅 S%02d）", targetSeason)
 		}
 	}
 
@@ -781,14 +810,14 @@ func matchesSeriesSeasonEpisodes(sub model.Subscription, se TorrentSEInfo, missi
 				}
 			}
 			if !coversAny {
-				return false
+				return "未覆盖当前缺失集数"
 			}
 		} else if !se.IsSeasonPack {
-			return false
+			return "无法确定覆盖集数"
 		}
 	}
 
-	return true
+	return ""
 }
 
 func freeScore(t model.MTeamTorrent) int {

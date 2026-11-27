@@ -72,9 +72,38 @@ func NewService(
 }
 
 const (
-	organizeRecordBatchSize  = 100
-	maxTargetedEmbyRefreshes = 10
+	organizeRecordBatchSize         = 100
+	maxTargetedEmbyRefreshes        = 10
+	episodicMinFileSizeCapBytes     = 20 * 1024 * 1024 // 20 MiB cap for TV/Anime episodic videos (e.g. 15-min H.265 anime)
+	subscribedEpisodicMinSizeCap    = 10 * 1024 * 1024 // 10 MiB cap for explicitly subscribed TV/Anime episodes
 )
+
+var (
+	reEpisodicFileHint = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【])(?:S\d{1,2}[\s._\-]*EP?\d{1,4}|EP?\d{2,4}|Episode[\s._\-]*\d{1,4}|\d{1,2}x\d{2,4})(?:$|[\s._\-\]\)）】vV])|第\s*[零一二两三四五六七八九十百\d]+\s*[集话話]`)
+)
+
+// effectiveMinFileBytes applies cfg.Organizer.MinFileSizeMB while preventing normal short
+// TV/Anime episodes (e.g. 45-70MB 1080p H.265 Chinese anime episodes) from being silently
+// dropped by a movie-oriented 150MB threshold.
+func effectiveMinFileBytes(minBytes int64, filePath string, taskMediaType model.MediaType, isSubscribed bool) int64 {
+	if minBytes <= 0 {
+		return 0
+	}
+	isEpisodic := taskMediaType == model.MediaTypeAnime ||
+		taskMediaType == model.MediaTypeTV ||
+		(taskMediaType != model.MediaTypeMovie && reEpisodicFileHint.MatchString(filepath.Base(filePath)))
+	if !isEpisodic {
+		return minBytes
+	}
+	capBytes := int64(episodicMinFileSizeCapBytes)
+	if isSubscribed {
+		capBytes = int64(subscribedEpisodicMinSizeCap)
+	}
+	if minBytes > capBytes {
+		return capBytes
+	}
+	return minBytes
+}
 
 type tryMediaRefresher interface {
 	TryRefreshByMedia(ctx context.Context, mediaType model.MediaType, title, year string) (bool, error)
@@ -314,8 +343,13 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			continue
 		}
 
+		isSubscribedTask := strings.EqualFold(strings.TrimSpace(task.Source), "subscribe")
+		isExplicitTask := isSubscribedTask || strings.EqualFold(strings.TrimSpace(task.Source), "manual")
 		eligible := make([]eligibleDownloadFile, 0, len(files))
 		checkPaths := make([]string, 0, len(files))
+		skippedSmallCount := 0
+		var largestSmallSize int64
+		var largestSmallPath string
 		for _, rf := range files {
 			if ctx.Err() != nil {
 				break
@@ -324,7 +358,14 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			if !IsVideoFile(srcFile) {
 				continue
 			}
-			if ignoreMatch.matchFile(srcFile) {
+			// Explicit subscription/manual tasks may claim pre-downloaded brush torrents whose files
+			// live under an ignored path (e.g. /download/MT); still enforce filename keyword filters
+			// (sample/trailer/ncop/nced) while exempting directory-level ignored_paths.
+			if isExplicitTask {
+				if ignoreMatch.matchFilename(srcFile) {
+					continue
+				}
+			} else if ignoreMatch.matchFile(srcFile) {
 				continue
 			}
 			fileSize := rf.size
@@ -335,7 +376,13 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 				}
 				fileSize = fi.Size()
 			}
-			if minBytes > 0 && fileSize < minBytes {
+			fileMinBytes := effectiveMinFileBytes(minBytes, srcFile, task.MediaType, isSubscribedTask)
+			if fileMinBytes > 0 && fileSize < fileMinBytes {
+				skippedSmallCount++
+				if fileSize > largestSmallSize {
+					largestSmallSize = fileSize
+					largestSmallPath = srcFile
+				}
 				continue
 			}
 			eligible = append(eligible, eligibleDownloadFile{path: srcFile, size: fileSize})
@@ -468,7 +515,33 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 				_ = s.st.MarkDownloadOrganized(task.Hash, true, "")
 				_ = s.st.MarkSubscriptionDownloadStatusByHash(task.Hash, "organized", time.Now())
 			} else if taskFailures == 0 && taskHandled == 0 {
-				_ = s.st.MarkDownloadOrganized(task.Hash, true, "skipped: no eligible media files")
+				skipMsg := "skipped: no eligible media files"
+				if skippedSmallCount > 0 {
+					effMinMB := effectiveMinFileBytes(minBytes, largestSmallPath, task.MediaType, isSubscribedTask) / (1024 * 1024)
+					skipMsg = fmt.Sprintf("已跳过：%d 个视频文件均小于最小整理阈值 (%dMB，最大 %.1fMB)",
+						skippedSmallCount, effMinMB, float64(largestSmallSize)/(1024*1024))
+					if largestSmallPath != "" {
+						rec := model.OrganizeRecord{
+							RunID:        summary.RunID,
+							SourceType:   "qb",
+							TorrentHash:  task.Hash,
+							SourcePath:   largestSmallPath,
+							TransferMode: cfg.Organizer.TransferMode,
+							MediaType:    task.MediaType,
+							Title:        task.Title,
+							Year:         task.Year,
+							TMDBID:       task.TMDBID,
+							Season:       task.Season,
+							Status:       "skipped",
+							Message:      skipMsg,
+							FileSize:     largestSmallSize,
+							CreatedAt:    time.Now(),
+						}
+						recBuf.add(summary, rec, true)
+					}
+					summary.Skipped++
+				}
+				_ = s.st.MarkDownloadOrganized(task.Hash, true, skipMsg)
 			} else if taskFailures > 0 {
 				_ = s.st.MarkDownloadOrganized(task.Hash, false, firstErrMsg)
 			}
@@ -594,7 +667,8 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			if statErr != nil || !fi.Mode().IsRegular() {
 				return nil
 			}
-			if minBytes > 0 && fi.Size() < minBytes {
+			fileMinBytes := effectiveMinFileBytes(minBytes, path, "", false)
+			if fileMinBytes > 0 && fi.Size() < fileMinBytes {
 				return nil
 			}
 
@@ -827,7 +901,8 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		if statErr != nil || !fi.Mode().IsRegular() {
 			return nil
 		}
-		if minBytes > 0 && fi.Size() < minBytes {
+		fileMinBytes := effectiveMinFileBytes(minBytes, path, "", false)
+		if fileMinBytes > 0 && fi.Size() < fileMinBytes {
 			return nil
 		}
 
@@ -1383,18 +1458,24 @@ func applyDownloadTaskHints(analysis *model.AIAnalysisResult, task model.Downloa
 	if !analysis.IsMedia {
 		return
 	}
+	isSubscribed := strings.EqualFold(strings.TrimSpace(task.Source), "subscribe")
 	if analysis.TMDBID == "" && task.TMDBID != "" {
 		analysis.TMDBID = task.TMDBID
 	}
-	if analysis.Year == "" && task.Year != "" {
+	if task.Year != "" && (analysis.Year == "" || (!analysis.UsedAI && isSubscribed && analysis.MediaType != model.MediaTypeMovie)) {
 		analysis.Year = task.Year
 	}
-	if analysis.Title == "" && task.Title != "" {
+	if task.Title != "" && (analysis.Title == "" || (!analysis.UsedAI && isSubscribed)) {
 		analysis.Title = task.Title
 	}
 	if analysis.MediaType == "" || analysis.MediaType == model.MediaTypeOther {
 		if task.MediaType != "" && task.MediaType != model.MediaTypeOther {
 			analysis.MediaType = task.MediaType
+		}
+	} else if !analysis.UsedAI && task.MediaType == model.MediaTypeAnime && analysis.MediaType == model.MediaTypeTV {
+		analysis.MediaType = model.MediaTypeAnime
+		if analysis.SecondaryCategory == "国产剧" || analysis.SecondaryCategory == "欧美剧" || analysis.SecondaryCategory == "日韩剧" {
+			analysis.SecondaryCategory = ""
 		}
 	}
 	if analysis.Season == 0 && task.Season > 0 && analysis.MediaType != model.MediaTypeMovie {
@@ -1727,6 +1808,22 @@ func (m *ignoreMatcher) matchDir(dirPath string) bool {
 	return m.matchNormalizedPath(normalizeSlashLower(dirPath))
 }
 
+// matchFilename reports whether a file's basename matches any configured filename keyword rule
+// (ignoring directory-level ignoredPaths rules).
+func (m *ignoreMatcher) matchFilename(fullPath string) bool {
+	if m == nil || len(m.keywords) == 0 {
+		return false
+	}
+	lowerName := strings.ToLower(filepath.Base(fullPath))
+	for i := range m.keywords {
+		ck := &m.keywords[i]
+		if matchCompiledKeyword(lowerName, ck.kw, ck.isASCII) {
+			return true
+		}
+	}
+	return false
+}
+
 // matchFile reports whether a file matches any configured ignoredPaths or filename keyword rule.
 func (m *ignoreMatcher) matchFile(fullPath string) bool {
 	if m == nil || (len(m.paths) == 0 && len(m.keywords) == 0) {
@@ -1735,16 +1832,7 @@ func (m *ignoreMatcher) matchFile(fullPath string) bool {
 	if len(m.paths) > 0 && m.matchNormalizedPath(normalizeSlashLower(fullPath)) {
 		return true
 	}
-	if len(m.keywords) > 0 {
-		lowerName := strings.ToLower(filepath.Base(fullPath))
-		for i := range m.keywords {
-			ck := &m.keywords[i]
-			if matchCompiledKeyword(lowerName, ck.kw, ck.isASCII) {
-				return true
-			}
-		}
-	}
-	return false
+	return m.matchFilename(fullPath)
 }
 
 func matchCompiledKeyword(lowerName, kw string, isASCII bool) bool {

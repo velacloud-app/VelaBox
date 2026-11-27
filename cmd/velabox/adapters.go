@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"velabox/internal/ai"
 	"velabox/internal/brush"
 	"velabox/internal/config"
 	"velabox/internal/douban"
@@ -435,9 +436,13 @@ func (a *serverDownloadAdapter) RunAutoRemove(ctx context.Context) (any, error) 
 }
 
 type serverSubscribeAdapter struct {
-	svc    *subscribe.Service
-	douban *douban.Client
-	st     *store.Store
+	svc     *subscribe.Service
+	douban  *douban.Client
+	st      *store.Store
+	emby    *emby.Client
+	ai      *ai.Analyzer
+	cfgMgr  *config.Manager
+	posters *posterCache
 }
 
 func (a *serverSubscribeAdapter) GetDashboardStats() (model.SubscriptionStats, error) {

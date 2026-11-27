@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -28,14 +29,19 @@ type fakeQBServer struct {
 	version        string
 	transfer       qb.TransferInfo
 	torrents       []model.QBTorrent
+	torrentFiles   map[string][]model.QBTorrentFile
 	categories     map[string]qb.CategoryInfo
 	addBehavior    func(r *http.Request) // optional hook on /api/v2/torrents/add
 	listHook       func(r *http.Request) // optional hook on /api/v2/torrents/info
+	addFails       bool                  // when true, /api/v2/torrents/add responds "Fails."
+	addCalls       int
 	failCategories bool
 	deleted        map[string]bool // hash -> deleteFiles
 	paused         []string
 	resumed        []string
 	rechecked      []string
+	addedTags      map[string][]string
+	filePrioCalls  []string
 	lastAddForm    map[string]string
 	server         *httptest.Server
 }
@@ -54,8 +60,10 @@ func newFakeQBServer(t *testing.T) *fakeQBServer {
 		categories: map[string]qb.CategoryInfo{
 			"movies": {Name: "movies", SavePath: "/downloads/movies"},
 		},
-		deleted:     map[string]bool{},
-		lastAddForm: map[string]string{},
+		torrentFiles: map[string][]model.QBTorrentFile{},
+		deleted:      map[string]bool{},
+		addedTags:    map[string][]string{},
+		lastAddForm:  map[string]string{},
 	}
 
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +109,7 @@ func newFakeQBServer(t *testing.T) *fakeQBServer {
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		case "/api/v2/torrents/add":
+			f.addCalls++
 			_ = r.ParseMultipartForm(8 << 20)
 			f.lastAddForm = map[string]string{}
 			if r.MultipartForm != nil {
@@ -113,7 +122,50 @@ func newFakeQBServer(t *testing.T) *fakeQBServer {
 			if f.addBehavior != nil {
 				f.addBehavior(r)
 			}
+			if f.addFails {
+				_, _ = w.Write([]byte("Fails."))
+				return
+			}
 			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/addTags":
+			_ = r.ParseForm()
+			hashes := strings.Split(r.FormValue("hashes"), "|")
+			rawTags := strings.Split(r.FormValue("tags"), ",")
+			for _, h := range hashes {
+				lh := strings.ToLower(strings.TrimSpace(h))
+				for _, tg := range rawTags {
+					tg = strings.TrimSpace(tg)
+					if tg != "" {
+						f.addedTags[lh] = append(f.addedTags[lh], tg)
+					}
+				}
+				for i := range f.torrents {
+					if strings.EqualFold(f.torrents[i].Hash, lh) {
+						for _, tg := range rawTags {
+							tg = strings.TrimSpace(tg)
+							if tg != "" && !hasTag(f.torrents[i].Tags, tg) {
+								if strings.TrimSpace(f.torrents[i].Tags) == "" {
+									f.torrents[i].Tags = tg
+								} else {
+									f.torrents[i].Tags += ", " + tg
+								}
+							}
+						}
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/api/v2/torrents/files":
+			lh := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("hash")))
+			files := f.torrentFiles[lh]
+			if files == nil {
+				files = []model.QBTorrentFile{}
+			}
+			_ = json.NewEncoder(w).Encode(files)
+		case "/api/v2/torrents/filePrio":
+			_ = r.ParseForm()
+			f.filePrioCalls = append(f.filePrioCalls, r.FormValue("hash")+":"+r.FormValue("id")+":"+r.FormValue("priority"))
+			w.WriteHeader(http.StatusOK)
 		case "/api/v2/torrents/pause":
 			_ = r.ParseForm()
 			f.paused = append(f.paused, strings.Split(r.FormValue("hashes"), "|")...)
@@ -1889,5 +1941,179 @@ func TestExtractInfoHashV1V2HybridAndBtmhFirstMagnet(t *testing.T) {
 	v2BadBtih := "magnet:?xt=urn:btmh:1220" + v2Full64 + "&xt=urn:btih:not-a-valid-hash"
 	if got := extractMagnetInfoHash(v2BadBtih); got != v2Full64[:40] {
 		t.Fatalf("v2 with bad btih = %q, want %q", got, v2Full64[:40])
+	}
+}
+
+func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
+	fqb := newFakeQBServer(t)
+	cfgMgr, st, mgr := newTestEnv(t, fqb)
+	ctx := context.Background()
+
+	cfg := cfgMgr.Get()
+	cfg.Brush.DefaultTag = "PT馒头"
+	cfg.QBittorrent.DownloadPlan.Brush.Tags = "PT馒头"
+	cfg.QBittorrent.DownloadPlan.Anime.Tags = "VELABOX,ANIME"
+	cfg.QBittorrent.DownloadPlan.Anime.Category = "动漫"
+	cfg.QBittorrent.DownloadPlan.Anime.SavePath = "/download/Nastools"
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("update cfg: %v", err)
+	}
+
+	// Build a valid bencode v1 .torrent whose SHA-1 hash matches an already-downloaded brush torrent.
+	torrentName := "[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.mkv"
+	infoDict := fmt.Sprintf("d6:lengthi635072768e4:name%d:%s6:pieces20:01234567890123456789e", len(torrentName), torrentName)
+	torrentBytes := []byte("d8:announce15:http://pt.local4:info" + infoDict + "e")
+	wantSum := sha1.Sum([]byte(infoDict))
+	wantHash := hex.EncodeToString(wantSum[:])
+
+	// Simulate qBittorrent v5.1.4 rejecting duplicate /torrents/add with "Fails.".
+	fqb.addFails = true
+	fqb.torrents = []model.QBTorrent{{
+		Hash:        wantHash,
+		Name:        "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
+		Category:    "",
+		Tags:        "nt_brush_1_90, PT馒头",
+		SavePath:    "/download/MT/PT刷流",
+		ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+		Size:        635072768,
+		Progress:    1.0,
+		State:       "stalledUP",
+	}}
+	fqb.torrentFiles[wantHash] = []model.QBTorrentFile{{
+		Index:    0,
+		Name:     "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+		Size:     635072768,
+		Progress: 1.0,
+		Priority: 1,
+	}}
+
+	// Seed SQLite with the pre-existing brush download task.
+	if _, err := mgr.SyncTorrents(ctx); err != nil {
+		t.Fatalf("initial SyncTorrents: %v", err)
+	}
+	pre, err := st.GetDownloadTaskByHash(wantHash)
+	if err != nil || pre.Source != "brush" || pre.Protected {
+		t.Fatalf("expected initial brush unprotected task, got %+v err=%v", pre, err)
+	}
+
+	// Submit via subscription -> qB v5 returns "Fails.", Manager recovers & claims existing brush torrent!
+	task, err := mgr.Submit(ctx, SubmitRequest{
+		Filename:    "Jade.Dynasty.S04E17.torrent",
+		TorrentData: torrentBytes,
+		Source:      "subscribe",
+		MediaType:   model.MediaTypeAnime,
+		Title:       "诛仙",
+		Year:        "2022",
+		TMDBID:      "206484",
+		Season:      4,
+		Episodes:    "S04E17",
+	})
+	if err != nil {
+		t.Fatalf("Submit claiming existing brush torrent failed: %v", err)
+	}
+	if fqb.addCalls != 1 {
+		t.Fatalf("expected single /torrents/add attempt before claim fallback, got addCalls=%d", fqb.addCalls)
+	}
+	if task.Hash != wantHash || task.Source != "subscribe" || !task.Protected || task.Progress != 1.0 {
+		t.Fatalf("unexpected claimed task: %+v", task)
+	}
+	if task.SavePath != "/download/MT/PT刷流" {
+		t.Fatalf("expected original SavePath preserved for seeding, got %q", task.SavePath)
+	}
+	if !hasTag(task.Tags, "VELABOX") || !hasTag(task.Tags, "ANIME") {
+		t.Fatalf("expected subscription tags added, got %q", task.Tags)
+	}
+
+	// Verify DB upgraded and visible to organizer.
+	persisted, err := st.GetDownloadTaskByHash(wantHash)
+	if err != nil || persisted.Source != "subscribe" || !persisted.Protected || persisted.Organized {
+		t.Fatalf("unexpected persisted claimed task: %+v err=%v", persisted, err)
+	}
+	unorg, err := st.ListUnorganizedCompletedDownloads()
+	if err != nil || len(unorg) != 1 || unorg[0].Hash != wantHash {
+		t.Fatalf("expected claimed task in ListUnorganizedCompletedDownloads, got %+v err=%v", unorg, err)
+	}
+
+	// Subsequent SyncTorrents must NOT downgrade source back to brush despite lingering PT馒头 tag.
+	if _, err := mgr.SyncTorrents(ctx); err != nil {
+		t.Fatalf("post-claim SyncTorrents: %v", err)
+	}
+	afterSync, _ := st.GetDownloadTaskByHash(wantHash)
+	if afterSync == nil || afterSync.Source != "subscribe" || !afterSync.Protected || afterSync.Title != "诛仙" {
+		t.Fatalf("post-claim SyncTorrents downgraded task: %+v", afterSync)
+	}
+
+	// Test race-condition fallback: pre-check misses, /add returns "Fails." while torrent appears right before /add.
+	raceInfo := "d6:lengthi2048e4:name12:Race.Ep1.mkv6:pieces20:11111111112222222222e"
+	raceBytes := []byte("d8:announce15:http://pt.local4:info" + raceInfo + "e")
+	raceSum := sha1.Sum([]byte(raceInfo))
+	raceHash := hex.EncodeToString(raceSum[:])
+	fqb.addBehavior = func(r *http.Request) {
+		fqb.torrents = append(fqb.torrents, model.QBTorrent{
+			Hash:        raceHash,
+			Name:        "Race.Ep1.mkv",
+			Tags:        "PT馒头",
+			SavePath:    "/download/MT/PT刷流",
+			ContentPath: "/download/MT/PT刷流/Race.Ep1.mkv",
+			Size:        2048,
+			Progress:    1.0,
+			State:       "stalledUP",
+		})
+	}
+	raceTask, err := mgr.Submit(ctx, SubmitRequest{
+		Filename:    "race.torrent",
+		TorrentData: raceBytes,
+		Source:      "subscribe",
+		MediaType:   model.MediaTypeTV,
+		Title:       "RaceShow",
+		Season:      1,
+		Episodes:    "S01E01",
+	})
+	if err != nil {
+		t.Fatalf("race-condition fallback claim failed: %v", err)
+	}
+	if raceTask.Hash != raceHash || raceTask.Source != "subscribe" || !raceTask.Protected {
+		t.Fatalf("unexpected race claimed task: %+v", raceTask)
+	}
+
+	// Test claiming a fraction-downloaded brush torrent (priority=0 skipped files must be restored and resumed).
+	fracInfo := "d6:lengthi4096e4:name13:Frac.Pack.mkv6:pieces20:33333333334444444444e"
+	fracBytes := []byte("d8:announce15:http://pt.local4:info" + fracInfo + "e")
+	fracSum := sha1.Sum([]byte(fracInfo))
+	fracHash := hex.EncodeToString(fracSum[:])
+	fqb.addBehavior = nil
+	fqb.torrents = append(fqb.torrents, model.QBTorrent{
+		Hash:     fracHash,
+		Name:     "Frac.Pack",
+		Tags:     "PT馒头",
+		SavePath: "/download/MT/PT刷流",
+		Size:     4096,
+		Progress: 1.0, // qB reports 1.0 when non-skipped subset completes
+		State:    "pausedUP",
+	})
+	fqb.torrentFiles[fracHash] = []model.QBTorrentFile{
+		{Index: 0, Name: "Frac.Pack/E01.mkv", Size: 2048, Progress: 1.0, Priority: 1},
+		{Index: 1, Name: "Frac.Pack/E02.mkv", Size: 2048, Progress: 0.0, Priority: 0},
+	}
+	fracTask, err := mgr.Submit(ctx, SubmitRequest{
+		Filename:    "frac.torrent",
+		TorrentData: fracBytes,
+		Source:      "subscribe",
+		MediaType:   model.MediaTypeTV,
+		Title:       "FracShow",
+		Season:      1,
+		Episodes:    "S01 全季",
+	})
+	if err != nil {
+		t.Fatalf("fraction claim failed: %v", err)
+	}
+	if len(fqb.filePrioCalls) != 1 || fqb.filePrioCalls[0] != fracHash+":1:1" {
+		t.Fatalf("expected skipped file restored to priority 1, got %+v", fqb.filePrioCalls)
+	}
+	if len(fqb.resumed) == 0 || fqb.resumed[len(fqb.resumed)-1] != fracHash {
+		t.Fatalf("expected fraction torrent resumed, got resumed=%+v", fqb.resumed)
+	}
+	if fracTask.Progress >= 0.9999 {
+		t.Fatalf("expected incomplete recalculated progress after restoring skipped file, got %v", fracTask.Progress)
 	}
 }

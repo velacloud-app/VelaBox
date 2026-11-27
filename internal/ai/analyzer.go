@@ -382,6 +382,14 @@ func NewAnalyzer(cfgMgr *config.Manager, st *store.Store, opts ...Option) *Analy
 	return a
 }
 
+// TMDB returns the configured TMDB verification client.
+func (a *Analyzer) TMDB() *TMDBClient {
+	if a == nil {
+		return nil
+	}
+	return a.tmdb
+}
+
 func (a *Analyzer) waitRetry(ctx context.Context, d time.Duration) error {
 	if a.retryWait != nil {
 		return a.retryWait(ctx, d)

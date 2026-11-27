@@ -7,6 +7,7 @@ import (
 	"velabox/internal/config"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
+	"velabox/internal/subscribe"
 )
 
 // MTeamService defines M-Team PT site operations exposed to the HTTP API.
@@ -111,6 +112,20 @@ type DownloadPagedService interface {
 type SubscribePagedService interface {
 	ListPaged(state, searchStatus, keyword string, limit, offset int) ([]model.Subscription, int, model.SubscriptionStats, error)
 	ListHistoryPaged(status, mediaType string, limit, offset int) ([]model.SubscriptionDownload, int, model.SubscriptionHistoryStats, error)
+}
+
+type SubscribeInteractiveService interface {
+	PreviewSearch(ctx context.Context, subID int64, opts subscribe.PreviewSearchOptions) (*model.SubSearchPreviewResult, error)
+	DownloadSelected(ctx context.Context, subID int64, torrents []model.MTeamTorrent) (*model.SubDownloadSelectionResult, error)
+}
+
+type SubscribeDetailService interface {
+	GetDetail(ctx context.Context, subID int64) (*model.SubDetailResponse, error)
+}
+
+type PosterResolverService interface {
+	ResolveSubscriptionPoster(ctx context.Context, subID int64) (data []byte, contentType string, etag string, err error)
+	ProxyAllowedPoster(ctx context.Context, rawURL string) (data []byte, contentType string, etag string, err error)
 }
 
 type EmbyPagedService interface {

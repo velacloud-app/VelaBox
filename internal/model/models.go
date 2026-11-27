@@ -666,3 +666,106 @@ type EmbyAuditReport struct {
 	EducationGroups   []EmbyEducationGroup   `json:"education_groups"`
 	Warnings          []string               `json:"warnings,omitempty"`
 }
+
+// SubSearchCandidate represents one M-Team candidate torrent evaluated against a subscription
+// for the interactive search & pick workbench.
+type SubSearchCandidate struct {
+	Torrent           MTeamTorrent            `json:"torrent"`
+	Matched           bool                    `json:"matched"`
+	Recommended       bool                    `json:"recommended"`
+	AlreadyDownloaded bool                    `json:"already_downloaded"`
+	DownloadStatus    string                  `json:"download_status,omitempty"` // downloading, completed, organized
+	ParsedSeasons     []int                   `json:"parsed_seasons,omitempty"`
+	ParsedEpisodes    []int                   `json:"parsed_episodes,omitempty"`
+	IsSeasonPack      bool                    `json:"is_season_pack,omitempty"`
+	EpisodesLabel     string                  `json:"episodes_label,omitempty"`
+	CoveredMissing    []int                   `json:"covered_missing,omitempty"`
+	RejectReasons     []string                `json:"reject_reasons,omitempty"`
+	AIVerdict         *AITorrentVerifyVerdict `json:"ai_verdict,omitempty"`
+}
+
+// SubSearchPreviewResult is returned by POST /api/v1/subscriptions/{id}/preview-search.
+type SubSearchPreviewResult struct {
+	SubscriptionID         int64                `json:"subscription_id"`
+	Title                  string               `json:"title"`
+	OriginalTitle          string               `json:"original_title,omitempty"`
+	Year                   string               `json:"year,omitempty"`
+	MediaType              MediaType            `json:"media_type"`
+	Season                 int                  `json:"season,omitempty"`
+	TotalEpisodes          int                  `json:"total_episodes,omitempty"`
+	MissingEpisodes        []int                `json:"missing_episodes,omitempty"`
+	KeywordsUsed           []string             `json:"keywords_used"`
+	TotalCandidates        int                  `json:"total_candidates"`
+	MatchedCount           int                  `json:"matched_count"`
+	RecommendedCount       int                  `json:"recommended_count"`
+	AlreadyDownloadedCount int                  `json:"already_downloaded_count"`
+	EmbyAlreadyComplete    bool                 `json:"emby_already_complete,omitempty"`
+	UsedAIVerify           bool                 `json:"used_ai_verify,omitempty"`
+	Message                string               `json:"message,omitempty"`
+	Candidates             []SubSearchCandidate `json:"candidates"`
+}
+
+// SubDownloadedItem summarizes one torrent pushed to qBittorrent for a subscription.
+type SubDownloadedItem struct {
+	TorrentID    string `json:"torrent_id"`
+	TorrentTitle string `json:"torrent_title"`
+	TorrentSize  int64  `json:"torrent_size,omitempty"`
+	Episodes     string `json:"episodes,omitempty"`
+	TorrentHash  string `json:"torrent_hash,omitempty"`
+	Status       string `json:"status"` // submitted, error
+	Error        string `json:"error,omitempty"`
+}
+
+// SubDownloadSelectionResult summarizes POST /api/v1/subscriptions/{id}/download-torrents.
+type SubDownloadSelectionResult struct {
+	SubscriptionID int64               `json:"subscription_id"`
+	Title          string              `json:"title"`
+	Submitted      int                 `json:"submitted"`
+	Failed         int                 `json:"failed"`
+	MissingAfter   []int               `json:"missing_after,omitempty"`
+	StateAfter     string              `json:"state_after"`
+	Message        string              `json:"message,omitempty"`
+	Items          []SubDownloadedItem `json:"items"`
+}
+
+// SubSeasonOverview represents one season of a TV/Anime series in the subscription detail view.
+type SubSeasonOverview struct {
+	Season            int     `json:"season"`
+	Name              string  `json:"name,omitempty"`
+	Year              string  `json:"year,omitempty"`
+	EpisodeCount      int     `json:"episode_count"`
+	DoubanID          string  `json:"douban_id,omitempty"`
+	PosterURL         string  `json:"poster_url,omitempty"`
+	Rating            float64 `json:"rating,omitempty"`
+	SubscriptionID    int64   `json:"subscription_id,omitempty"`
+	SubscriptionState string  `json:"subscription_state,omitempty"`
+	MissingEpisodes   []int   `json:"missing_episodes,omitempty"`
+	EmbyEpisodes      []int   `json:"emby_episodes,omitempty"`
+	InFlightEpisodes  []int   `json:"in_flight_episodes,omitempty"`
+	InFlightFullPack  bool    `json:"in_flight_full_pack,omitempty"`
+	Source            string  `json:"source,omitempty"`
+}
+
+// SubDownloadRecordView enriches a SubscriptionDownload with live qB/organize pipeline details.
+type SubDownloadRecordView struct {
+	SubscriptionDownload
+	OrganizeError string `json:"organize_error,omitempty"`
+	QBState       string `json:"qb_state,omitempty"`
+	Organized     bool   `json:"organized,omitempty"`
+}
+
+// SubDetailResponse aggregates full metadata, seasons, Emby coverage, and download pipeline
+// for the subscription poster detail & episode-picker modal.
+type SubDetailResponse struct {
+	Subscription         Subscription            `json:"subscription"`
+	EmbyItemID           string                  `json:"emby_item_id,omitempty"`
+	EmbyMatched          bool                    `json:"emby_matched"`
+	EmbyLibraryName      string                  `json:"emby_library_name,omitempty"`
+	EmbyPath             string                  `json:"emby_path,omitempty"`
+	EmbyTotalEpisodes    int                     `json:"emby_total_episodes,omitempty"`
+	Overview             string                  `json:"overview,omitempty"`
+	Rating               float64                 `json:"rating,omitempty"`
+	Seasons              []SubSeasonOverview     `json:"seasons,omitempty"`
+	RelatedSubscriptions []Subscription          `json:"related_subscriptions,omitempty"`
+	Downloads            []SubDownloadRecordView `json:"downloads,omitempty"`
+}

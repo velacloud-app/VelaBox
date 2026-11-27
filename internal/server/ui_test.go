@@ -1844,6 +1844,108 @@ const state = vm.runInContext('state', ctx);
     'applySubAuditFixByIdx PUTs AI suggested fields to subscription');
   assert.strictEqual(state.subDirty.list, true, 'applySubAuditFixByIdx marks subscription list dirty');
 
+  // 22. Poster wall, season/episode detail selector, and interactive search & pick workbench
+  resetLogs();
+  let savedEpPut = null;
+  let createdSeasonPost = null;
+  let downloadedSelectionBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/subscriptions?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 43, title: '全职法师', year: '2016', media_type: 'anime', season: 1, total_episodes: 12, missing_episodes: [1, 2], state: 'active', source: 'manual' }],
+            total: 1, page: 1, page_size: 20, total_pages: 1,
+            stats: { total: 1, active: 1, completed: 0, paused: 0 }
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/subscriptions/43/detail') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            subscription: { id: 43, title: '全职法师', year: '2016', media_type: 'anime', season: 1, total_episodes: 12, missing_episodes: [3, 4], state: 'active', source: 'manual' },
+            emby_matched: true, emby_total_episodes: 2,
+            seasons: [
+              { season: 1, name: '第 1 季', year: '2016', episode_count: 12, subscription_id: 43, subscription_state: 'active', missing_episodes: [3, 4], emby_episodes: [1, 2] },
+              { season: 2, name: '第 2 季', year: '2017', episode_count: 12, douban_id: '27157725' }
+            ],
+            related_subscriptions: [{ id: 43, title: '全职法师', season: 1, total_episodes: 12, missing_episodes: [3, 4], state: 'active' }],
+            downloads: [{ id: 142, subscription_id: 43, title: '全职法师', season: 1, episodes: 'S01 全季', torrent_title: 'Quan Zhi Fa Shi S01', status: 'completed', organize_error: '' }]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/subscriptions/43' && opts && opts.method === 'PUT') {
+      savedEpPut = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 43, title: '全职法师', season: 1 } }) };
+    }
+    if (url === '/api/v1/subscriptions' && opts && opts.method === 'POST') {
+      createdSeasonPost = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 44, title: '全职法师', season: 2 } }) };
+    }
+    if (url === '/api/v1/subscriptions/43/preview-search' && opts && opts.method === 'POST') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            subscription_id: 43, title: '全职法师', media_type: 'anime', season: 1,
+            keywords_used: ['全职法师 S01', '全职法师'],
+            total_candidates: 2, matched_count: 1, recommended_count: 1,
+            message: '共检索到 2 条候选，其中 1 条符合规则、推荐下载 1 条',
+            candidates: [
+              { torrent: { id: '711273', title: 'Quan Zhi Fa Shi S01 2016 1080p', size: 698509569, seeders: 8, free: true }, matched: true, recommended: true, episodes_label: 'S01 全季' },
+              { torrent: { id: '829854', title: 'The Almighty Wizard SP S01', size: 1406871390, seeders: 10 }, matched: false, recommended: false, reject_reasons: ['特别篇 / SP / OVA / 剧场版与正片订阅不符'] }
+            ]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/subscriptions/43/download-torrents' && opts && opts.method === 'POST') {
+      downloadedSelectionBody = JSON.parse(opts.body);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            subscription_id: 43, title: '全职法师', submitted: 1, failed: 0, state_after: 'completed',
+            message: '已成功推送 1 个种子至 qBittorrent',
+            items: [{ torrent_id: '711273', torrent_title: 'Quan Zhi Fa Shi S01 2016 1080p', episodes: 'S01 全季', status: 'submitted' }]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadSubscriptions();
+  assert(elements['sub-wall-grid'].innerHTML.includes('sub-poster-card'), 'Poster wall renders poster cards');
+  assert(elements['sub-wall-grid'].innerHTML.includes('openSubDetailModal(43)'), 'Poster card clicks into detail modal');
+  assert(elements['sub-wall-grid'].innerHTML.includes('openSubSearchModal(43)'), 'Poster card opens interactive search workbench');
+
+  await ctx.openSubDetailModal(43);
+  assert(elements['sub-detail-body'].innerHTML.includes('第 1 季') && elements['sub-detail-body'].innerHTML.includes('第 2 季'), 'Detail modal renders multi-season tabs');
+  assert(elements['sub-detail-body'].innerHTML.includes('toggleDetailEpisode(5)'), 'Detail modal renders interactive episode chips');
+  ctx.toggleDetailEpisode(5);
+  await ctx.saveDetailSeasonEpisodes();
+  assert(savedEpPut && Array.isArray(savedEpPut.missing_episodes) && savedEpPut.missing_episodes.includes(5), 'saveDetailSeasonEpisodes sends updated missing_episodes');
+
+  ctx.selectDetailSeason(2);
+  await ctx.subscribeDetailSeason(false);
+  assert(createdSeasonPost && createdSeasonPost.season === 2 && createdSeasonPost.douban_id === '27157725', 'subscribeDetailSeason creates subscription for Season 2');
+
+  await ctx.openSubSearchModal(43);
+  assert(elements['sub-search-cands-body'].innerHTML.includes('Quan Zhi Fa Shi S01 2016 1080p'), 'Search workbench shows candidate torrent title');
+  assert(elements['sub-search-cands-body'].innerHTML.includes('特别篇 / SP / OVA / 剧场版与正片订阅不符'), 'Search workbench explains reject reason');
+  await ctx.downloadSelectedSubSearchTorrents();
+  assert(downloadedSelectionBody && downloadedSelectionBody.torrents.length === 1 && downloadedSelectionBody.torrents[0].id === '711273', 'downloadSelectedSubSearchTorrents submits recommended selected torrent');
+  assert(elements['sub-search-pushed-list'].innerHTML.includes('Quan Zhi Fa Shi S01 2016 1080p'), 'Search workbench displays exact pushed torrent confirmation');
+
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {
   console.error(err);

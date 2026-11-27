@@ -242,11 +242,16 @@ func (s *Server) buildHandler() http.Handler {
 	// Douban & Subscriptions
 	mux.HandleFunc("POST /api/v1/douban/sync", s.handleDoubanSync)
 	mux.HandleFunc("GET /api/v1/douban/search", s.handleDoubanSearch)
+	mux.HandleFunc("GET /api/v1/poster", s.handlePosterProxy)
 	mux.HandleFunc("GET /api/v1/subscriptions", s.handleSubList)
 	mux.HandleFunc("POST /api/v1/subscriptions", s.handleSubSave)
+	mux.HandleFunc("GET /api/v1/subscriptions/{id}/detail", s.handleSubDetail)
+	mux.HandleFunc("GET /api/v1/subscriptions/{id}/poster", s.handleSubPoster)
 	mux.HandleFunc("PUT /api/v1/subscriptions/{id}", s.handleSubUpdate)
 	mux.HandleFunc("DELETE /api/v1/subscriptions/{id}", s.handleSubDelete)
 	mux.HandleFunc("POST /api/v1/subscriptions/{id}/search", s.handleSubSearchOne)
+	mux.HandleFunc("POST /api/v1/subscriptions/{id}/preview-search", s.handleSubPreviewSearch)
+	mux.HandleFunc("POST /api/v1/subscriptions/{id}/download-torrents", s.handleSubDownloadTorrents)
 	mux.HandleFunc("POST /api/v1/subscriptions/search-all", s.handleSubSearchAll)
 	mux.HandleFunc("GET /api/v1/subscriptions/unavailable", s.handleSubUnavailable)
 	mux.HandleFunc("GET /api/v1/subscriptions/history", s.handleSubHistory)
@@ -608,7 +613,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		candidates := extractAPIKeyCandidates(r, path == "/api/v1/mteam/large-packs/rss")
+		allowQuery := path == "/api/v1/mteam/large-packs/rss" || (r.Method == http.MethodGet && isPosterAuthQueryPath(path))
+		candidates := extractAPIKeyCandidates(r, allowQuery)
 		if !matchesAnyAPIKey(candidates, apiKey) {
 			writeError(w, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
 			return
@@ -2396,7 +2402,22 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	if existing.MissingEpisodes != nil {
 		sub.MissingEpisodes = append([]int(nil), existing.MissingEpisodes...)
 	}
-	if err := decodeJSON(r, &sub); err != nil {
+	rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
+	if readErr != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("read subscription payload: %v", readErr))
+		return
+	}
+	if int64(len(rawBody)) > maxJSONBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "subscription payload too large")
+		return
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &rawFields); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid subscription payload: %v", err))
+		return
+	}
+	_, explicitMissingEps := rawFields["missing_episodes"]
+	if err := json.Unmarshal(rawBody, &sub); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid subscription payload: %v", err))
 		return
 	}
@@ -2462,7 +2483,25 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		sub.Season = 0
 		sub.MissingEpisodes = nil
 	} else if !manuallyCompleted {
-		if sub.MediaType != existing.MediaType || sub.Season != existing.Season || sub.StartEpisode != existing.StartEpisode {
+		if explicitMissingEps {
+			// Respect user-selected episode list from the episode picker (positive, deduped, sorted).
+			seen := make(map[int]struct{}, len(sub.MissingEpisodes))
+			cleaned := make([]int, 0, len(sub.MissingEpisodes))
+			for _, ep := range sub.MissingEpisodes {
+				if ep > 0 && (sub.TotalEpisodes <= 0 || ep <= sub.TotalEpisodes) {
+					if _, dup := seen[ep]; !dup {
+						seen[ep] = struct{}{}
+						cleaned = append(cleaned, ep)
+					}
+				}
+			}
+			for i := 1; i < len(cleaned); i++ {
+				for j := i; j > 0 && cleaned[j] < cleaned[j-1]; j-- {
+					cleaned[j], cleaned[j-1] = cleaned[j-1], cleaned[j]
+				}
+			}
+			sub.MissingEpisodes = cleaned
+		} else if sub.MediaType != existing.MediaType || sub.Season != existing.Season || sub.StartEpisode != existing.StartEpisode {
 			sub.MissingEpisodes = nil
 		} else if sub.TotalEpisodes > existing.TotalEpisodes {
 			startAppend := existing.TotalEpisodes + 1

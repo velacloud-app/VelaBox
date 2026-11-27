@@ -30,7 +30,7 @@ import (
 	"velabox/internal/subscribe"
 )
 
-var version = "v1.0.0"
+var version = "v1.1.1"
 
 type application struct {
 	cfgMgr       *config.Manager
@@ -225,7 +225,15 @@ func buildApplication(cfgPath string) (*application, error) {
 		MTeam:             &serverMTeamAdapter{client: mteamClient},
 		Brush:             &serverBrushAdapter{engine: brushEngine, st: st},
 		Download:          &serverDownloadAdapter{mgr: downloadMgr, qbClient: qbClient, st: st},
-		Subscribe:         &serverSubscribeAdapter{svc: subSvc, douban: doubanClient, st: st},
+		Subscribe: &serverSubscribeAdapter{
+			svc:     subSvc,
+			douban:  doubanClient,
+			st:      st,
+			emby:    embyClient,
+			ai:      aiAnalyzer,
+			cfgMgr:  cfgMgr,
+			posters: newPosterCache(cfgMgr),
+		},
 		Emby:              &serverEmbyAdapter{client: embyClient, st: st},
 		EmbyAudit:         auditSvc,
 		Organizer:         &serverOrganizerAdapter{svc: orgSvc, st: st, downloadMgr: downloadMgr, cfgMgr: cfgMgr},

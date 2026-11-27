@@ -1575,9 +1575,10 @@ func classifyMediaType(isTV bool, episodesCount int, genres []string) model.Medi
 }
 
 var (
-	reQnmob    = regexp.MustCompile(`qnmob\d+`)
-	qnmobBytes = []byte("qnmob")
-	img1Bytes  = []byte("img1")
+	reQnmob         = regexp.MustCompile(`qnmob\d+`)
+	reDoubanSignImg = regexp.MustCompile(`img\d+-sign\.doubanio\.com`)
+	qnmobBytes      = []byte("qnmob")
+	img1Bytes       = []byte("img1")
 )
 
 func normalizeFrodoJSON(body []byte) []byte {
@@ -1598,7 +1599,11 @@ func normalizePosterURL(u string) string {
 	if strings.Contains(u, "qnmob") {
 		u = reQnmob.ReplaceAllString(u, "img1")
 	}
+	if strings.Contains(u, "-sign.doubanio.com") {
+		u = reDoubanSignImg.ReplaceAllString(u, "img1.doubanio.com")
+	}
 	u = strings.ReplaceAll(u, "s_ratio_poster", "m_ratio_poster")
+	u = strings.ReplaceAll(u, "/view/photo/large/", "/view/photo/m_ratio_poster/")
 	return u
 }
 

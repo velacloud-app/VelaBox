@@ -81,17 +81,19 @@ type DoubanSyncResult struct {
 
 // SubSearchResult summarizes a subscription search & download attempt.
 type SubSearchResult struct {
-	SubscriptionID  int64           `json:"subscription_id"`
-	Title           string          `json:"title"`
-	MediaType       model.MediaType `json:"media_type"`
-	Season          int             `json:"season,omitempty"`
-	Status          string          `json:"status"` // completed, downloaded, no_match, skipped, error
-	Candidates      int             `json:"candidates"`
-	Matched         int             `json:"matched"`
-	Downloaded      int             `json:"downloaded"`
-	DownloadedItems []string        `json:"downloaded_items,omitempty"`
-	MissingAfter    []int           `json:"missing_after,omitempty"`
-	Message         string          `json:"message,omitempty"`
+	SubscriptionID    int64                     `json:"subscription_id"`
+	Title             string                    `json:"title"`
+	MediaType         model.MediaType           `json:"media_type"`
+	Season            int                       `json:"season,omitempty"`
+	Status            string                    `json:"status"` // completed, downloaded, no_match, skipped, error
+	KeywordsUsed      []string                  `json:"keywords_used,omitempty"`
+	Candidates        int                       `json:"candidates"`
+	Matched           int                       `json:"matched"`
+	Downloaded        int                       `json:"downloaded"`
+	DownloadedItems   []string                  `json:"downloaded_items,omitempty"`
+	DownloadedDetails []model.SubDownloadedItem `json:"downloaded_details,omitempty"`
+	MissingAfter      []int                     `json:"missing_after,omitempty"`
+	Message           string                    `json:"message,omitempty"`
 }
 
 // Service manages media subscriptions, Douban synchronization, and M-Team auto-search.
@@ -811,6 +813,7 @@ func (s *Service) searchLoadedSubscriptionLocked(
 	}
 
 	// 2 & 3. Search M-Team with fallback keywords and filter/rank candidates.
+	res.KeywordsUsed = buildSearchKeywords(*sub)
 	candidates, matched, err := s.searchCandidates(ctx, *sub, cfg.Subscribe.DefaultFilter, cfg.Subscribe.OrderBy, dlHistory.torrentIDs)
 	if err != nil {
 		sub.LastSearchedAt = time.Now()
@@ -1391,12 +1394,20 @@ func (s *Service) downloadMovieMatch(ctx context.Context, sub *model.Subscriptio
 	var lastErr error
 	for _, mc := range matched {
 		cand := mc.torrent
-		if err := s.fetchAndSubmit(ctx, *sub, cand, ""); err != nil {
+		hash, err := s.fetchAndSubmitWithHash(ctx, *sub, cand, "")
+		if err != nil {
 			lastErr = err
 			continue
 		}
 		res.Downloaded++
 		res.DownloadedItems = append(res.DownloadedItems, cand.Title)
+		res.DownloadedDetails = append(res.DownloadedDetails, model.SubDownloadedItem{
+			TorrentID:    cand.ID,
+			TorrentTitle: cand.Title,
+			TorrentSize:  cand.Size,
+			TorrentHash:  hash,
+			Status:       "submitted",
+		})
 		sub.State = "completed"
 		return nil
 	}
@@ -1445,6 +1456,9 @@ func (s *Service) downloadSeriesMatches(
 
 	// Ongoing series with unknown total / missing episodes: pick top-ranked unpushed candidate
 	if len(sub.MissingEpisodes) == 0 {
+		if dlHistory.submittedFullPack {
+			return true, false, downloadedEps, nil
+		}
 		var lastErr error
 		for _, pc := range parsed {
 			if len(pc.se.Episodes) > 0 && allEpisodesInSet(pc.se.Episodes, dlHistory.submittedEpisodes) {
@@ -1452,12 +1466,21 @@ func (s *Service) downloadSeriesMatches(
 				continue
 			}
 			epLabel := formatSeasonEpisodesLabel(sub.Season, pc.se.Episodes, pc.se.IsSeasonPack)
-			if err := s.fetchAndSubmit(ctx, *sub, pc.torrent, epLabel); err != nil {
+			hash, err := s.fetchAndSubmitWithHash(ctx, *sub, pc.torrent, epLabel)
+			if err != nil {
 				lastErr = err
 				continue
 			}
 			res.Downloaded++
 			res.DownloadedItems = append(res.DownloadedItems, pc.torrent.Title)
+			res.DownloadedDetails = append(res.DownloadedDetails, model.SubDownloadedItem{
+				TorrentID:    pc.torrent.ID,
+				TorrentTitle: pc.torrent.Title,
+				TorrentSize:  pc.torrent.Size,
+				Episodes:     epLabel,
+				TorrentHash:  hash,
+				Status:       "submitted",
+			})
 			recordDownloadedEps(pc.se.Episodes)
 			if pc.se.IsSeasonPack && sub.TotalEpisodes > 0 {
 				sub.State = "completed"
@@ -1499,12 +1522,21 @@ func (s *Service) downloadSeriesMatches(
 	if len(fullCoveragePacks) > 0 && (len(remaining) > 1 || !hasSingleEpForOnlyRemaining) {
 		for _, pack := range fullCoveragePacks {
 			epLabel := formatSeasonEpisodesLabel(sub.Season, pack.se.Episodes, true)
-			if err := s.fetchAndSubmit(ctx, *sub, pack.torrent, epLabel); err != nil {
+			hash, err := s.fetchAndSubmitWithHash(ctx, *sub, pack.torrent, epLabel)
+			if err != nil {
 				lastErr = err
 				continue
 			}
 			res.Downloaded++
 			res.DownloadedItems = append(res.DownloadedItems, pack.torrent.Title)
+			res.DownloadedDetails = append(res.DownloadedDetails, model.SubDownloadedItem{
+				TorrentID:    pack.torrent.ID,
+				TorrentTitle: pack.torrent.Title,
+				TorrentSize:  pack.torrent.Size,
+				Episodes:     epLabel,
+				TorrentHash:  hash,
+				Status:       "submitted",
+			})
 			recordDownloadedEps(pack.se.Episodes)
 			sub.MissingEpisodes = nil
 			sub.State = "completed"
@@ -1519,12 +1551,21 @@ func (s *Service) downloadSeriesMatches(
 			continue
 		}
 		epLabel := formatSeasonEpisodesLabel(sub.Season, covered, pc.se.IsSeasonPack)
-		if err := s.fetchAndSubmit(ctx, *sub, pc.torrent, epLabel); err != nil {
+		hash, err := s.fetchAndSubmitWithHash(ctx, *sub, pc.torrent, epLabel)
+		if err != nil {
 			lastErr = err
 			continue
 		}
 		res.Downloaded++
 		res.DownloadedItems = append(res.DownloadedItems, pc.torrent.Title)
+		res.DownloadedDetails = append(res.DownloadedDetails, model.SubDownloadedItem{
+			TorrentID:    pc.torrent.ID,
+			TorrentTitle: pc.torrent.Title,
+			TorrentSize:  pc.torrent.Size,
+			Episodes:     epLabel,
+			TorrentHash:  hash,
+			Status:       "submitted",
+		})
 		recordDownloadedEps(covered)
 		for _, ep := range covered {
 			delete(remaining, ep)
@@ -1538,12 +1579,21 @@ func (s *Service) downloadSeriesMatches(
 	if len(remaining) > 0 && res.Downloaded == 0 && len(fullCoveragePacks) > 0 {
 		for _, pack := range fullCoveragePacks {
 			epLabel := formatSeasonEpisodesLabel(sub.Season, pack.se.Episodes, true)
-			if err := s.fetchAndSubmit(ctx, *sub, pack.torrent, epLabel); err != nil {
+			hash, err := s.fetchAndSubmitWithHash(ctx, *sub, pack.torrent, epLabel)
+			if err != nil {
 				lastErr = err
 				continue
 			}
 			res.Downloaded++
 			res.DownloadedItems = append(res.DownloadedItems, pack.torrent.Title)
+			res.DownloadedDetails = append(res.DownloadedDetails, model.SubDownloadedItem{
+				TorrentID:    pack.torrent.ID,
+				TorrentTitle: pack.torrent.Title,
+				TorrentSize:  pack.torrent.Size,
+				Episodes:     epLabel,
+				TorrentHash:  hash,
+				Status:       "submitted",
+			})
 			recordDownloadedEps(pack.se.Episodes)
 			sub.MissingEpisodes = nil
 			sub.State = "completed"
@@ -1562,35 +1612,54 @@ func (s *Service) downloadSeriesMatches(
 }
 
 func (s *Service) fetchAndSubmit(ctx context.Context, sub model.Subscription, cand model.MTeamTorrent, episodesLabel string) error {
+	_, err := s.fetchAndSubmitWithHash(ctx, sub, cand, episodesLabel)
+	return err
+}
+
+func (s *Service) fetchAndSubmitWithHash(ctx context.Context, sub model.Subscription, cand model.MTeamTorrent, episodesLabel string) (string, error) {
 	target := strings.TrimSpace(cand.ID)
 	if target == "" {
 		target = strings.TrimSpace(cand.DownloadURL)
 	}
 	dlURL, err := s.mteam.GenDownloadURL(ctx, target)
 	if err != nil {
-		return fmt.Errorf("gen download url for %s: %w", cand.Title, err)
+		return "", fmt.Errorf("gen download url for %s: %w", cand.Title, err)
 	}
 	if dlURL == "" {
 		dlURL = cand.DownloadURL
 	}
 	torrentBytes, err := s.mteam.DownloadTorrentBytes(ctx, dlURL)
 	if err != nil {
-		return fmt.Errorf("download torrent bytes for %s: %w", cand.Title, err)
+		return "", fmt.Errorf("download torrent bytes for %s: %w", cand.Title, err)
 	}
-	var torrentHash string
+	var (
+		torrentHash string
+		alreadyDone bool
+	)
 	if rdl, ok := s.dl.(ResultDownloader); ok {
 		dt, err := rdl.SubmitTorrentWithResult(ctx, sub, cand, torrentBytes, dlURL)
 		if err != nil {
-			return fmt.Errorf("submit torrent %s: %w", cand.Title, err)
+			return "", fmt.Errorf("submit torrent %s: %w", cand.Title, err)
 		}
 		if dt != nil {
 			torrentHash = dt.Hash
+			alreadyDone = dt.Progress >= 0.9999 &&
+				dt.State != "error" && dt.State != "missingFiles" &&
+				dt.State != "checkingDL" && dt.State != "checkingUP" &&
+				dt.State != "checkingResumeData" && dt.State != "moving" && dt.State != "metaDL"
 		}
 	} else if err := s.dl.SubmitTorrent(ctx, sub, cand, torrentBytes, dlURL); err != nil {
-		return fmt.Errorf("submit torrent %s: %w", cand.Title, err)
+		return "", fmt.Errorf("submit torrent %s: %w", cand.Title, err)
 	}
 
 	if s.store != nil {
+		now := time.Now()
+		status := "downloading"
+		var completedAt time.Time
+		if alreadyDone {
+			status = "completed"
+			completedAt = now
+		}
 		_, _ = s.store.AddSubscriptionDownload(&model.SubscriptionDownload{
 			SubscriptionID: sub.ID,
 			Title:          sub.Title,
@@ -1607,12 +1676,13 @@ func (s *Service) fetchAndSubmit(ctx context.Context, sub model.Subscription, ca
 			TorrentSize:    cand.Size,
 			TorrentHash:    torrentHash,
 			Site:           "M-Team",
-			Status:         "downloading",
+			Status:         status,
 			Source:         "subscribe",
-			DownloadedAt:   time.Now(),
+			DownloadedAt:   now,
+			CompletedAt:    completedAt,
 		})
 	}
-	return nil
+	return torrentHash, nil
 }
 
 func (s *Service) recordEmbyCompletedHistory(sub model.Subscription, note string) {
@@ -1722,14 +1792,17 @@ func intersectEpisodes(eps []int, remaining map[int]struct{}) []int {
 
 type subDownloadHistory struct {
 	torrentIDs        map[string]struct{}
+	torrentStatus     map[string]string
 	inFlightEpisodes  map[int]struct{}
 	submittedEpisodes map[int]struct{}
 	inFlightFullPack  bool
+	submittedFullPack bool
 }
 
 func newEmptySubDownloadHistory() *subDownloadHistory {
 	return &subDownloadHistory{
 		torrentIDs:        make(map[string]struct{}),
+		torrentStatus:     make(map[string]string),
 		inFlightEpisodes:  make(map[int]struct{}),
 		submittedEpisodes: make(map[int]struct{}),
 	}
@@ -1738,7 +1811,8 @@ func newEmptySubDownloadHistory() *subDownloadHistory {
 func (s *Service) loadSubDownloadHistory(subID int64, mediaType model.MediaType) subDownloadHistory {
 	parseEpisodes := isSeriesType(mediaType)
 	h := subDownloadHistory{
-		torrentIDs: make(map[string]struct{}),
+		torrentIDs:    make(map[string]struct{}),
+		torrentStatus: make(map[string]string),
 	}
 	if parseEpisodes {
 		h.inFlightEpisodes = make(map[int]struct{})
@@ -1754,11 +1828,17 @@ func (s *Service) loadSubDownloadHistory(subID int64, mediaType model.MediaType)
 	for _, rec := range recs {
 		if tid := strings.TrimSpace(rec.TorrentID); tid != "" {
 			h.torrentIDs[tid] = struct{}{}
+			if prev, exists := h.torrentStatus[tid]; !exists || prev == "downloading" {
+				h.torrentStatus[tid] = rec.Status
+			}
 		}
 		if !parseEpisodes {
 			continue
 		}
 		se := ParseTorrentSeasonEpisodes(rec.TorrentTitle, rec.Episodes)
+		if se.IsSeasonPack && len(se.Episodes) == 0 {
+			h.submittedFullPack = true
+		}
 		for _, ep := range se.Episodes {
 			if ep > 0 {
 				h.submittedEpisodes[ep] = struct{}{}
