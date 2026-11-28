@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"velabox/internal/config"
@@ -28,6 +29,7 @@ import (
 	"velabox/internal/model"
 	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
+	"velabox/internal/updater"
 )
 
 //go:embed ui/index.html
@@ -132,6 +134,8 @@ type Server struct {
 	qbCacheAt      time.Time
 	qbCacheList    []model.QBTorrent
 	qbCacheFlights map[string]*qbTorrentsFlight
+
+	organizingInFlight atomic.Int32
 }
 
 // New constructs a configured HTTP Server wired with cfgMgr and optional module services.
@@ -211,6 +215,13 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/dashboard", s.handleDashboard)
 	mux.HandleFunc("GET /api/v1/config", s.handleGetConfig)
 	mux.HandleFunc("PUT /api/v1/config", s.handlePutConfig)
+
+	// System Auto-Update
+	mux.HandleFunc("GET /api/v1/system/update", s.handleSystemUpdateStatus)
+	mux.HandleFunc("POST /api/v1/system/update/check", s.handleSystemUpdateCheck)
+	mux.HandleFunc("POST /api/v1/system/update/apply", s.handleSystemUpdateApply)
+	mux.HandleFunc("POST /api/v1/system/update/cancel", s.handleSystemUpdateCancel)
+	mux.HandleFunc("POST /api/v1/system/update/skip", s.handleSystemUpdateSkip)
 
 	// M-Team
 	mux.HandleFunc("GET /api/v1/mteam/test", s.handleMTeamTest)
@@ -697,11 +708,16 @@ func (s *Server) invalidateDashboardCache() {
 // --- Health & Embedded UI ---
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	updateAvailable := false
+	if s.deps.Updater != nil {
+		updateAvailable = s.deps.Updater.HasUpdateAvailable()
+	}
 	writeOK(w, map[string]any{
-		"status":     "ok",
-		"version":    s.deps.Version,
-		"uptime_sec": int64(time.Since(s.startedAt).Seconds()),
-		"time":       time.Now().Format(time.RFC3339),
+		"status":           "ok",
+		"version":          s.deps.Version,
+		"uptime_sec":       int64(time.Since(s.startedAt).Seconds()),
+		"time":             time.Now().Format(time.RFC3339),
+		"update_available": updateAvailable,
 	})
 }
 
@@ -1130,6 +1146,11 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return badReqErr
 		}
 		restoreMaskedSecrets(cfg, existing)
+		if strings.TrimSpace(cfg.AutoUpdate.FeedURL) != strings.TrimSpace(existing.AutoUpdate.FeedURL) {
+			badReqErr = fmt.Errorf("auto_update.feed_url cannot be modified via Web API; configure it in config.yaml or via %s", updater.EnvUpdateURL)
+			return badReqErr
+		}
+		cfg.AutoUpdate.FeedURL = existing.AutoUpdate.FeedURL
 		if vErr := validateConfigUpdate(cfg); vErr != nil {
 			badReqErr = vErr
 			return badReqErr
@@ -1183,6 +1204,29 @@ func validateConfigUpdate(cfg *config.Config) error {
 				return fmt.Errorf("invalid organizer.sync_dirs[%d].mode %q: must be one of hardlink, copy, softlink, move", i, sd.Mode)
 			}
 		}
+	}
+	if feed := strings.TrimSpace(cfg.AutoUpdate.FeedURL); feed != "" {
+		if _, err := updater.ValidateFeedURL(feed); err != nil {
+			return fmt.Errorf("invalid auto_update.feed_url %q: %w", cfg.AutoUpdate.FeedURL, err)
+		}
+		cfg.AutoUpdate.FeedURL = feed
+	}
+	ch := strings.ToLower(strings.TrimSpace(cfg.AutoUpdate.Channel))
+	if ch == "" {
+		ch = "stable"
+	}
+	switch ch {
+	case "stable", "beta", "rc", "nightly":
+		cfg.AutoUpdate.Channel = ch
+	default:
+		return fmt.Errorf("invalid auto_update.channel %q: must be one of stable, beta, rc, nightly", cfg.AutoUpdate.Channel)
+	}
+	if skip := strings.TrimSpace(cfg.AutoUpdate.SkippedVersion); skip != "" {
+		v, err := updater.ParseSemVer(skip)
+		if err != nil {
+			return fmt.Errorf("invalid auto_update.skipped_version %q: %w", cfg.AutoUpdate.SkippedVersion, err)
+		}
+		cfg.AutoUpdate.SkippedVersion = v.String()
 	}
 	return nil
 }
@@ -3325,6 +3369,8 @@ func (s *Server) handleOrganizerSyncQB(w http.ResponseWriter, r *http.Request) {
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.SyncCompletedDownloads(r.Context(), req.DryRun)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("sync completed downloads failed: %v", err))
@@ -3354,6 +3400,8 @@ func (s *Server) handleOrganizerSyncDirs(w http.ResponseWriter, r *http.Request)
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.SyncDirectories(r.Context(), strings.TrimSpace(req.SyncDirID), req.DryRun)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not found") {
@@ -3387,6 +3435,8 @@ func (s *Server) handleOrganizerAIOrganize(w http.ResponseWriter, r *http.Reques
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.RunAIOrganize(r.Context(), strings.TrimSpace(req.TargetDir), req.DryRun)
 	if err != nil {
 		lowerMsg := strings.ToLower(err.Error())

@@ -115,7 +115,7 @@ func TestUIDOMIDIntegrity(t *testing.T) {
 		"mt-pane-search", "mt-pane-tasks", "mt-pane-torrents",
 		"sub-pane-list", "sub-pane-unavailable", "sub-pane-history", "sub-pane-douban",
 		"emby-sub-unrecognized", "emby-sub-missing", "ai-sub-subcheck", "emby-sub-education", "emby-sub-records",
-		"cfg-panel-server", "cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
+		"cfg-panel-server", "cfg-panel-update", "cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
 		"cfg-panel-emby", "cfg-panel-ai", "cfg-panel-brush", "cfg-panel-json",
 	}
 	for _, id := range dynamicIDs {
@@ -293,7 +293,7 @@ func TestUIContractInvariants(t *testing.T) {
 		}
 	}
 
-	// [M11 + M13 + M14 + L1-L9] Search/filter controls, themes, segmented overflow, Enter handlers.
+	// [M11 + M13 + M14 + L1-L9 + AutoUpdate Audit] Search/filter controls, themes, segmented overflow, Enter handlers, update UX polish.
 	for _, needle := range []string{
 		`id="emby-item-q"`,
 		`id="qb-filter-state"`,
@@ -305,10 +305,20 @@ func TestUIContractInvariants(t *testing.T) {
 		"viewBox='0%200%2032%2032'",
 		`<path fill="var(--rp-logo-bright)" d="M256 250 L394 177 L394 335 L256 408 Z"/>`,
 		"width: 22px;",
+		"--rp-on-notice: #1f1708;",
+		"text-decoration: none;",
+		"max-height: 220px;",
+		`id="mobile-hub-update-dot"`,
+		`data-nav="settings"`,
+		`id="upd-confirm-modal"`,
+		`id="cfg-upd-feedurl" placeholder="https://download.velacloud.app/velabox/latest.json" readonly`,
 	} {
 		if !strings.Contains(htmlDoc, needle) {
-			t.Errorf("[M11-L9] expected %q in index.html", needle)
+			t.Errorf("[M11-L9/AutoUpdate] expected %q in index.html", needle)
 		}
+	}
+	if strings.Count(htmlDoc, "--rp-underlay: rgba(0, 0, 0, 0.58);") < 2 {
+		t.Error("[AutoUpdate] expected dark underlay/shadow tokens in both vela and catppuccin dark palettes")
 	}
 }
 
@@ -2045,6 +2055,226 @@ const state = vm.runInContext('state', ctx);
   assert(elements['qb-tasks-body'].innerHTML.includes('已暂停重试'), 'qB tasks shows 已暂停重试 badge when retry count >= 3');
   assert(elements['qb-tasks-body'].innerHTML.includes('retryQBTaskByIdx(0)'), 'qB tasks renders retry button');
   assert(elements['qb-tasks-body'].innerHTML.includes('ignoreQBTaskByIdx(0)'), 'qB tasks renders ignore button');
+
+  // Auto-Update UI: sidebar pill & mobile hub dot via /healthz, styled modal confirm with backend active_tasks + Docker,
+  // download cancel, coming_soon, error mapping + fallback download link, mandatory, reconnect timeout, hidden backoff.
+  resetLogs();
+  let cancelCalled = false;
+  fetchHandler = async (url, opts) => {
+    if (url === '/healthz') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'ok', version: 'v1.2.0', update_available: true } }) };
+    }
+    if (url === '/api/v1/system/update/check' && opts && opts.method === 'POST') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            current_version: 'v1.2.0',
+            platform: 'linux-amd64',
+            running_in_docker: false,
+            can_self_update: true,
+            status: 'available',
+            update_available: true,
+            last_checked_at: '2026-11-28T03:00:00Z',
+            active_tasks: { organizing: 1, brushing: 2, downloading: 1, auditing: 0, total: 4 },
+            latest: {
+              version: '1.3.0',
+              channel: 'stable',
+              published_at: '2026-11-28T02:00:00Z',
+              release_notes: { zh: '新增自动更新功能', en: 'Added auto update' },
+              download_page_url: 'https://velacloud.app/downloads/',
+              mandatory: false,
+              platform: {
+                status: 'available',
+                sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                size: 10485760
+              }
+            },
+            progress: { bytes_downloaded: 0, total_bytes: 0, percent: 0 }
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/system/update/skip' && opts && opts.method === 'POST') {
+      const b = JSON.parse(opts.body);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: Object.assign({}, state.updateStatus, {
+            skipped_version: b.clear ? '' : b.version,
+            update_available: !!b.clear
+          })
+        })
+      };
+    }
+    if (url === '/api/v1/system/update/apply' && opts && opts.method === 'POST') {
+      return {
+        ok: true, status: 202,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: Object.assign({}, state.updateStatus, {
+            status: 'downloading',
+            progress: { bytes_downloaded: 5242880, total_bytes: 10485760, percent: 50 }
+          })
+        })
+      };
+    }
+    if (url === '/api/v1/system/update/cancel' && opts && opts.method === 'POST') {
+      cancelCalled = true;
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: Object.assign({}, state.updateStatus, {
+            status: 'available',
+            canceled: true,
+            progress: { bytes_downloaded: 0, total_bytes: 0, percent: 0 }
+          })
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.checkHealth();
+  assert.strictEqual(elements['version-badge'].textContent, 'v1.2.0', 'healthz updates version-badge');
+  assert.strictEqual(elements['sidebar-update-pill'].style.display, 'inline-flex', 'sidebar update pill visible when update_available');
+  assert.strictEqual(elements['cfg-nav-update-dot'].style.display, 'inline-block', 'settings nav update dot visible');
+  assert.strictEqual(elements['mobile-hub-update-dot'].style.display, 'block', 'mobile hub bar update dot visible');
+
+  await ctx.checkForUpdates();
+  assert.strictEqual(elements['upd-platform'].textContent, 'linux-amd64', 'update card renders platform');
+  assert.strictEqual(elements['upd-runtime-mode'].textContent, '单二进制', 'update card renders binary runtime mode');
+  assert(elements['upd-release-box'].innerHTML.includes('v1.2.0 → v1.3.0'), 'update card renders version diff badge');
+  assert(elements['upd-release-box'].innerHTML.includes('新增自动更新功能'), 'update card renders release notes');
+  assert(elements['upd-release-box'].innerHTML.includes('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), 'update card renders SHA-256');
+
+  await ctx.skipSystemUpdate();
+  assert.strictEqual(elements['sidebar-update-pill'].style.display, 'none', 'skipping hides sidebar update pill');
+  assert.strictEqual(elements['mobile-hub-update-dot'].style.display, 'none', 'skipping hides mobile hub update dot');
+  assert(elements['upd-release-box'].innerHTML.includes('取消跳过此版本'), 'skip button toggles to unskip');
+  await ctx.clearSkipSystemUpdate();
+  assert.strictEqual(elements['sidebar-update-pill'].style.display, 'inline-flex', 'clearing skip restores sidebar update pill');
+
+  // Styled modal confirm flow (no raw window.confirm()) showing authoritative backend active_tasks.
+  confirmPrompts.length = 0;
+  const applyPromiseCancel = ctx.applySystemUpdate();
+  assert.strictEqual(confirmPrompts.length, 0, 'applySystemUpdate must use styled modal, not raw window.confirm()');
+  assert(elements['upd-confirm-modal'].classList.contains('open'), 'styled update confirm modal opened');
+  assert(elements['upd-confirm-body'].innerHTML.includes('活跃刷流 2 项'), 'confirm modal displays backend active_tasks');
+  ctx.resolveUpdateConfirm(false);
+  await applyPromiseCancel;
+  assert(!elements['upd-confirm-modal'].classList.contains('open'), 'canceling modal closes it');
+
+  // Confirm with both Docker opt-in notice AND active_tasks shown together.
+  state.updateStatus.running_in_docker = true;
+  state.updateStatus.can_self_update = true;
+  const applyPromiseOk = ctx.applySystemUpdate();
+  assert(elements['upd-confirm-body'].innerHTML.includes('Docker 容器提示'), 'confirm modal displays Docker warning');
+  assert(elements['upd-confirm-body'].innerHTML.includes('下载中 1 项'), 'confirm modal displays active_tasks alongside Docker warning');
+  ctx.resolveUpdateConfirm(true);
+  await applyPromiseOk;
+  assert(elements['upd-release-box'].innerHTML.includes('50.0%'), 'update card renders download progress bar');
+  assert(elements['upd-release-box'].innerHTML.includes('cancelSystemUpdate()'), 'downloading state renders Cancel button');
+
+  // Polling backs off when document.hidden === true.
+  ctx.stopUpdatePoll();
+  document.hidden = true;
+  ctx.startUpdatePoll();
+  const hiddenTimer = activeTimers.get(state.updatePollTimer);
+  assert(hiddenTimer && hiddenTimer.delay >= 4000, 'update poll backs off when document.hidden === true');
+  ctx.stopUpdatePoll();
+  document.hidden = false;
+
+  // Cancel download calls POST /api/v1/system/update/cancel and restores available state.
+  await ctx.cancelSystemUpdate();
+  assert.strictEqual(cancelCalled, true, 'cancelSystemUpdate calls /api/v1/system/update/cancel');
+  assert.strictEqual(state.updateStatus.status, 'available', 'canceling restores available status');
+
+  // coming_soon state
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0',
+    platform: 'linux-arm64',
+    running_in_docker: false,
+    can_self_update: true,
+    status: 'coming_soon',
+    update_available: false,
+    latest: { version: '1.3.0', release_notes: { zh: 'ARM64 即将发布' } },
+    progress: {}
+  });
+  assert(elements['upd-status-pill'].innerHTML.includes('当前平台即将发布'), 'coming_soon status pill rendered');
+  assert(elements['upd-release-box'].innerHTML.includes('https://download.velacloud.app/velabox/'), 'coming_soon shows fallback download page');
+  assert(!elements['upd-release-box'].innerHTML.includes('upd-apply-btn'), 'coming_soon hides apply button');
+
+  // mandatory update hides skip button and shows security badge
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0',
+    platform: 'linux-amd64',
+    running_in_docker: false,
+    can_self_update: true,
+    status: 'available',
+    update_available: true,
+    latest: { version: '1.3.1', mandatory: true, release_notes: { zh: '安全修补' } },
+    progress: {}
+  });
+  assert(elements['upd-release-box'].innerHTML.includes('重要安全更新'), 'mandatory badge rendered');
+  assert(!elements['upd-release-box'].innerHTML.includes('upd-skip-btn'), 'mandatory update hides skip button');
+
+  // error state: friendly Chinese mapping, collapsible tech detail, retry download + fallback download page even without latest
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0',
+    platform: 'linux-amd64',
+    running_in_docker: false,
+    can_self_update: true,
+    status: 'error',
+    update_available: false,
+    latest: null,
+    error: 'security violation: sha256 mismatch (expected aaa, got bbb)',
+    progress: {}
+  });
+  assert(elements['upd-release-box'].innerHTML.includes('SHA-256 校验失败'), 'friendly Chinese error mapped');
+  assert(elements['upd-release-box'].innerHTML.includes('<details class="rp-upd-err-detail">'), 'technical detail collapsible');
+  assert(elements['upd-release-box'].innerHTML.includes('重试下载'), 'error state renders 重试下载 button');
+  assert(elements['upd-release-box'].innerHTML.includes('https://download.velacloud.app/velabox/'), 'error state renders fallback 前往下载页');
+
+  // pollServerBackOnline ~60s timeout shows clear rollback hint (<binary>.bak)
+  ctx.stopUpdatePoll();
+  state.updateStatus = {
+    current_version: 'v1.2.0',
+    platform: 'linux-amd64',
+    running_in_docker: false,
+    can_self_update: true,
+    status: 'ready_to_restart',
+    latest: { version: '1.3.0' },
+    progress: { bytes_downloaded: 100, total_bytes: 100, percent: 100 }
+  };
+  fetchHandler = async () => { throw new Error('ECONNREFUSED'); };
+  ctx.pollServerBackOnline('1.3.0');
+  for (let i = 0; i < 45 && state.updateReconnectTimer; i++) {
+    const id = state.updateReconnectTimer;
+    const entry = activeTimers.get(id);
+    activeTimers.delete(id);
+    await entry.fn();
+  }
+  assert.strictEqual(state.updateReconnectTimedOut, true, 'pollServerBackOnline marks timeout after ~60s');
+  assert(elements['upd-release-box'].innerHTML.includes('.bak'), 'timeout renders .bak rollback guidance');
+
+  // Docker read-only guidance check
+  state.updateReconnectTimedOut = false;
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0',
+    platform: 'linux-amd64',
+    running_in_docker: true,
+    can_self_update: false,
+    self_update_hint: '请通过 docker compose pull && docker compose up -d 升级',
+    status: 'available',
+    update_available: true,
+    latest: { version: '1.3.0', release_notes: { zh: '新版本' } },
+    progress: {}
+  });
+  assert.strictEqual(elements['upd-runtime-mode'].textContent, 'Docker 容器', 'Docker mode displayed');
+  assert(elements['upd-release-box'].innerHTML.includes('docker compose pull'), 'Docker guidance displayed');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

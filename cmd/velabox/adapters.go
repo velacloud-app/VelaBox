@@ -569,6 +569,13 @@ func (a *serverOrganizerAdapter) RunAIOrganize(ctx context.Context, targetDir st
 	return a.svc.RunAIOrganize(ctx, targetDir, dryRun)
 }
 
+func (a *serverOrganizerAdapter) ActiveRuns() int {
+	if a == nil || a.svc == nil {
+		return 0
+	}
+	return a.svc.ActiveRuns()
+}
+
 func (a *serverOrganizerAdapter) ListRecords(limit int) ([]model.OrganizeRecord, error) {
 	return a.st.ListOrganizeRecords(limit)
 }

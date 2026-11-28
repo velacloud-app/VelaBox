@@ -5,7 +5,8 @@ CONFIG ?= ./configs/config.example.yaml
 IMAGE ?= velabox
 TAG ?= latest
 PLATFORMS ?= linux/amd64,linux/arm64
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+BASE_VERSION := $(shell sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1)
+VERSION ?= $(if $(BASE_VERSION),v$(BASE_VERSION),v0.0.0)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build test vet run clean docker-build docker-buildx-multiarch

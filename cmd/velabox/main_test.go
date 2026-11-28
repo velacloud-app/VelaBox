@@ -22,6 +22,7 @@ import (
 	"velabox/internal/qb"
 	"velabox/internal/scheduler"
 	"velabox/internal/store"
+	"velabox/internal/updater"
 )
 
 func TestBuildApplicationAndCoreEndpoints(t *testing.T) {
@@ -689,4 +690,115 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 	if listCalls.Load() != 3 {
 		t.Fatalf("expected PUT /api/v1/config to invalidate downloadMgr torrent cache (listCalls=3), got %d", listCalls.Load())
 	}
+}
+
+func TestAutoUpdateSchedulerWiringAndDeferredInitialCheck(t *testing.T) {
+	var feedHits atomic.Int32
+	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feedHits.Add(1)
+		_ = json.NewEncoder(w).Encode(updater.Manifest{
+			SchemaVersion: 1,
+			Product:       "velabox",
+			Version:       "1.2.0",
+			Platforms: map[string]updater.PlatformAsset{
+				updater.CurrentPlatform(): {Status: "available"},
+			},
+		})
+	}))
+	defer feedSrv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgMgr, err := config.NewManager(cfgPath)
+	if err != nil {
+		t.Fatalf("new config manager: %v", err)
+	}
+	cfg := cfgMgr.Get()
+	cfg.Server.DataDir = dir
+	cfg.QBittorrent.Enabled = false
+	cfg.Emby.Enabled = false
+	cfg.AutoUpdate.Enabled = true
+	cfg.AutoUpdate.CheckIntervalHours = 12
+	cfg.AutoUpdate.FeedURL = feedSrv.URL + "/latest.json"
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+
+	app, err := buildApplication(cfgPath)
+	if err != nil {
+		t.Fatalf("buildApplication: %v", err)
+	}
+	defer app.close()
+	app.initialUpdateDelay = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app.setRestartCancel(cancel)
+	app.startScheduler(ctx)
+
+	// Verify auto-update-check periodic job registered with 12h interval.
+	app.schedMu.Lock()
+	jobs := app.sched.Jobs()
+	app.schedMu.Unlock()
+	foundAutoUpdate := false
+	for _, j := range jobs {
+		if j.Name == "auto-update-check" && j.Interval == 12*time.Hour {
+			foundAutoUpdate = true
+		}
+	}
+	if !foundAutoUpdate {
+		t.Fatalf("expected auto-update-check (12h) job registered, got %+v", jobs)
+	}
+
+	// Wait briefly for deferred initial check to hit local httptest server.
+	deadline := time.Now().Add(2 * time.Second)
+	for feedHits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if feedHits.Load() < 1 {
+		t.Fatalf("expected deferred initial update check to fire")
+	}
+
+	// Verify GET /api/v1/system/update works end-to-end.
+	rec := httptest.NewRecorder()
+	app.httpServer.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/system/update", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"up_to_date"`) {
+		t.Fatalf("unexpected /api/v1/system/update response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify disabling auto_update via PUT /api/v1/config removes auto-update-check job.
+	recPut := httptest.NewRecorder()
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/config", bytes.NewBufferString(`{"auto_update":{"enabled":false}}`))
+	reqPut.Header.Set("Content-Type", "application/json")
+	app.httpServer.Handler().ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusOK {
+		t.Fatalf("PUT auto_update failed: %d %s", recPut.Code, recPut.Body.String())
+	}
+	app.reloadWg.Wait()
+
+	app.schedMu.Lock()
+	jobsAfter := app.sched.Jobs()
+	app.schedMu.Unlock()
+	for _, j := range jobsAfter {
+		if j.Name == "auto-update-check" {
+			t.Fatalf("expected auto-update-check job removed when disabled")
+		}
+	}
+
+	// Verify requestGracefulRestart sets restartRequested and cancels ctx cleanly.
+	if app.restartRequested.Load() {
+		t.Fatalf("expected restartRequested initially false")
+	}
+	app.requestGracefulRestart()
+	if !app.restartRequested.Load() {
+		t.Fatalf("expected requestGracefulRestart to set restartRequested=true")
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("expected requestGracefulRestart to cancel run context")
+	}
+	// Idempotent close must not panic or hang.
+	app.close()
+	app.close()
 }

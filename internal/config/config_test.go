@@ -412,3 +412,48 @@ func TestConfigReadOnlyAPIKeyAndLockFreeConcurrentReads(t *testing.T) {
 		t.Fatalf("concurrent read/modify error: %v", e)
 	}
 }
+
+func TestConfigAutoUpdateDefaultsNormalizationAndBackwardsCompat(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "legacy.yaml")
+
+	// Simulate an existing config.yaml from v1.1.2 without an auto_update block.
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 3005\n"), 0o644); err != nil {
+		t.Fatalf("write legacy yaml: %v", err)
+	}
+
+	mgr, err := NewManager(cfgPath)
+	if err != nil {
+		t.Fatalf("load legacy yaml: %v", err)
+	}
+	cfg := mgr.Get()
+	if cfg.Server.Port != 3005 {
+		t.Fatalf("expected legacy port 3005, got %d", cfg.Server.Port)
+	}
+	if !cfg.AutoUpdate.Enabled || cfg.AutoUpdate.CheckIntervalHours != 24 || cfg.AutoUpdate.AutoApply || cfg.AutoUpdate.Channel != "stable" || cfg.AutoUpdate.FeedURL != "" {
+		t.Fatalf("unexpected auto_update defaults for legacy config: %+v", cfg.AutoUpdate)
+	}
+
+	// Normalization & persistence check.
+	if _, err := mgr.Modify(func(c *Config) error {
+		c.AutoUpdate.Enabled = false
+		c.AutoUpdate.CheckIntervalHours = 9999
+		c.AutoUpdate.AutoApply = true
+		c.AutoUpdate.Channel = "  BETA  "
+		c.AutoUpdate.FeedURL = "  https://download.velacloud.app/velabox/latest.json  "
+		c.AutoUpdate.SkippedVersion = " 1.3.0 "
+		return nil
+	}); err != nil {
+		t.Fatalf("modify auto_update: %v", err)
+	}
+
+	reloaded, err := NewManager(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	got := reloaded.Get().AutoUpdate
+	if got.Enabled || got.CheckIntervalHours != 720 || !got.AutoApply || got.Channel != "beta" ||
+		got.FeedURL != "https://download.velacloud.app/velabox/latest.json" || got.SkippedVersion != "1.3.0" {
+		t.Fatalf("unexpected persisted auto_update: %+v", got)
+	}
+}

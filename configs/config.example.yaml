@@ -198,3 +198,10 @@ auto_remove:
       delete_files: true
       only_completed: true
       respect_protection: true # 尊重保护标记，未入库 Emby 的种子不会删除
+
+auto_update:
+  enabled: true # 定期检查 VelaCloud 官方更新源（默认仅提示不自动重启）
+  check_interval_hours: 24 # 自动检查间隔（小时，1-720）
+  auto_apply: false # 检测到新版本后自动下载并替换二进制重启（NAS 建议关闭以免中断下载/整理任务）
+  channel: "stable" # 更新通道：stable, beta
+  feed_url: "" # 可选自定义更新源（留空默认 https://download.velacloud.app/velabox/latest.json，也可通过环境变量 VELABOX_UPDATE_URL 覆盖）

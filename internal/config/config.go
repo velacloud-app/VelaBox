@@ -24,6 +24,7 @@ type Config struct {
 	Brush       BrushConfig       `yaml:"brush" json:"brush"`
 	Subscribe   SubscribeConfig   `yaml:"subscribe" json:"subscribe"`
 	AutoRemove  AutoRemoveConfig  `yaml:"auto_remove" json:"auto_remove"`
+	AutoUpdate  AutoUpdateConfig  `yaml:"auto_update" json:"auto_update"`
 }
 
 type ServerConfig struct {
@@ -205,6 +206,15 @@ type AutoRemoveConfig struct {
 	Rules       []AutoRemoveRule `yaml:"rules" json:"rules"`
 }
 
+type AutoUpdateConfig struct {
+	Enabled            bool   `yaml:"enabled" json:"enabled"`
+	CheckIntervalHours int    `yaml:"check_interval_hours" json:"check_interval_hours"`
+	AutoApply          bool   `yaml:"auto_apply" json:"auto_apply"`
+	Channel            string `yaml:"channel" json:"channel"`
+	FeedURL            string `yaml:"feed_url" json:"feed_url"`
+	SkippedVersion     string `yaml:"skipped_version,omitempty" json:"skipped_version,omitempty"`
+}
+
 type envSecretState struct {
 	fromEnv bool
 	envVal  string
@@ -331,6 +341,13 @@ func Default() *Config {
 		AutoRemove: AutoRemoveConfig{
 			Enabled:     false,
 			IntervalSec: 1800,
+		},
+		AutoUpdate: AutoUpdateConfig{
+			Enabled:            true,
+			CheckIntervalHours: 24,
+			AutoApply:          false,
+			Channel:            "stable",
+			FeedURL:            "",
 		},
 	}
 }
@@ -500,6 +517,17 @@ func normalizeConfig(cfg *Config) {
 	if cfg.AutoRemove.IntervalSec < 60 {
 		cfg.AutoRemove.IntervalSec = 1800
 	}
+	if cfg.AutoUpdate.CheckIntervalHours <= 0 {
+		cfg.AutoUpdate.CheckIntervalHours = 24
+	} else if cfg.AutoUpdate.CheckIntervalHours > 720 {
+		cfg.AutoUpdate.CheckIntervalHours = 720
+	}
+	cfg.AutoUpdate.Channel = strings.ToLower(strings.TrimSpace(cfg.AutoUpdate.Channel))
+	if cfg.AutoUpdate.Channel == "" {
+		cfg.AutoUpdate.Channel = "stable"
+	}
+	cfg.AutoUpdate.FeedURL = strings.TrimSpace(cfg.AutoUpdate.FeedURL)
+	cfg.AutoUpdate.SkippedVersion = strings.TrimSpace(cfg.AutoUpdate.SkippedVersion)
 }
 
 func cloneStringSlice(in []string) []string {

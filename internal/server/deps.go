@@ -9,6 +9,7 @@ import (
 	"velabox/internal/model"
 	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
+	"velabox/internal/updater"
 )
 
 // MTeamService defines M-Team PT site operations exposed to the HTTP API.
@@ -195,6 +196,11 @@ type OrganizerDashboardService interface {
 	GetRecentDashboardStats(limit int) (DashboardOrganizeStats, error)
 }
 
+// OrganizerActivityService reports currently running organize operations.
+type OrganizerActivityService interface {
+	ActiveRuns() int
+}
+
 type EmbyAuditETagService interface {
 	GetLatestReportETag() (string, error)
 }
@@ -212,6 +218,25 @@ type AISubscriptionAuditService interface {
 	AuditSubscriptions(ctx context.Context, req embyaudit.SubscriptionAuditRequest) (*model.AISubscriptionAuditReport, error)
 }
 
+// UpdaterService defines self-update status, checking, applying, and version skipping operations.
+type UpdaterService interface {
+	Status() updater.Snapshot
+	HasUpdateAvailable() bool
+	Check(ctx context.Context) (updater.Snapshot, error)
+	ApplyUpdate(ctx context.Context, restart bool) (updater.Snapshot, error)
+	SkipVersion(version string) (updater.Snapshot, error)
+}
+
+// UpdaterAsyncService is an optional extension allowing background update apply execution.
+type UpdaterAsyncService interface {
+	StartApplyAsync(restart bool) (updater.Snapshot, error)
+}
+
+// UpdaterCancelService is an optional extension allowing cancellation of an active update download.
+type UpdaterCancelService interface {
+	CancelApply() (updater.Snapshot, bool)
+}
+
 // Dependencies wires all optional module services into the HTTP server.
 // Any nil service is handled gracefully by returning HTTP 503 on its routes.
 type Dependencies struct {
@@ -222,6 +247,7 @@ type Dependencies struct {
 	Emby              EmbyService
 	EmbyAudit         EmbyAuditService
 	Organizer         OrganizerService
+	Updater           UpdaterService
 	Version           string
 	DashboardCacheTTL time.Duration
 	OnConfigUpdate    func(cfg config.Config)

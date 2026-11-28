@@ -40,7 +40,7 @@
       --rp-on-accent: var(--rp-surface);
       --rp-on-positive: #ffffff;
       --rp-on-negative: #ffffff;
-      --rp-on-notice: #ffffff;
+      --rp-on-notice: #1f1708;
       --rp-accent: var(--rp-pine);
       --rp-positive: var(--rp-foam);
       --rp-negative: var(--rp-love);
@@ -139,6 +139,7 @@
       --rp-logo-dark: #123747;
       --rp-logo-bright: #26b8ab;
       --rp-on-accent: #ffffff;
+      --rp-on-notice: #1f1708;
       color-scheme: light;
     }
     :root[data-family='vela'][data-scheme='dark'] {
@@ -160,6 +161,10 @@
       --rp-hl-low: #111b20;
       --rp-hl-med: #22353f;
       --rp-hl-high: #314a57;
+      --rp-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --rp-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+      --rp-elevated: 0 4px 12px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.16), 0 0 2px rgba(0, 0, 0, 0.4);
+      --rp-underlay: rgba(0, 0, 0, 0.58);
       --rp-line: var(--rp-hl-med);
       --rp-fill: var(--rp-hl-med);
       --rp-on-accent: #091719;
@@ -189,6 +194,7 @@
       --rp-hl-med: #ccd0da;
       --rp-hl-high: #bcc0cc;
       --rp-on-accent: #ffffff;
+      --rp-on-notice: #1f1708;
       color-scheme: light;
     }
     :root[data-family='catppuccin'][data-scheme='dark'] {
@@ -209,6 +215,10 @@
       --rp-hl-low: #27273a;
       --rp-hl-med: #3d3f54;
       --rp-hl-high: #525570;
+      --rp-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --rp-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+      --rp-elevated: 0 4px 12px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.16), 0 0 2px rgba(0, 0, 0, 0.4);
+      --rp-underlay: rgba(0, 0, 0, 0.58);
       --rp-line: var(--rp-hl-med);
       --rp-fill: var(--rp-hl-med);
       --rp-on-accent: #11111b;
@@ -656,10 +666,53 @@
     .rp-dock-ver {
       display: inline-flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       font-family: var(--rp-font-mono);
       font-size: 11px;
       color: var(--rp-subtle);
+      min-width: 0;
+    }
+    .rp-update-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      min-width: 0;
+      padding: 2px 8px;
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 40%, transparent);
+      border-radius: var(--rp-r-pill);
+      background: color-mix(in srgb, var(--rp-accent) 16%, var(--rp-overlay));
+      color: var(--rp-accent);
+      font-family: var(--rp-font-sans);
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 16px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      align-self: flex-start;
+      transition: background var(--rp-duration) var(--rp-ease), transform var(--rp-duration) var(--rp-ease);
+    }
+    .rp-update-pill:hover {
+      background: color-mix(in srgb, var(--rp-accent) 26%, var(--rp-overlay));
+      transform: translateY(-0.5px);
+    }
+    .rp-update-pill-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--rp-accent);
+      flex: none;
+    }
+    .rp-update-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--rp-accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--rp-accent) 24%, transparent);
+      flex: none;
     }
     .rp-dock-refresh {
       display: inline-flex;
@@ -816,6 +869,7 @@
       font-weight: 500;
       font-size: 13.5px;
       white-space: nowrap;
+      text-decoration: none;
       transition: background var(--rp-duration) var(--rp-ease), transform 100ms var(--rp-ease);
     }
     .rp-btn > svg { width: 16px; height: 16px; flex: none; }
@@ -1324,6 +1378,7 @@
       cursor: pointer;
     }
     .rp-hubbar-pill {
+      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -1331,6 +1386,16 @@
       height: 28px;
       border-radius: var(--rp-r-pill);
       transition: background var(--rp-duration) var(--rp-ease);
+    }
+    .rp-hubbar-dot {
+      position: absolute;
+      top: 3px;
+      right: 9px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--rp-accent);
+      box-shadow: 0 0 0 2px var(--rp-base);
     }
     .rp-hubbar-pill svg { width: 18px; height: 18px; }
     .rp-hubbar button.active { color: var(--rp-text); font-weight: 600; }
@@ -1342,6 +1407,10 @@
     .rp-cfg-nav { display: flex; flex-direction: column; gap: 2px; }
     @media (max-width: 760px) { .rp-cfg-nav { flex-direction: row; overflow-x: auto; } }
     .rp-cfg-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
       height: var(--rp-control);
       padding: 0 12px;
       border: 0;
@@ -1358,6 +1427,129 @@
     .rp-cfg-btn.active { background: var(--rp-selected); color: var(--rp-text); font-weight: 600; }
     .cfg-panel { display: none; }
     .cfg-panel.active { display: flex; flex-direction: column; gap: var(--rp-space-4); }
+
+    /* Software Update Card */
+    .rp-upd-meta {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: var(--rp-space-2h);
+    }
+    .rp-upd-stat {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-line);
+    }
+    .rp-upd-stat span {
+      font-size: 11.5px;
+      color: var(--rp-subtle);
+    }
+    .rp-upd-stat strong {
+      font-family: var(--rp-font-mono);
+      font-size: 13px;
+      color: var(--rp-text);
+      word-break: break-all;
+    }
+    .rp-upd-box {
+      display: flex;
+      flex-direction: column;
+      gap: var(--rp-space-3);
+      padding: var(--rp-space-4);
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-line);
+    }
+    .rp-upd-notes {
+      margin: 0;
+      padding: 10px 12px;
+      max-height: 220px;
+      overflow-y: auto;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--rp-text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .rp-upd-err-detail {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--rp-subtle);
+    }
+    .rp-upd-err-detail summary {
+      cursor: pointer;
+      user-select: none;
+    }
+    .rp-upd-err-detail code {
+      display: block;
+      margin-top: 5px;
+      padding: 6px 8px;
+      border-radius: var(--rp-r-sm);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-line);
+      font-family: var(--rp-font-mono);
+      font-size: 11px;
+      color: var(--rp-subtle);
+      word-break: break-all;
+    }
+    .rp-upd-sha {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--rp-subtle);
+    }
+    .rp-upd-sha code {
+      font-family: var(--rp-font-mono);
+      font-size: 11.5px;
+      padding: 2px 6px;
+      border-radius: var(--rp-r-sm);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      color: var(--rp-text);
+      word-break: break-all;
+    }
+    .rp-upd-prog-track {
+      width: 100%;
+      height: 8px;
+      border-radius: var(--rp-r-pill);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      overflow: hidden;
+    }
+    .rp-upd-prog-fill {
+      height: 100%;
+      border-radius: var(--rp-r-pill);
+      background: var(--rp-accent);
+      transition: width 220ms var(--rp-ease-out);
+    }
+    .rp-upd-alert {
+      padding: 10px 12px;
+      border-radius: var(--rp-r-md);
+      font-size: 12.5px;
+      line-height: 1.5;
+      border: 1px solid var(--rp-line);
+      background: var(--rp-surface);
+      color: var(--rp-text);
+    }
+    .rp-upd-alert.warn {
+      background: color-mix(in srgb, var(--rp-notice) 14%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-notice) 38%, transparent);
+    }
+    .rp-upd-alert.err {
+      background: color-mix(in srgb, var(--rp-negative) 14%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-negative) 38%, transparent);
+    }
+    .rp-upd-alert.ok {
+      background: color-mix(in srgb, var(--rp-positive) 14%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-positive) 38%, transparent);
+    }
 
     /* Bottom-Centered Vela Toasts */
     #toast-container {
@@ -2003,8 +2195,14 @@
           <div class="rp-dock-row"><span>qB</span><strong id="dock-qb">检测中</strong></div>
           <div class="rp-dock-row"><span>Emby</span><strong id="dock-emby">检测中</strong></div>
         </div>
+        <button type="button" class="rp-update-pill" id="sidebar-update-pill" style="display:none;" onclick="openUpdateSettings()" title="发现新版本，点击查看并更新">
+          <span class="rp-update-pill-dot"></span><span id="sidebar-update-pill-text">有更新</span>
+        </button>
         <div class="rp-dock-foot">
-          <span class="rp-dock-ver"><span>VelaBox</span><span id="version-badge">v1.1.2</span></span>
+          <span class="rp-dock-ver">
+            <span>VelaBox</span>
+            <span id="version-badge">v1.2.0</span>
+          </span>
           <button class="rp-dock-refresh" onclick="refreshCurrentTab()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
           </button>
@@ -2911,6 +3109,7 @@
           <div class="rp-cfg-grid">
             <div class="rp-cfg-nav" id="cfg-nav">
               <button class="rp-cfg-btn active" data-cfg="server" onclick="switchCfgPanel('server')">基础服务</button>
+              <button class="rp-cfg-btn" data-cfg="update" onclick="switchCfgPanel('update')"><span>自动更新</span><span class="rp-update-dot" id="cfg-nav-update-dot" style="display:none;"></span></button>
               <button class="rp-cfg-btn" data-cfg="mteam" onclick="switchCfgPanel('mteam')">M-Team 站点</button>
               <button class="rp-cfg-btn" data-cfg="qb" onclick="switchCfgPanel('qb')">qBittorrent</button>
               <button class="rp-cfg-btn" data-cfg="douban" onclick="switchCfgPanel('douban')">豆瓣与订阅</button>
@@ -2931,6 +3130,34 @@
                   <div class="rp-field"><label>数据目录 (data_dir)</label><input type="text" id="cfg-srv-datadir" /></div>
                   <div class="rp-field"><label>时区 (tz)</label><input type="text" id="cfg-srv-tz" /></div>
                 </div>
+              </div>
+
+              <div class="cfg-panel" id="cfg-panel-update">
+                <div class="rp-row">
+                  <div class="rp-cluster">
+                    <h3 class="rp-h3">自动更新 (Software Update)</h3>
+                    <span class="rp-tag" id="upd-status-pill"><span class="rp-tag-dot"></span>未检查</span>
+                  </div>
+                  <button class="rp-btn sm" id="upd-check-btn" onclick="checkForUpdates()">立即检查更新</button>
+                </div>
+
+                <div class="rp-upd-meta">
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.2.0</strong></div>
+                  <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
+                  <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
+                  <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
+                </div>
+
+                <div id="upd-release-box" class="rp-upd-box" style="display:none;"></div>
+
+                <div class="rp-form-grid" style="padding-top:8px;border-top:1px solid var(--rp-line);">
+                  <label class="rp-switch"><span>启用后台自动检查更新</span><input type="checkbox" id="cfg-upd-enabled" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>检测到更新后自动替换并重启 (auto_apply)</span><input type="checkbox" id="cfg-upd-autoapply" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>自动检查间隔 (小时，1-720)</label><input type="number" id="cfg-upd-interval" step="1" min="1" max="720" /></div>
+                  <div class="rp-field"><label>更新通道 (channel)</label><select id="cfg-upd-channel"><option value="stable">stable (稳定版)</option><option value="beta">beta (测试版)</option></select></div>
+                  <div class="rp-field span-2"><label>更新源 URL（只读，仅可通过 config.yaml 或 VELABOX_UPDATE_URL 环境变量配置）</label><input type="text" id="cfg-upd-feedurl" placeholder="https://download.velacloud.app/velabox/latest.json" readonly /></div>
+                </div>
+                <span class="rp-label">修改上方自动检查策略后，请点击右上角「保存并生效」。默认关闭 auto_apply 以避免自动重启打断正在进行的 NAS 下载或整理任务。</span>
               </div>
 
               <div class="cfg-panel" id="cfg-panel-mteam">
@@ -3038,7 +3265,7 @@
     <button data-tab="subscribe" onclick="switchTab('subscribe')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>订阅</span></button>
     <button data-tab="emby" onclick="switchTab('emby')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/></svg></span><span>Emby</span></button>
     <button data-tab="ai" onclick="switchTab('ai')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.9L19 9.5l-4.2 3.1 1.4 5.1L12 14.8l-4.2 2.9 1.4-5.1L5 9.5l5.2-1.6L12 3Z"/></svg></span><span>AI</span></button>
-    <button data-tab="config" onclick="switchTab('config')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83"/></svg></span><span>配置</span></button>
+    <button data-tab="config" data-nav="settings" onclick="switchTab('config')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83"/></svg><span class="rp-hubbar-dot" id="mobile-hub-update-dot" style="display:none;"></span></span><span>配置</span></button>
   </nav>
 
   <!-- Modal: Quick Command / Search (⌘K) -->
@@ -3280,6 +3507,23 @@
     </div>
   </div>
 
+  <!-- Modal: Software Update Confirmation -->
+  <div class="rp-underlay" id="upd-confirm-modal">
+    <div class="rp-modal" style="max-width:480px;">
+      <div class="rp-dialog">
+        <div class="rp-row">
+          <h3 class="rp-h3" id="upd-confirm-title">确认更新</h3>
+          <button class="rp-btn quiet sm" onclick="resolveUpdateConfirm(false)">关闭</button>
+        </div>
+        <div id="upd-confirm-body" style="display:flex;flex-direction:column;gap:10px;font-size:13.5px;line-height:1.55;color:var(--rp-text);"></div>
+        <div class="rp-dialog-foot">
+          <button class="rp-btn" id="upd-confirm-cancel-btn" onclick="resolveUpdateConfirm(false)">取消</button>
+          <button class="rp-btn accent" id="upd-confirm-ok-btn" onclick="resolveUpdateConfirm(true)">确认更新并重启</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container"></div>
 
   <script>
@@ -3323,6 +3567,14 @@
       cfgPanel: 'server',
       configObj: null,
       configSaving: false,
+      updateStatus: null,
+      updateChecking: false,
+      updateApplying: false,
+      updateCanceling: false,
+      updatePollTimer: null,
+      updateReconnectTimer: null,
+      updateReconnectTimedOut: false,
+      updateConfirmResolver: null,
       authPrompted: false,
       organizing: false,
       inFlightActions: {},
@@ -3474,6 +3726,7 @@
       { label: 'AI 未识别归位与缺失剧集补全', hint: '动作', run: () => openEmbyAuditFromDash() },
       { label: 'AI 豆瓣订阅准确度核验', hint: '动作', run: () => openSubAuditFromDash() },
       { label: '系统配置', hint: '页面', run: () => switchTab('config') },
+      { label: '自动更新 / 检查新版本', hint: '系统', run: () => openUpdateSettings() },
       { label: '立即同步 qBittorrent 种子', hint: '动作', run: () => quickAction('/api/v1/qb/sync', '已完成 qB 同步') },
       { label: '立即执行 AI 分析入库 Emby', hint: '动作', run: () => quickAction('/api/v1/organizer/sync-qb', '已完成 qB 入库整理', {dry_run:false}) },
       { label: '同步豆瓣想看/在看记录', hint: '动作', run: () => quickAction('/api/v1/douban/sync', '豆瓣同步完成') },
@@ -3575,6 +3828,11 @@
       if (id === 'audit-mteam-modal') {
         state.auditModalSeriesId = '';
         state.auditModalSeriesFallbackKey = '';
+      }
+      if (id === 'upd-confirm-modal' && state.updateConfirmResolver) {
+        const resolver = state.updateConfirmResolver;
+        state.updateConfirmResolver = null;
+        resolver(false);
       }
     }
     function esc(s) {
@@ -3824,6 +4082,7 @@
 
     function switchTab(tab) {
       if (tab !== 'ai') stopEmbyAuditPoll();
+      if (tab !== 'config' && !state.updateApplying) stopUpdatePoll();
       state.activeTab = tab;
       document.querySelectorAll('#side-links .rp-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('#mobile-hubbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -3868,9 +4127,11 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        document.getElementById('version-badge').textContent = h.version || 'v1.1.2';
+        const ver = h.version || 'v1.2.0';
+        document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
+        syncUpdateBadge(!!h.update_available, state.updateStatus?.latest?.version);
       } catch (_) {
         document.getElementById('health-dot').classList.add('offline');
         document.getElementById('health-text').textContent = '连接异常';
@@ -6331,8 +6592,16 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopEmbyAuditPoll();
-      } else if (state.activeTab === 'ai' && state.embyAuditRunning) {
-        scheduleEmbyAuditPoll(500);
+      } else {
+        if (state.activeTab === 'ai' && state.embyAuditRunning) {
+          scheduleEmbyAuditPoll(500);
+        }
+        const updSt = state.updateStatus && state.updateStatus.status;
+        if (state.updatePollTimer && (updSt === 'downloading' || updSt === 'verifying')) {
+          clearTimeout(state.updatePollTimer);
+          state.updatePollTimer = null;
+          loadUpdateStatus(true);
+        }
       }
     });
     function setEmbyAuditBusy(busy, phaseText) {
@@ -7859,12 +8128,18 @@
       state.cfgPanel = name;
       document.querySelectorAll('#cfg-nav .rp-cfg-btn').forEach(b => b.classList.toggle('active', b.dataset.cfg === name));
       document.querySelectorAll('.cfg-panel').forEach(p => p.classList.toggle('active', p.id === 'cfg-panel-' + name));
+      if (name === 'update') loadUpdateStatus(true);
     }
 
     function fillConfigForm(c) {
       if (!c) return;
       setV('cfg-srv-host', c.server?.host); setV('cfg-srv-port', c.server?.port); setV('cfg-srv-apikey', c.server?.api_key);
       setV('cfg-srv-log', c.server?.log_level || 'info'); setV('cfg-srv-datadir', c.server?.data_dir); setV('cfg-srv-tz', c.server?.tz);
+      setC('cfg-upd-enabled', c.auto_update ? c.auto_update.enabled !== false : true);
+      setC('cfg-upd-autoapply', !!c.auto_update?.auto_apply);
+      setV('cfg-upd-interval', c.auto_update?.check_interval_hours ?? 24);
+      setV('cfg-upd-channel', c.auto_update?.channel || 'stable');
+      setV('cfg-upd-feedurl', c.auto_update?.feed_url || '');
       setC('cfg-mt-enabled', c.mteam?.enabled); setV('cfg-mt-domain', c.mteam?.domain); setV('cfg-mt-apikey', c.mteam?.api_key);
       setV('cfg-mt-proxy', c.mteam?.proxy); setV('cfg-mt-mingb', c.mteam?.large_pack_min_gb); setV('cfg-mt-cats', (c.mteam?.large_pack_categories || []).join(','));
       setC('cfg-qb-enabled', c.qbittorrent?.enabled); setV('cfg-qb-host', c.qbittorrent?.host); setV('cfg-qb-user', c.qbittorrent?.username);
@@ -7889,6 +8164,7 @@
       const getI = id => Math.trunc(Number(document.getElementById(id).value || 0));
       const getC = id => document.getElementById(id).checked;
       c.server = Object.assign(c.server || {}, { host: getV('cfg-srv-host'), port: getI('cfg-srv-port'), api_key: getV('cfg-srv-apikey'), log_level: getV('cfg-srv-log'), data_dir: getV('cfg-srv-datadir'), tz: getV('cfg-srv-tz') });
+      c.auto_update = Object.assign(c.auto_update || {}, { enabled: getC('cfg-upd-enabled'), auto_apply: getC('cfg-upd-autoapply'), check_interval_hours: getI('cfg-upd-interval'), channel: getV('cfg-upd-channel') || 'stable', feed_url: c.auto_update?.feed_url || '' });
       c.mteam = Object.assign(c.mteam || {}, { enabled: getC('cfg-mt-enabled'), domain: getV('cfg-mt-domain'), api_key: getV('cfg-mt-apikey'), proxy: getV('cfg-mt-proxy'), large_pack_min_gb: getN('cfg-mt-mingb'), large_pack_categories: parseCatsInput(getV('cfg-mt-cats')) });
       c.qbittorrent = Object.assign(c.qbittorrent || {}, { enabled: getC('cfg-qb-enabled'), host: getV('cfg-qb-host'), username: getV('cfg-qb-user'), password: getV('cfg-qb-pass'), sync_interval_seconds: getI('cfg-qb-interval'), tag_prefix: getV('cfg-qb-tag') });
       c.douban = Object.assign(c.douban || {}, { enabled: getC('cfg-db-enabled'), users: parseCatsInput(getV('cfg-db-users')), types: parseCatsInput(getV('cfg-db-types')), sync_mode: getV('cfg-db-mode'), cookie: getV('cfg-db-cookie'), auto_subscribe: getC('cfg-db-autosub'), auto_search: getC('cfg-db-autosearch') });
@@ -7909,11 +8185,522 @@
           state.configObj = cfg;
           fillConfigForm(cfg);
           document.getElementById('cfg-json-text').value = JSON.stringify(cfg, null, 2);
+          loadUpdateStatus(true);
         }
       } catch (e) {
         reportErr('加载配置失败', e);
       } finally {
         syncConfigSaveBtn();
+      }
+    }
+
+    // --- Software Auto-Update ---
+    const DEFAULT_UPDATE_DOWNLOAD_PAGE = 'https://download.velacloud.app/velabox/';
+
+    function syncUpdateBadge(available, version) {
+      const pill = document.getElementById('sidebar-update-pill');
+      const pillTxt = document.getElementById('sidebar-update-pill-text');
+      const navDot = document.getElementById('cfg-nav-update-dot');
+      const mobileDot = document.getElementById('mobile-hub-update-dot');
+      if (pill) {
+        pill.style.display = available ? 'inline-flex' : 'none';
+        if (pillTxt) pillTxt.textContent = version ? ('新版本 v' + String(version).replace(/^v/i, '')) : '有更新';
+      }
+      if (navDot) navDot.style.display = available ? 'inline-block' : 'none';
+      if (mobileDot) mobileDot.style.display = available ? 'block' : 'none';
+    }
+
+    function openUpdateSettings() {
+      switchTab('config');
+      switchCfgPanel('update');
+    }
+
+    function stopUpdatePoll() {
+      if (state.updatePollTimer) {
+        clearTimeout(state.updatePollTimer);
+        state.updatePollTimer = null;
+      }
+      if (state.updateReconnectTimer) {
+        clearTimeout(state.updateReconnectTimer);
+        state.updateReconnectTimer = null;
+      }
+    }
+
+    function formatDisplayVersion(v) {
+      const s = String(v || '').trim();
+      if (!s) return '-';
+      return /^v/i.test(s) ? s : ('v' + s);
+    }
+
+    function resolveDownloadPageURL(latest) {
+      const candidate = latest && latest.download_page_url ? String(latest.download_page_url).trim() : '';
+      if (/^https:\/\//i.test(candidate)) return candidate;
+      return DEFAULT_UPDATE_DOWNLOAD_PAGE;
+    }
+
+    function formatUpdateError(rawErr) {
+      const raw = String(rawErr || '').trim();
+      if (!raw) return { summary: '更新过程中发生异常，原始程序未被修改。', detail: '' };
+      if (/server\.api_key|非本机地址/.test(raw)) {
+        return { summary: raw, detail: '' };
+      }
+      const lower = raw.toLowerCase();
+      let summary = '更新过程中发生异常，原始程序保持未修改，可重试或前往下载页手动下载。';
+      if (lower.includes('sha256 mismatch')) {
+        summary = '下载文件 SHA-256 校验失败，安装包可能已损坏或被篡改，原始程序保持未修改。';
+      } else if (lower.includes('e_machine') || lower.includes('elf class') || lower.includes('elf endianness') || lower.includes('elf magic') || lower.includes('mach-o magic') || lower.includes('pe magic')) {
+        summary = '下载文件不是适用于当前平台架构的可执行程序，已中止替换并保留旧版本。';
+      } else if (lower.includes('smoke test') || lower.includes('-version')) {
+        summary = '新版本二进制预检（-version）未通过，已中止替换并保留旧版本。';
+      } else if (lower.includes('already replaced on disk') || lower.includes('(deleted)')) {
+        summary = '当前运行中的二进制文件已在磁盘上被替换，请先重启 VelaBox 服务后再检查更新。';
+      } else if (lower.includes('docker') || lower.includes('docker compose pull')) {
+        summary = 'Docker 容器环境中已禁用二进制自更新，请在宿主机执行 docker compose pull && docker compose up -d 升级。';
+      } else if (lower.includes('not writable') || lower.includes('permission denied') || lower.includes('read-only file system')) {
+        summary = '程序所在目录无写入权限，无法自动替换二进制文件，请检查目录权限或手动下载替换。';
+      } else if (lower.includes('protocol downgrade') || lower.includes('non-https') || lower.includes('redirect blocked') || lower.includes('does not match feed host') || lower.includes('does not match velabox') || lower.includes('security violation')) {
+        summary = '更新源或下载地址未通过安全校验（仅允许官方 HTTPS 源及 VelaBox 清单），已阻止本次更新。';
+      } else if (lower.includes('exceeds max') || lower.includes('exceeds allowed')) {
+        summary = '更新清单或安装包体积超出安全限制，已中止下载。';
+      } else if (lower.includes('http 404')) {
+        summary = '更新源返回 404（未找到发布清单或安装包），请稍后重试或前往下载页查看。';
+      } else if (/http 5\d\d/.test(lower)) {
+        summary = '更新服务器暂时不可用，请稍后重试或前往下载页手动下载。';
+      } else if (lower.includes('deadline exceeded') || lower.includes('timeout') || lower.includes('client.timeout')) {
+        summary = '连接更新服务器超时，请检查 NAS 网络或代理设置后重试。';
+      } else if (lower.includes('no such host') || lower.includes('connection refused') || lower.includes('network is unreachable') || lower.includes('dial tcp')) {
+        summary = '无法连接更新服务器（网络离线或 DNS 解析失败），请检查网络连接。';
+      } else if (lower.includes('parse update manifest json') || lower.includes('schema_version')) {
+        summary = '更新清单格式异常或版本不兼容，请稍后重试或前往下载页手动下载。';
+      }
+      return { summary, detail: raw };
+    }
+
+    function getUpdateActiveTasks(snap) {
+      const backend = (snap && snap.active_tasks && typeof snap.active_tasks === 'object') ? snap.active_tasks : null;
+      const organizing = Math.max(Number(backend?.organizing || 0), state.organizing ? 1 : 0);
+      const auditing = Math.max(Number(backend?.auditing || 0), state.embyAuditRunning ? 1 : 0);
+      const brushing = Number(backend?.brushing || 0);
+      const downloading = Number(backend?.downloading || 0);
+      const total = organizing + auditing + brushing + downloading;
+      const items = [];
+      if (organizing > 0) items.push(`文件整理 ${organizing} 项`);
+      if (auditing > 0) items.push(`AI 体检 ${auditing} 项`);
+      if (brushing > 0) items.push(`活跃刷流 ${brushing} 项`);
+      if (downloading > 0) items.push(`下载中 ${downloading} 项`);
+      return { organizing, auditing, brushing, downloading, total, summaryText: items.join('、') };
+    }
+
+    function openUpdateConfirmModal({ title, html, confirmLabel }) {
+      return new Promise(resolve => {
+        if (state.updateConfirmResolver) {
+          const prev = state.updateConfirmResolver;
+          state.updateConfirmResolver = null;
+          prev(false);
+        }
+        state.updateConfirmResolver = resolve;
+        const titleEl = document.getElementById('upd-confirm-title');
+        const bodyEl = document.getElementById('upd-confirm-body');
+        const okBtn = document.getElementById('upd-confirm-ok-btn');
+        if (titleEl) titleEl.textContent = title || '确认更新';
+        if (bodyEl) bodyEl.innerHTML = html || '';
+        if (okBtn) okBtn.textContent = confirmLabel || '确认更新并重启';
+        openModal('upd-confirm-modal');
+      });
+    }
+
+    function resolveUpdateConfirm(confirmed) {
+      const resolver = state.updateConfirmResolver;
+      state.updateConfirmResolver = null;
+      closeModal('upd-confirm-modal');
+      if (resolver) resolver(!!confirmed);
+    }
+
+    function renderUpdateStatus(snap) {
+      if (!snap || typeof snap !== 'object') return;
+      state.updateStatus = snap;
+      const status = snap.status || 'idle';
+      const curVer = snap.current_version || 'v1.2.0';
+      const latest = snap.latest || null;
+      const latestVer = latest ? latest.version : '';
+      const skipped = snap.skipped_version || '';
+      const isSkipped = !!(latestVer && skipped && String(latestVer).replace(/^v/i, '') === String(skipped).replace(/^v/i, ''));
+
+      syncUpdateBadge(!!snap.update_available, latestVer);
+
+      const curEl = document.getElementById('upd-current-ver');
+      if (curEl) curEl.textContent = formatDisplayVersion(curVer);
+      const platEl = document.getElementById('upd-platform');
+      if (platEl) platEl.textContent = snap.platform || '-';
+      const modeEl = document.getElementById('upd-runtime-mode');
+      if (modeEl) modeEl.textContent = snap.running_in_docker ? 'Docker 容器' : '单二进制';
+      const chkEl = document.getElementById('upd-last-checked');
+      if (chkEl) chkEl.textContent = snap.last_checked_at ? fmtTime(snap.last_checked_at) : '尚未检查';
+
+      const pill = document.getElementById('upd-status-pill');
+      const statusMeta = {
+        idle:             { cls: '',       label: '未检查' },
+        checking:         { cls: 'accent', label: '检查中...' },
+        up_to_date:       { cls: 'ok',     label: '已是最新版本' },
+        available:        { cls: isSkipped ? 'warn' : 'accent', label: isSkipped ? '已跳过新版本' : '发现新版本' },
+        coming_soon:      { cls: 'warn',   label: '当前平台即将发布' },
+        downloading:      { cls: 'accent', label: '正在下载更新' },
+        verifying:        { cls: 'accent', label: '正在校验 SHA-256' },
+        ready_to_restart: { cls: state.updateReconnectTimedOut ? 'warn' : 'ok', label: state.updateReconnectTimedOut ? '重启等待超时' : '更新就绪 · 重启中' },
+        error:            { cls: 'err',    label: '更新异常' }
+      }[status] || { cls: '', label: status };
+      if (pill) {
+        pill.className = 'rp-tag' + (statusMeta.cls ? ' ' + statusMeta.cls : '');
+        pill.innerHTML = `<span class="rp-tag-dot"></span>${esc(statusMeta.label)}`;
+      }
+
+      const chkBtn = document.getElementById('upd-check-btn');
+      if (chkBtn) {
+        const busy = state.updateChecking || status === 'checking' || status === 'downloading' || status === 'verifying';
+        chkBtn.disabled = busy;
+        chkBtn.textContent = (status === 'checking' || state.updateChecking) ? '检查中...' : '立即检查更新';
+      }
+
+      const box = document.getElementById('upd-release-box');
+      if (!box) return;
+
+      const showBox = !!(latest || status === 'downloading' || status === 'verifying' || status === 'ready_to_restart' || status === 'error' || (snap.running_in_docker && snap.self_update_hint) || state.updateReconnectTimedOut);
+      box.style.display = showBox ? 'flex' : 'none';
+      if (!showBox) {
+        box.innerHTML = '';
+        return;
+      }
+
+      const parts = [];
+
+      if (latest) {
+        const diffBadges = [];
+        if (status === 'available' || status === 'downloading' || status === 'verifying' || status === 'ready_to_restart') {
+          diffBadges.push(`<span class="rp-tag accent">${esc(formatDisplayVersion(curVer))} → ${esc(formatDisplayVersion(latestVer))}</span>`);
+        } else {
+          diffBadges.push(`<span class="rp-tag">${esc(formatDisplayVersion(latestVer))}</span>`);
+        }
+        if (latest.channel) diffBadges.push(`<span class="rp-tag">${esc(latest.channel)}</span>`);
+        if (latest.mandatory) diffBadges.push(`<span class="rp-tag err">重要安全更新</span>`);
+        if (isSkipped && !latest.mandatory) diffBadges.push(`<span class="rp-tag warn">已跳过此版本</span>`);
+        if (latest.published_at) diffBadges.push(`<span class="rp-label">发布于 ${esc(fmtTime(latest.published_at))}</span>`);
+        if (latest.platform && latest.platform.size > 0) diffBadges.push(`<span class="rp-label">${esc(fmtBytes(latest.platform.size))}</span>`);
+        parts.push(`<div class="rp-cluster">${diffBadges.join('')}</div>`);
+
+        const notes = (latest.release_notes && (latest.release_notes.zh || latest.release_notes.en)) || '';
+        if (notes) {
+          parts.push(`<div class="rp-upd-notes">${esc(notes)}</div>`);
+        }
+
+        if (latest.platform && latest.platform.sha256) {
+          parts.push(`<div class="rp-upd-sha"><span>SHA-256:</span><code>${esc(latest.platform.sha256)}</code></div>`);
+        }
+      }
+
+      if (status === 'coming_soon') {
+        parts.push(`<div class="rp-upd-alert warn">新版本尚未发布当前平台（${esc(snap.platform || '')}）二进制包，请稍后重试或前往 VelaCloud 下载页查看。</div>`);
+      }
+
+      if (status === 'downloading' || status === 'verifying' || status === 'ready_to_restart') {
+        const prog = snap.progress || {};
+        const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
+        const byteText = prog.total_bytes > 0
+          ? `${fmtBytes(prog.bytes_downloaded || 0)} / ${fmtBytes(prog.total_bytes)} (${pct.toFixed(1)}%)`
+          : (prog.bytes_downloaded > 0 ? fmtBytes(prog.bytes_downloaded) : `${pct.toFixed(1)}%`);
+        const stageText = status === 'verifying'
+          ? '正在校验 SHA-256、可执行文件头与预检...'
+          : (status === 'ready_to_restart'
+            ? (state.updateReconnectTimedOut ? '等待服务恢复超时（>60s）' : '二进制已原子替换，正在重启服务...')
+            : '正在下载更新包...');
+        parts.push(
+          `<div>` +
+          `<div class="rp-row" style="margin-bottom:6px;"><span class="rp-label">${esc(stageText)}</span><span class="rp-mono rp-label">${esc(byteText)}</span></div>` +
+          `<div class="rp-upd-prog-track"><div class="rp-upd-prog-fill" style="width:${pct.toFixed(1)}%"></div></div>` +
+          `</div>`
+        );
+      }
+
+      if (snap.running_in_docker && snap.self_update_hint) {
+        parts.push(`<div class="rp-upd-alert warn"><strong>Docker 容器提示：</strong>${esc(snap.self_update_hint)}</div>`);
+      } else if (!snap.running_in_docker && snap.can_self_update === false && snap.self_update_hint) {
+        parts.push(`<div class="rp-upd-alert warn"><strong>自更新不可用：</strong>${esc(snap.self_update_hint)}</div>`);
+      }
+
+      if (snap.web_self_update_blocked_reason && !snap.running_in_docker && (status === 'available' || status === 'error')) {
+        parts.push(`<div class="rp-upd-alert warn"><strong>Web 自更新安全限制：</strong>${esc(snap.web_self_update_blocked_reason)}</div>`);
+      }
+
+      if (status === 'ready_to_restart') {
+        if (state.updateReconnectTimedOut) {
+          parts.push(`<div class="rp-upd-alert warn"><strong>重启等待超时（超过 60 秒）：</strong>服务尚未恢复响应，请检查宿主机进程或日志。如新版本启动异常，可在宿主机将备份文件 <code>&lt;binary&gt;.bak</code> 恢复为原二进制路径（例如 <code>mv velabox.bak velabox</code>）后手动重启回滚。</div>`);
+        } else {
+          parts.push(`<div class="rp-upd-alert ok">新版本二进制已完成 SHA-256 校验与原子替换（旧版本已备份为 .bak），正在等待服务重新上线...</div>`);
+        }
+      }
+
+      if (status === 'error' && snap.error) {
+        const mapped = formatUpdateError(snap.error);
+        const detailHTML = mapped.detail
+          ? `<details class="rp-upd-err-detail"><summary>查看技术详情</summary><code>${esc(mapped.detail)}</code></details>`
+          : '';
+        parts.push(`<div class="rp-upd-alert err"><strong>更新失败：</strong>${esc(mapped.summary)}${detailHTML}</div>`);
+      }
+
+      const actions = [];
+      const dlPageUrl = resolveDownloadPageURL(latest);
+      if (status === 'available') {
+        const blockedByDocker = snap.running_in_docker && !snap.can_self_update;
+        const blockedByCap = snap.can_self_update === false;
+        const applyDisabled = state.updateApplying || blockedByCap;
+        const applyLabel = blockedByDocker ? '请通过 Docker 镜像更新' : (blockedByCap ? '当前环境无法自更新' : '立即更新并重启');
+        actions.push(`<button class="rp-btn accent" id="upd-apply-btn" onclick="applySystemUpdate()"${applyDisabled ? ' disabled' : ''}>${esc(applyLabel)}</button>`);
+        if (latest && !latest.mandatory) {
+          if (isSkipped) {
+            actions.push(`<button class="rp-btn" id="upd-unskip-btn" onclick="clearSkipSystemUpdate()">取消跳过此版本</button>`);
+          } else {
+            actions.push(`<button class="rp-btn" id="upd-skip-btn" onclick="skipSystemUpdate()">跳过此版本</button>`);
+          }
+        }
+        actions.push(`<a class="rp-btn quiet" href="${esc(dlPageUrl)}" target="_blank" rel="noopener noreferrer">前往下载页</a>`);
+      } else if (status === 'downloading') {
+        actions.push(`<button class="rp-btn negative" id="upd-cancel-btn" onclick="cancelSystemUpdate()"${state.updateCanceling ? ' disabled' : ''}>${state.updateCanceling ? '取消中...' : '取消下载'}</button>`);
+      } else if (status === 'error') {
+        if (!(snap.running_in_docker && !snap.can_self_update)) {
+          actions.push(`<button class="rp-btn accent" id="upd-retry-btn" onclick="retrySystemUpdate()">重试下载</button>`);
+        }
+        actions.push(`<a class="rp-btn quiet" href="${esc(dlPageUrl)}" target="_blank" rel="noopener noreferrer">前往下载页</a>`);
+      } else if (status === 'coming_soon') {
+        actions.push(`<a class="rp-btn quiet" href="${esc(dlPageUrl)}" target="_blank" rel="noopener noreferrer">前往下载页</a>`);
+      } else if (status === 'ready_to_restart' && state.updateReconnectTimedOut) {
+        actions.push(`<button class="rp-btn accent" id="upd-recheck-online-btn" onclick="retryReconnectCheck()">重新检测服务状态</button>`);
+        actions.push(`<a class="rp-btn quiet" href="${esc(dlPageUrl)}" target="_blank" rel="noopener noreferrer">前往下载页</a>`);
+      }
+
+      if (actions.length > 0) {
+        parts.push(`<div class="rp-cluster">${actions.join('')}</div>`);
+      }
+
+      box.innerHTML = parts.join('');
+    }
+
+    async function loadUpdateStatus(silent) {
+      try {
+        const snap = await api('/api/v1/system/update');
+        if (snap && typeof snap === 'object') {
+          if (snap.status !== 'ready_to_restart') {
+            state.updateReconnectTimedOut = false;
+          }
+          renderUpdateStatus(snap);
+          if (snap.status === 'downloading' || snap.status === 'verifying') {
+            state.updateApplying = true;
+            startUpdatePoll();
+          } else if (snap.status === 'ready_to_restart') {
+            state.updateApplying = false;
+            stopUpdatePoll();
+            if (!state.updateReconnectTimedOut) {
+              pollServerBackOnline(snap.latest?.version || '');
+            }
+          } else if (state.updateApplying) {
+            state.updateApplying = false;
+            stopUpdatePoll();
+            if (snap.status === 'error' && snap.error) {
+              toast('更新失败: ' + formatUpdateError(snap.error).summary, 'err');
+            }
+          }
+        }
+        return snap;
+      } catch (e) {
+        if (!silent) reportErr('获取更新状态失败', e);
+        return null;
+      }
+    }
+
+    function updatePollDelayMs() {
+      return (typeof document !== 'undefined' && document.hidden) ? 4000 : 500;
+    }
+
+    function startUpdatePoll() {
+      if (state.updatePollTimer) return;
+      state.updatePollTimer = setTimeout(async () => {
+        state.updatePollTimer = null;
+        const snap = await loadUpdateStatus(true);
+        if (snap && (snap.status === 'downloading' || snap.status === 'verifying')) {
+          startUpdatePoll();
+        }
+      }, updatePollDelayMs());
+    }
+
+    function retryReconnectCheck() {
+      state.updateReconnectTimedOut = false;
+      if (state.updateStatus) renderUpdateStatus(state.updateStatus);
+      checkHealth();
+      pollServerBackOnline(state.updateStatus?.latest?.version || '');
+    }
+
+    function pollServerBackOnline(expectedVersion) {
+      if (state.updateReconnectTimer) return;
+      state.updateReconnectTimedOut = false;
+      const startedAt = Date.now();
+      let attempts = 0;
+      const tick = async () => {
+        state.updateReconnectTimer = null;
+        attempts++;
+        try {
+          const h = (await api('/healthz')) || {};
+          if (h.version) {
+            document.getElementById('version-badge').textContent = h.version;
+            syncUpdateBadge(!!h.update_available);
+            if (!expectedVersion || String(h.version).replace(/^v/i, '') === String(expectedVersion).replace(/^v/i, '') || attempts >= 10) {
+              state.updateReconnectTimedOut = false;
+              toast(`VelaBox 已重启上线 (${h.version})`);
+              loadUpdateStatus(true);
+              return;
+            }
+          }
+        } catch (_) {}
+        const elapsed = Date.now() - startedAt;
+        if (attempts < 40 && elapsed < 60000) {
+          const nextDelay = (typeof document !== 'undefined' && document.hidden) ? 4000 : 1500;
+          state.updateReconnectTimer = setTimeout(tick, nextDelay);
+        } else {
+          state.updateReconnectTimedOut = true;
+          if (state.updateStatus) renderUpdateStatus(state.updateStatus);
+          toast('服务重启超过 60 秒未恢复，请检查宿主机日志或使用 <binary>.bak 备份回滚', 'warn');
+        }
+      };
+      state.updateReconnectTimer = setTimeout(tick, 1800);
+    }
+
+    async function checkForUpdates() {
+      if (state.updateChecking) return;
+      state.updateChecking = true;
+      state.updateReconnectTimedOut = false;
+      const btn = document.getElementById('upd-check-btn');
+      if (btn) { btn.disabled = true; btn.textContent = '检查中...'; }
+      try {
+        const snap = await api('/api/v1/system/update/check', { method: 'POST' });
+        if (snap) {
+          renderUpdateStatus(snap);
+          if (snap.status === 'available' && snap.latest) {
+            toast(`发现新版本 ${formatDisplayVersion(snap.latest.version)}`);
+          } else if (snap.status === 'coming_soon') {
+            toast('当前平台新版本即将发布', 'warn');
+          } else if (snap.status === 'up_to_date') {
+            toast('当前已是最新版本');
+          }
+        }
+      } catch (e) {
+        reportErr('检查更新失败', e);
+        await loadUpdateStatus(true);
+      } finally {
+        state.updateChecking = false;
+        if (state.updateStatus) renderUpdateStatus(state.updateStatus);
+        else if (btn) { btn.disabled = false; btn.textContent = '立即检查更新'; }
+      }
+    }
+
+    async function cancelSystemUpdate() {
+      if (state.updateCanceling) return;
+      state.updateCanceling = true;
+      if (state.updateStatus) renderUpdateStatus(state.updateStatus);
+      try {
+        stopUpdatePoll();
+        const res = await api('/api/v1/system/update/cancel', { method: 'POST' });
+        state.updateApplying = false;
+        if (res) renderUpdateStatus(res);
+        toast('已取消更新下载');
+      } catch (e) {
+        reportErr('取消下载失败', e);
+        await loadUpdateStatus(true);
+      } finally {
+        state.updateCanceling = false;
+        if (state.updateStatus) renderUpdateStatus(state.updateStatus);
+      }
+    }
+
+    async function retrySystemUpdate() {
+      if (state.updateStatus && state.updateStatus.latest) {
+        return applySystemUpdate();
+      }
+      return checkForUpdates();
+    }
+
+    async function applySystemUpdate() {
+      const snap = state.updateStatus;
+      if (!snap || !snap.latest) return toast('当前没有可安装的新版本', 'warn');
+      if (snap.running_in_docker && !snap.can_self_update) {
+        return toast('Docker 容器环境禁止二进制自更新，请在宿主机执行 docker compose pull && docker compose up -d 升级', 'warn');
+      }
+      if (snap.can_self_update === false) {
+        return toast(snap.self_update_hint || '当前环境不支持在线自更新', 'warn');
+      }
+      const targetVer = formatDisplayVersion(snap.latest.version);
+      const activeTasks = getUpdateActiveTasks(snap);
+      const confirmParts = [
+        `<div>确定下载、校验并立即更新到 <strong>${esc(targetVer)}</strong>？更新完成后服务将重启（旧版本自动备份为 <code>.bak</code>）。</div>`
+      ];
+      if (snap.running_in_docker) {
+        confirmParts.push(`<div class="rp-upd-alert warn"><strong>Docker 容器提示：</strong>容器重建后二进制覆盖会被镜像还原，推荐优先通过 <code>docker compose pull &amp;&amp; docker compose up -d</code> 升级。</div>`);
+      }
+      if (activeTasks.total > 0) {
+        confirmParts.push(`<div class="rp-upd-alert warn"><strong>检测到活跃后台任务（${esc(activeTasks.summaryText)}）：</strong>立即更新并重启将短暂中断上述任务，确定继续吗？</div>`);
+      }
+      const confirmed = await openUpdateConfirmModal({
+        title: `确认更新到 ${targetVer}`,
+        html: confirmParts.join(''),
+        confirmLabel: '确认更新并重启'
+      });
+      if (!confirmed) return;
+
+      state.updateApplying = true;
+      state.updateReconnectTimedOut = false;
+      try {
+        const res = await api('/api/v1/system/update/apply', { method: 'POST', body: { restart: true, async: true } });
+        if (res) renderUpdateStatus(res);
+        if (res && res.status === 'ready_to_restart') {
+          state.updateApplying = false;
+          toast(`已安装 ${targetVer}，服务正在重启...`);
+          pollServerBackOnline(snap.latest.version);
+        } else {
+          toast(`正在下载并校验 ${targetVer}...`);
+          startUpdatePoll();
+        }
+      } catch (e) {
+        state.updateApplying = false;
+        reportErr('执行更新失败', e);
+        await loadUpdateStatus(true);
+      }
+    }
+
+    async function skipSystemUpdate() {
+      const ver = state.updateStatus?.latest?.version;
+      if (!ver) return;
+      try {
+        const snap = await api('/api/v1/system/update/skip', { method: 'POST', body: { version: ver } });
+        if (snap) renderUpdateStatus(snap);
+        if (state.configObj) {
+          state.configObj.auto_update = Object.assign(state.configObj.auto_update || {}, { skipped_version: snap?.skipped_version || ver });
+          const jsonEl = document.getElementById('cfg-json-text');
+          if (jsonEl) jsonEl.value = JSON.stringify(state.configObj, null, 2);
+        }
+        toast(`已跳过版本 ${formatDisplayVersion(ver)}`);
+      } catch (e) {
+        reportErr('跳过版本失败', e);
+      }
+    }
+
+    async function clearSkipSystemUpdate() {
+      try {
+        const snap = await api('/api/v1/system/update/skip', { method: 'POST', body: { clear: true } });
+        if (snap) renderUpdateStatus(snap);
+        if (state.configObj && state.configObj.auto_update) {
+          state.configObj.auto_update.skipped_version = '';
+          const jsonEl = document.getElementById('cfg-json-text');
+          if (jsonEl) jsonEl.value = JSON.stringify(state.configObj, null, 2);
+        }
+        toast('已取消跳过此版本');
+      } catch (e) {
+        reportErr('取消跳过失败', e);
       }
     }
     async function saveConfig() {
@@ -7944,6 +8731,7 @@
         fillConfigForm(updated);
         document.getElementById('cfg-json-text').value = JSON.stringify(updated, null, 2);
         syncSidebarTogglesFromConfig(updated);
+        if (state.cfgPanel === 'update') loadUpdateStatus(true);
         toast('配置已保存并热重载');
         markDashboardDirtyOrReload();
       } catch (e) {

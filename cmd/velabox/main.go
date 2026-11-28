@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -28,9 +29,10 @@ import (
 	"velabox/internal/server"
 	"velabox/internal/store"
 	"velabox/internal/subscribe"
+	"velabox/internal/updater"
 )
 
-var version = "v1.1.2"
+var version = "v1.2.0"
 
 type application struct {
 	cfgMgr       *config.Manager
@@ -45,6 +47,7 @@ type application struct {
 	subSvc       *subscribe.Service
 	orgSvc       *organizer.Service
 	auditSvc     *embyaudit.Service
+	updaterMgr   *updater.Manager
 	httpServer   *server.Server
 
 	schedMu sync.Mutex
@@ -63,9 +66,17 @@ type application struct {
 	reloadClosed  bool
 	reloadWg      sync.WaitGroup
 
-	bgCtx    context.Context
-	bgCancel context.CancelFunc
-	bgWG     sync.WaitGroup
+	restartMu        sync.Mutex
+	restartCancel    context.CancelFunc
+	restartRequested atomic.Bool
+
+	initialUpdateOnce  sync.Once
+	initialUpdateDelay time.Duration
+
+	closeOnce sync.Once
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgWG      sync.WaitGroup
 }
 
 type syncDirSchedSpec struct {
@@ -89,8 +100,11 @@ type schedulerFingerprintSpec struct {
 	SubSearchHours    int                `json:"sub_search_hours"`
 	EmbyEnabled       bool               `json:"emby_enabled"`
 	EmbySyncHours     int                `json:"emby_sync_hours"`
-	AutoRemoveEnabled bool               `json:"auto_remove_enabled"`
-	AutoRemoveSec     int                `json:"auto_remove_sec"`
+	AutoRemoveEnabled  bool               `json:"auto_remove_enabled"`
+	AutoRemoveSec      int                `json:"auto_remove_sec"`
+	AutoUpdateEnabled  bool               `json:"auto_update_enabled"`
+	AutoUpdateHours    int                `json:"auto_update_hours"`
+	AutoUpdateApply    bool               `json:"auto_update_apply"`
 }
 
 type qbCategoryFingerprintSpec struct {
@@ -119,6 +133,9 @@ func computeSchedulerFingerprint(cfg *config.Config) string {
 		EmbySyncHours:     cfg.Emby.SyncIntervalHours,
 		AutoRemoveEnabled: cfg.AutoRemove.Enabled,
 		AutoRemoveSec:     cfg.AutoRemove.IntervalSec,
+		AutoUpdateEnabled: cfg.AutoUpdate.Enabled,
+		AutoUpdateHours:   cfg.AutoUpdate.CheckIntervalHours,
+		AutoUpdateApply:   cfg.AutoUpdate.AutoApply,
 	}
 	if len(cfg.Organizer.SyncDirs) > 0 {
 		spec.OrgSyncDirs = make([]syncDirSchedSpec, len(cfg.Organizer.SyncDirs))
@@ -205,21 +222,40 @@ func buildApplication(cfgPath string) (*application, error) {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	app := &application{
-		cfgMgr:       cfgMgr,
-		store:        st,
-		mteamClient:  mteamClient,
-		qbClient:     qbClient,
-		downloadMgr:  downloadMgr,
-		brushEngine:  brushEngine,
-		doubanClient: doubanClient,
-		embyClient:   embyClient,
-		aiAnalyzer:   aiAnalyzer,
-		subSvc:       subSvc,
-		orgSvc:       orgSvc,
-		auditSvc:     auditSvc,
-		bgCtx:        bgCtx,
-		bgCancel:     bgCancel,
+		cfgMgr:             cfgMgr,
+		store:              st,
+		mteamClient:        mteamClient,
+		qbClient:           qbClient,
+		downloadMgr:        downloadMgr,
+		brushEngine:        brushEngine,
+		doubanClient:       doubanClient,
+		embyClient:         embyClient,
+		aiAnalyzer:         aiAnalyzer,
+		subSvc:             subSvc,
+		orgSvc:             orgSvc,
+		auditSvc:           auditSvc,
+		initialUpdateDelay: 15 * time.Second,
+		bgCtx:              bgCtx,
+		bgCancel:           bgCancel,
 	}
+
+	app.updaterMgr = updater.NewManager(
+		version,
+		updater.WithConfigProvider(func() updater.Settings {
+			au := cfgMgr.ReadOnly().AutoUpdate
+			return updater.Settings{
+				Enabled:            au.Enabled,
+				CheckIntervalHours: au.CheckIntervalHours,
+				AutoApply:          au.AutoApply,
+				Channel:            au.Channel,
+				FeedURL:            au.FeedURL,
+				SkippedVersion:     au.SkippedVersion,
+			}
+		}),
+		updater.WithRestartHook(func() {
+			app.requestGracefulRestart()
+		}),
+	)
 
 	app.httpServer = server.New(cfgMgr, server.Dependencies{
 		MTeam:             &serverMTeamAdapter{client: mteamClient},
@@ -237,11 +273,15 @@ func buildApplication(cfgPath string) (*application, error) {
 		Emby:              &serverEmbyAdapter{client: embyClient, st: st},
 		EmbyAudit:         auditSvc,
 		Organizer:         &serverOrganizerAdapter{svc: orgSvc, st: st, downloadMgr: downloadMgr, cfgMgr: cfgMgr},
+		Updater:           app.updaterMgr,
 		Version:           version,
 		DashboardCacheTTL: 3 * time.Second,
 		OnConfigUpdate: func(updated config.Config) {
 			if app.downloadMgr != nil {
 				app.downloadMgr.InvalidateTorrentCache()
+			}
+			if app.updaterMgr != nil {
+				app.updaterMgr.SyncFromConfig()
 			}
 			if tz := strings.TrimSpace(updated.Server.TZ); tz != "" && os.Getenv("TZ") != tz {
 				_ = os.Setenv("TZ", tz)
@@ -309,11 +349,124 @@ func (a *application) triggerQBCategorySync(parentCtx context.Context) {
 	}()
 }
 
+func (a *application) setRestartCancel(cancel context.CancelFunc) {
+	a.restartMu.Lock()
+	a.restartCancel = cancel
+	a.restartMu.Unlock()
+}
+
+func (a *application) requestGracefulRestart() {
+	a.restartRequested.Store(true)
+	a.restartMu.Lock()
+	cancel := a.restartCancel
+	a.restartMu.Unlock()
+	if cancel != nil {
+		log.Printf("[Updater] update applied, initiating graceful shutdown for process restart")
+		cancel()
+	}
+}
+
+func (a *application) resolveRestartExecPath() string {
+	if a.updaterMgr != nil {
+		if p := strings.TrimSpace(a.updaterMgr.ExecutablePath()); p != "" {
+			return p
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		exe = strings.TrimSpace(exe)
+		if exe != "" && !strings.HasSuffix(exe, " (deleted)") {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" && !strings.HasSuffix(resolved, " (deleted)") {
+				return resolved
+			}
+			return exe
+		}
+	}
+	return ""
+}
+
+func (a *application) runScheduledUpdateCheck(ctx context.Context) error {
+	if a.updaterMgr == nil {
+		return nil
+	}
+	checkCtx, checkCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer checkCancel()
+
+	snap, err := a.updaterMgr.Check(checkCtx)
+	if err != nil {
+		return err
+	}
+	if snap.UpdateAvailable && snap.Latest != nil {
+		log.Printf("[Updater] new VelaBox release available: %s -> %s", snap.CurrentVersion, snap.Latest.Version)
+		if a.cfgMgr.ReadOnly().AutoUpdate.AutoApply && snap.CanSelfUpdate {
+			log.Printf("[Updater] auto_apply enabled; downloading and applying %s", snap.Latest.Version)
+			parent := a.bgCtx
+			if parent == nil {
+				parent = ctx
+			}
+			applyCtx, applyCancel := context.WithTimeout(parent, 10*time.Minute)
+			stopWatch := context.AfterFunc(ctx, applyCancel)
+			defer func() {
+				stopWatch()
+				applyCancel()
+			}()
+			if _, applyErr := a.updaterMgr.ApplyUpdate(applyCtx, true); applyErr != nil {
+				return fmt.Errorf("auto-apply %s: %w", snap.Latest.Version, applyErr)
+			}
+		}
+	}
+	return nil
+}
+
+func (a *application) scheduleDeferredInitialUpdateCheck(runCtx context.Context) {
+	a.initialUpdateOnce.Do(func() {
+		if a.updaterMgr == nil {
+			return
+		}
+		delay := a.initialUpdateDelay
+		if delay <= 0 {
+			delay = 15 * time.Second
+		}
+		a.reloadMu.Lock()
+		if a.reloadClosed {
+			a.reloadMu.Unlock()
+			return
+		}
+		a.bgWG.Add(1)
+		a.reloadMu.Unlock()
+
+		go func() {
+			defer a.bgWG.Done()
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-a.bgCtx.Done():
+				return
+			case <-runCtx.Done():
+				return
+			case <-timer.C:
+			}
+			if !a.cfgMgr.ReadOnly().AutoUpdate.Enabled {
+				return
+			}
+			taskCtx, cancel := context.WithCancel(a.bgCtx)
+			stopWatch := context.AfterFunc(runCtx, cancel)
+			defer func() {
+				stopWatch()
+				cancel()
+			}()
+			if err := a.runScheduledUpdateCheck(taskCtx); err != nil {
+				log.Printf("[Updater] deferred startup update check failed: %v", err)
+			}
+		}()
+	})
+}
+
 func (a *application) startScheduler(ctx context.Context) {
 	a.schedMu.Lock()
 	a.runCtx = ctx
 	a.schedMu.Unlock()
 	a.reloadScheduler()
+	a.scheduleDeferredInitialUpdateCheck(ctx)
 }
 
 // reloadSchedulerAsync triggers a non-blocking, serialized, coalesced scheduler reload.
@@ -489,46 +642,62 @@ func (a *application) reloadScheduler() {
 		})
 	}
 
+	// 10. Periodic auto-update check (optional auto-apply only when explicitly enabled)
+	if cfg.AutoUpdate.Enabled && cfg.AutoUpdate.CheckIntervalHours > 0 && a.updaterMgr != nil {
+		sched.Register("auto-update-check", time.Duration(cfg.AutoUpdate.CheckIntervalHours)*time.Hour, false, func(ctx context.Context) error {
+			return a.runScheduledUpdateCheck(ctx)
+		})
+	}
+
 	sched.Start(runCtx)
 	a.sched = sched
 	log.Printf("[Scheduler] started %d periodic jobs", len(sched.Jobs()))
 }
 
 func (a *application) close() {
-	a.reloadMu.Lock()
-	a.reloadClosed = true
-	a.reloadPending = false
-	a.reloadMu.Unlock()
+	a.closeOnce.Do(func() {
+		a.reloadMu.Lock()
+		a.reloadClosed = true
+		a.reloadPending = false
+		a.reloadMu.Unlock()
 
-	if a.bgCancel != nil {
-		a.bgCancel()
-	}
+		if a.bgCancel != nil {
+			a.bgCancel()
+		}
+		if a.updaterMgr != nil {
+			a.updaterMgr.Shutdown()
+		}
 
-	a.reloadWg.Wait()
+		a.reloadWg.Wait()
 
-	a.schedMu.Lock()
-	if a.sched != nil {
-		a.sched.Stop()
-		a.sched = nil
-	}
-	a.schedMu.Unlock()
+		a.schedMu.Lock()
+		if a.sched != nil {
+			a.sched.Stop()
+			a.sched = nil
+		}
+		a.schedMu.Unlock()
 
-	a.bgWG.Wait()
+		a.bgWG.Wait()
 
-	if a.store != nil {
-		_ = a.store.Close()
-	}
+		if a.store != nil {
+			_ = a.store.Close()
+		}
+	})
 }
 
-func run(cfgPath string) error {
+func run(cfgPath string) (restart bool, exePath string, err error) {
 	app, err := buildApplication(cfgPath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize application: %w", err)
+		return false, "", fmt.Errorf("failed to initialize application: %w", err)
 	}
 	defer app.close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	ctx, cancelRun := context.WithCancel(sigCtx)
+	defer cancelRun()
+	app.setRestartCancel(cancelRun)
 
 	app.startScheduler(ctx)
 
@@ -537,17 +706,39 @@ func run(cfgPath string) error {
 		version, cfg.Server.Host, cfg.Server.Port, app.cfgMgr.Path(), cfg.Server.DataDir)
 
 	if err := app.httpServer.Start(ctx); err != nil {
-		return fmt.Errorf("http server exited with error: %w", err)
+		return false, "", fmt.Errorf("http server exited with error: %w", err)
 	}
+
+	restart = app.restartRequested.Load()
+	exePath = app.resolveRestartExecPath()
+	app.close()
 	log.Printf("[Boot] shutdown complete")
-	return nil
+	return restart, exePath, nil
 }
 
 func main() {
 	cfgFlag := flag.String("config", "", "path to YAML configuration file (defaults to $VELABOX_CONFIG or ./config/velabox.yaml)")
+	versionFlag := flag.Bool("version", false, "print VelaBox version and exit")
 	flag.Parse()
 
-	if err := run(*cfgFlag); err != nil {
+	if *versionFlag {
+		fmt.Println(version)
+		os.Exit(0)
+	}
+
+	restart, exePath, err := run(*cfgFlag)
+	if err != nil {
 		log.Fatalf("[Boot] %v", err)
+	}
+	if restart && !updater.DetectRunningInDocker() {
+		if exePath == "" {
+			log.Printf("[Updater] restart requested but executable path is unavailable; exiting with code 1 for supervisor recovery")
+			os.Exit(1)
+		}
+		log.Printf("[Updater] re-executing updated binary in-place: %s", exePath)
+		if execErr := reexecSelf(exePath, os.Args, os.Environ()); execErr != nil {
+			log.Printf("[Updater] in-place re-exec %q failed: %v; exiting with code 1 for supervisor recovery", exePath, execErr)
+			os.Exit(1)
+		}
 	}
 }

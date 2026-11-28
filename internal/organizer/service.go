@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"velabox/internal/ai"
@@ -50,6 +51,19 @@ type Service struct {
 	aiOrgMu         sync.Mutex
 	syncDownloadsMu sync.Mutex
 	syncDirsMu      sync.Mutex
+	activeRuns      atomic.Int32
+}
+
+// ActiveRuns returns the number of currently executing organize operations (qB sync, dir sync, or AI organize).
+func (s *Service) ActiveRuns() int {
+	if s == nil {
+		return 0
+	}
+	n := int(s.activeRuns.Load())
+	if n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (s *Service) now() time.Time {
@@ -280,6 +294,8 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 	}
 	s.syncDownloadsMu.Lock()
 	defer s.syncDownloadsMu.Unlock()
+	s.activeRuns.Add(1)
+	defer s.activeRuns.Add(-1)
 
 	cfg := s.getConfig()
 	dryRun = dryRun || cfg.Organizer.DryRun
@@ -682,6 +698,8 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 	}
 	s.syncDirsMu.Lock()
 	defer s.syncDirsMu.Unlock()
+	s.activeRuns.Add(1)
+	defer s.activeRuns.Add(-1)
 
 	cfg := s.getConfig()
 	dryRun = dryRun || cfg.Organizer.DryRun
@@ -929,6 +947,8 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		return nil, errors.New("organizer: AI organize run already in progress")
 	}
 	defer s.aiOrgMu.Unlock()
+	s.activeRuns.Add(1)
+	defer s.activeRuns.Add(-1)
 
 	cfg := s.getConfig()
 	dryRun = dryRun || cfg.Organizer.DryRun
