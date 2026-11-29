@@ -941,6 +941,288 @@ func TestMTeamEndpoints(t *testing.T) {
 	}
 }
 
+func TestResolveManualDownloadMediaType(t *testing.T) {
+	tests := []struct {
+		name      string
+		requested model.MediaType
+		title     string
+		category  string
+		want      model.MediaType
+	}{
+		{
+			name:      "multi-season S01-S10 overrides stale movie selection",
+			requested: model.MediaTypeMovie,
+			title:     "Bearing Arms into the Song S01-S10 2026 1080p WEB-DL H.265 AAC",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "cn season 第十一季 in auto mode",
+			requested: "",
+			title:     "持械入宋：第十一季.1080p.WEB-DL.H265.AAC",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "cn season 第十一季 overrides stale movie selection",
+			requested: model.MediaTypeMovie,
+			title:     "持械入宋：第十一季.1080p.WEB-DL.H265.AAC",
+			category:  "419",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "cn season 第一季 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "庆余年 第一季 2019 2160p WEB-DL",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "standalone S01 and S11 override movie",
+			requested: model.MediaTypeMovie,
+			title:     "Some.Short.Drama.S11.2026.1080p.WEB-DL",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "S01E01 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "Severance.S01E01.2160p.ATVP.WEB-DL",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "Season 1 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "Andor Season 1 2022 2160p WEB-DL",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "cn total episodes 全100集 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "某短剧 全100集 1080p WEB-DL",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "EP range EP01-EP20 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "Drama.Title.EP01-EP20.2026.1080p",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "E range E01-E100 in auto mode",
+			requested: "",
+			title:     "Short.Drama.E01-E100.1080p.H265",
+			category:  "",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "mteam anime category 405 in auto mode",
+			requested: "",
+			title:     "Frieren Beyond Journeys End S01E01 1080p",
+			category:  "405",
+			want:      model.MediaTypeAnime,
+		},
+		{
+			name:      "mteam anime category 405 overrides movie",
+			requested: model.MediaTypeMovie,
+			title:     "Spirited Away 2001 1080p BluRay",
+			category:  "405",
+			want:      model.MediaTypeAnime,
+		},
+		{
+			name:      "mteam tv category 402 in auto mode",
+			requested: "",
+			title:     "Three Body 2023 2160p WEB-DL",
+			category:  "402",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "mteam tv category 449 in other/auto mode",
+			requested: model.MediaTypeOther,
+			title:     "Short Drama 2026 1080p",
+			category:  "449",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "mteam movie category 419 in auto mode",
+			requested: "",
+			title:     "Dune.Part.Two.2024.2160p.WEB-DL",
+			category:  "419",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "Detective Conan movie stays movie",
+			requested: model.MediaTypeMovie,
+			title:     "Detective.Conan.Fallen.Angel.of.the.Highway.2026.1080p",
+			category:  "",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "movie 2012 does not false-positive as tv",
+			requested: model.MediaTypeMovie,
+			title:     "2012.2009.2160p.UHD.BluRay.x265",
+			category:  "419",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "movie Se7en does not false-positive as tv",
+			requested: model.MediaTypeMovie,
+			title:     "Se7en.1995.2160p.UHD.BluRay.Remux",
+			category:  "439",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "movie Blade Runner 2049 does not false-positive as tv",
+			requested: model.MediaTypeMovie,
+			title:     "Blade Runner 2049 2017 2160p BluRay DTS-HD MA 5.1",
+			category:  "421",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "movie Oppenheimer does not false-positive as tv",
+			requested: model.MediaTypeMovie,
+			title:     "Oppenheimer.2023.2160p.UHD.BluRay.HDR10.DTS-HD.MA.5.1",
+			category:  "419",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "movie Star Wars Episode 1 does not false-positive as tv",
+			requested: model.MediaTypeMovie,
+			title:     "Star.Wars.Episode.1.The.Phantom.Menace.1999.2160p",
+			category:  "419",
+			want:      model.MediaTypeMovie,
+		},
+		{
+			name:      "explicit tv choice is preserved even on movie category",
+			requested: model.MediaTypeTV,
+			title:     "Some.Title.2025.1080p",
+			category:  "419",
+			want:      model.MediaTypeTV,
+		},
+		{
+			name:      "explicit anime choice is preserved even on tv category",
+			requested: model.MediaTypeAnime,
+			title:     "Some.Anime.S01.1080p",
+			category:  "402",
+			want:      model.MediaTypeAnime,
+		},
+		{
+			name:      "unknown category and non-episodic title in auto mode falls back to other",
+			requested: "",
+			title:     "Concert.Live.2025.1080p",
+			category:  "406",
+			want:      model.MediaTypeOther,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveManualDownloadMediaType(tc.requested, tc.title, tc.category)
+			if got != tc.want {
+				t.Errorf("resolveManualDownloadMediaType(%q, %q, %q) = %q, want %q",
+					tc.requested, tc.title, tc.category, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMTeamDownloadMediaTypeInference(t *testing.T) {
+	env := newTestEnv(t)
+
+	cases := []struct {
+		name      string
+		payload   map[string]any
+		wantMedia model.MediaType
+	}{
+		{
+			name: "S01-S10 with stale movie auto-corrected to tv",
+			payload: map[string]any{
+				"torrent_id": "90001",
+				"title":      "Bearing Arms into the Song S01-S10 2026 1080p WEB-DL H.265 AAC",
+				"media_type": "movie",
+			},
+			wantMedia: model.MediaTypeTV,
+		},
+		{
+			name: "第十一季 with empty media_type inferred as tv",
+			payload: map[string]any{
+				"torrent_id": "90002",
+				"title":      "持械入宋：第十一季.1080p.WEB-DL.H265.AAC",
+				"media_type": "",
+			},
+			wantMedia: model.MediaTypeTV,
+		},
+		{
+			name: "第十一季 with movie auto-corrected to tv",
+			payload: map[string]any{
+				"torrent_id": "90003",
+				"title":      "持械入宋：第十一季.1080p.WEB-DL.H265.AAC",
+				"media_type": "movie",
+			},
+			wantMedia: model.MediaTypeTV,
+		},
+		{
+			name: "category 405 with empty media_type inferred as anime",
+			payload: map[string]any{
+				"torrent_id": "90004",
+				"title":      "Frieren 2023 1080p",
+				"category":   "405",
+				"media_type": "",
+			},
+			wantMedia: model.MediaTypeAnime,
+		},
+		{
+			name: "category 402 with empty media_type inferred as tv",
+			payload: map[string]any{
+				"torrent_id": "90005",
+				"title":      "Three Body 2023 1080p WEB-DL",
+				"category":   "402",
+				"media_type": "",
+			},
+			wantMedia: model.MediaTypeTV,
+		},
+		{
+			name: "Detective Conan movie with movie stays movie",
+			payload: map[string]any{
+				"torrent_id": "90006",
+				"title":      "Detective.Conan.Fallen.Angel.of.the.Highway.2026.1080p",
+				"media_type": "movie",
+			},
+			wantMedia: model.MediaTypeMovie,
+		},
+		{
+			name: "movie with empty media_type and category 419 inferred as movie",
+			payload: map[string]any{
+				"torrent_id": "90007",
+				"title":      "Dune.Part.Two.2024.2160p.WEB-DL",
+				"category":   "419",
+				"media_type": "",
+			},
+			wantMedia: model.MediaTypeMovie,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doReq(t, env.srv.Handler(), http.MethodPost, "/api/v1/mteam/download", tc.payload, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if env.dl.lastMediaType != tc.wantMedia {
+				t.Errorf("submitted media_type=%q, want %q", env.dl.lastMediaType, tc.wantMedia)
+			}
+			data := decodeAPIResp(t, rec).Data.(map[string]any)
+			if gotResp, _ := data["media_type"].(string); model.MediaType(gotResp) != tc.wantMedia {
+				t.Errorf("response media_type=%q, want %q", gotResp, tc.wantMedia)
+			}
+		})
+	}
+}
+
 func TestBrushCRUDAndActions(t *testing.T) {
 	env := newTestEnv(t)
 

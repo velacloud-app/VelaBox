@@ -637,8 +637,11 @@ func (a *Analyzer) analyzeInternal(
 		}
 	}
 
-	// Cache canonical show identity for episodic series so E02..E50 reuse E01's AI/TMDB result.
-	if seriesKey != "" && res.IsMedia && res.Title != "" && aiErr == nil && (usedAI || usedTMDB) {
+	// Cache canonical show identity for episodic series so E02..E100 reuse E01's AI/TMDB result.
+	// When TMDB authoritatively verified the series (TMDB ID + year), cache even if AI had a transient
+	// failure (e.g. HTTP 503) so large 100+ episode packs do not stall retrying the failing AI gateway.
+	tmdbVerifiedComplete := usedTMDB && res.TMDBID != "" && res.Year != ""
+	if seriesKey != "" && res.IsMedia && res.Title != "" && ((aiErr == nil && (usedAI || usedTMDB)) || tmdbVerifiedComplete) {
 		a.putSeriesCache(seriesKey, seriesCacheEntry{
 			Title:             res.Title,
 			EnglishTitle:      res.EnglishTitle,

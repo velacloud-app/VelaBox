@@ -1693,3 +1693,62 @@ func TestSubIndexFingerprintOrderIndependentAndIncludesSearchKeyword(t *testing.
 		t.Fatalf("expected editing SearchKeyword to invalidate ai:fast:v1 key")
 	}
 }
+
+func TestSeriesCachePopulatedOnTMDBVerifyDespiteTransientAI503(t *testing.T) {
+	var aiCalls atomic.Int32
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiCalls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"upstream overloaded"}`))
+	}))
+	defer aiSrv.Close()
+
+	var tmdbCalls atomic.Int32
+	tmdbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tmdbCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/search/tv"):
+			_, _ = w.Write([]byte(`{"results":[{"id":336651,"name":"持械入宋","original_name":"持械入宋","first_air_date":"2026-01-01","origin_country":["CN"],"genre_ids":[16]}]}`))
+		case strings.Contains(r.URL.Path, "/tv/336651"):
+			_, _ = w.Write([]byte(`{"id":336651,"name":"持械入宋","original_name":"持械入宋","first_air_date":"2026-01-01","origin_country":["CN"],"genres":[{"id":16,"name":"动画"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		}
+	}))
+	defer tmdbSrv.Close()
+
+	mgr, st := newTestAIConfig(t, true, aiSrv.URL, "sk-test", tmdbSrv.URL, "tmdb-key")
+	cfg := mgr.Get()
+	cfg.AI.MaxRetries = 0
+	if err := mgr.Update(cfg); err != nil {
+		t.Fatalf("update cfg: %v", err)
+	}
+
+	an := NewAnalyzer(mgr, st, WithHTTPClient(aiSrv.Client()))
+	an.retryBackoff = time.Millisecond
+
+	r1, err1 := an.AnalyzeWithIndexes(context.Background(), "1.mp4", "持械入宋：第一季.720p.WEB-DL.H.265.AAC", nil, nil)
+	if err1 == nil {
+		t.Fatalf("expected transient AI error on E01, got nil")
+	}
+	if r1.Title != "持械入宋" || r1.Year != "2026" || r1.TMDBID != "336651" || r1.MediaType != model.MediaTypeAnime || r1.Season != 1 || r1.Episode != 1 {
+		t.Fatalf("unexpected TMDB-verified E01 result: %+v", r1)
+	}
+	aiCallsAfterE1 := aiCalls.Load()
+	if aiCallsAfterE1 == 0 {
+		t.Fatalf("expected E01 to attempt AI call")
+	}
+
+	// E02 in the same season folder MUST hit seriesCache with 0 extra AI calls despite E01's transient 503.
+	r2, err2 := an.AnalyzeWithIndexes(context.Background(), "2.mp4", "持械入宋：第一季.720p.WEB-DL.H.265.AAC", nil, nil)
+	if err2 != nil {
+		t.Fatalf("expected cached E02 without error, got %v", err2)
+	}
+	if r2.Title != "持械入宋" || r2.Year != "2026" || r2.TMDBID != "336651" || r2.MediaType != model.MediaTypeAnime || r2.Season != 1 || r2.Episode != 2 {
+		t.Fatalf("unexpected cached E02 result: %+v", r2)
+	}
+	if aiCalls.Load() != aiCallsAfterE1 {
+		t.Fatalf("expected 0 extra AI calls for E02 via seriesCache, before=%d after=%d", aiCallsAfterE1, aiCalls.Load())
+	}
+}

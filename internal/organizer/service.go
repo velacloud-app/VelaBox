@@ -94,15 +94,191 @@ func NewService(
 }
 
 const (
-	organizeRecordBatchSize         = 100
-	maxTargetedEmbyRefreshes        = 10
-	episodicMinFileSizeCapBytes     = 20 * 1024 * 1024 // 20 MiB cap for TV/Anime episodic videos (e.g. 15-min H.265 anime)
-	subscribedEpisodicMinSizeCap    = 10 * 1024 * 1024 // 10 MiB cap for explicitly subscribed TV/Anime episodes
+	organizeRecordBatchSize      = 100
+	maxTargetedEmbyRefreshes     = 10
+	episodicMinFileSizeCapBytes  = 20 * 1024 * 1024 // 20 MiB cap for TV/Anime episodic videos (e.g. 15-min H.265 anime)
+	subscribedEpisodicMinSizeCap = 10 * 1024 * 1024 // 10 MiB cap for explicitly subscribed TV/Anime episodes
+	shortEpisodePackMinSizeCap   = 256 * 1024       // 256 KiB cap for multi-episode short-drama / mini-anime packs
+	multiEpisodePackThreshold    = 5                // minimum episodic video files in a dir/task to qualify as an episodic pack
 )
 
 var (
-	reEpisodicFileHint = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【])(?:S\d{1,2}[\s._\-]*EP?\d{1,4}|EP?\d{2,4}|Episode[\s._\-]*\d{1,4}|\d{1,2}x\d{2,4})(?:$|[\s._\-\]\)）】vV])|第\s*[零一二两三四五六七八九十百\d]+\s*[集话話]`)
+	reEpisodicFileHint = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(（【：:])(?:S\d{1,2}[\s._\-]*EP?\d{1,4}|EP[\s._\-]*\d{1,4}|E\d{2,4}|Episode[\s._\-]*\d{1,4}|\d{1,2}x\d{2,4})(?:$|[\s._\-\]\)）】vV])|第\s*[零一二两三四五六七八九十百\d]+\s*[集话話]`)
+	reSeasonDirHint    = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9])(?:Season[\s._\-]*\d{1,2}(?:\s*[-~～]\s*\d{1,2})?|S\d{1,2}(?:\s*[-~～]\s*S?\d{1,2})?|EP?\d{1,4}\s*[-~～]\s*EP?\d{1,4})(?:$|[^a-zA-Z0-9])|第\s*[零一二两三四五六七八九十百\d]+(?:\s*[-~～到至]\s*[零一二两三四五六七八九十百\d]+)?\s*[季部集话話]|全\s*\d+\s*[集话話]`)
+
+	genericOrNonShowParentDirs = map[string]bool{
+		"": true, ".": true, "..": true, "/": true, "\\": true,
+		"downloads": true, "download": true, "nastools": true, "velabox": true,
+		"unknown": true, "movies": true, "movie": true, "tv": true, "tvshows": true,
+		"anime": true, "media": true, "complete": true, "completed": true,
+		"finished": true, "incoming": true, "brush": true, "pt": true,
+		"video": true, "videos": true, "temp": true, "tmp": true,
+		"bdmv": true, "stream": true, "playlist": true, "certificate": true,
+		"video_ts": true, "audio_ts": true,
+		"sample": true, "samples": true, "extras": true, "extra": true,
+		"featurette": true, "featurettes": true, "trailer": true, "trailers": true,
+		"bonus": true, "menu": true, "menus": true,
+	}
+
+	nonShowParentDirKeywords = []string{
+		"教育", "教学", "课程", "课件", "习题", "音频",
+		"sample", "samples", "extras", "featurettes", "trailers", "bonus",
+		"花絮", "特典", "预告", "样片", "宣传片",
+	}
+
+	// readDirPackFunc wraps os.ReadDir so unit tests can assert lazy cached pack-dir inspection.
+	readDirPackFunc = os.ReadDir
 )
+
+func isNumericEpisodeStem(filePath string) bool {
+	base := filepath.Base(filePath)
+	stem := strings.TrimSpace(strings.TrimSuffix(base, filepath.Ext(base)))
+	if len(stem) == 0 || len(stem) > 4 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(stem); i++ {
+		c := stem[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n >= 1 && n <= 1899
+}
+
+func isShowOrSeasonParentDir(filePath string) bool {
+	dir := filepath.Dir(filepath.Clean(filePath))
+	parent := strings.TrimSpace(filepath.Base(dir))
+	if parent == "" || parent == "." || parent == ".." || parent == string(filepath.Separator) {
+		return false
+	}
+	lower := strings.ToLower(parent)
+	if genericOrNonShowParentDirs[lower] {
+		return false
+	}
+	for _, kw := range nonShowParentDirKeywords {
+		if strings.Contains(lower, kw) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEpisodicFilePath(filePath string) bool {
+	if reEpisodicFileHint.MatchString(filepath.Base(filePath)) {
+		return true
+	}
+	if !isNumericEpisodeStem(filePath) {
+		return false
+	}
+	dir := filepath.Dir(filepath.Clean(filePath))
+	parent := strings.TrimSpace(filepath.Base(dir))
+	if parent == "" || parent == "." || parent == ".." || parent == string(filepath.Separator) {
+		return false
+	}
+	return reSeasonDirHint.MatchString(parent)
+}
+
+func isEpisodicPackFile(filePath string) bool {
+	if reEpisodicFileHint.MatchString(filepath.Base(filePath)) {
+		return true
+	}
+	return isNumericEpisodeStem(filePath) && isShowOrSeasonParentDir(filePath)
+}
+
+func qualifiesAsEpisodicPack(episodicCount, totalCount int) bool {
+	return episodicCount >= multiEpisodePackThreshold && episodicCount*2 > totalCount
+}
+
+func shortEpisodePackMinBytes(minBytes int64) int64 {
+	if minBytes <= 0 {
+		return 0
+	}
+	if minBytes > shortEpisodePackMinSizeCap {
+		return shortEpisodePackMinSizeCap
+	}
+	return minBytes
+}
+
+func isShortEpisodePackDir(dir string, ignoreMatch *ignoreMatcher, cache map[string]bool) bool {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return false
+	}
+	if cache != nil {
+		if ok, cached := cache[cleanDir]; cached {
+			return ok
+		}
+	}
+	entries, err := readDirPackFunc(cleanDir)
+	if err != nil {
+		if cache != nil {
+			cache[cleanDir] = false
+		}
+		return false
+	}
+	totalVideos := 0
+	episodicVideos := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ft := e.Type()
+		if ft&os.ModeSymlink != 0 || (ft != 0 && !ft.IsRegular()) {
+			continue
+		}
+		fullPath := filepath.Join(cleanDir, e.Name())
+		if !IsVideoFile(fullPath) {
+			continue
+		}
+		if ignoreMatch != nil && ignoreMatch.matchFile(fullPath) {
+			continue
+		}
+		totalVideos++
+		if isEpisodicPackFile(fullPath) {
+			episodicVideos++
+		}
+	}
+	isPack := qualifiesAsEpisodicPack(episodicVideos, totalVideos)
+	if cache != nil {
+		cache[cleanDir] = isPack
+	}
+	return isPack
+}
+
+func effectiveDirWalkMinFileBytes(minBytes, fileSize int64, filePath string, ignoreMatch *ignoreMatcher, packDirCache map[string]bool) int64 {
+	fileMinBytes := effectiveMinFileBytes(minBytes, filePath, "", false)
+	if fileMinBytes > 0 && fileSize < fileMinBytes {
+		packMinBytes := shortEpisodePackMinBytes(minBytes)
+		if fileSize >= packMinBytes && isEpisodicPackFile(filePath) && isShortEpisodePackDir(filepath.Dir(filePath), ignoreMatch, packDirCache) {
+			return packMinBytes
+		}
+	}
+	return fileMinBytes
+}
+
+func formatThresholdBytes(bytes int64) string {
+	const mb = int64(1024 * 1024)
+	if bytes >= mb {
+		if bytes%mb == 0 {
+			return fmt.Sprintf("%dMB", bytes/mb)
+		}
+		return fmt.Sprintf("%.1fMB", float64(bytes)/float64(mb))
+	}
+	if bytes >= 1024 {
+		return fmt.Sprintf("%dKB", bytes/1024)
+	}
+	return fmt.Sprintf("%dB", bytes)
+}
+
+func formatSkippedFileSize(bytes, threshold int64) string {
+	const mb = int64(1024 * 1024)
+	if threshold > 0 && threshold < mb && bytes < mb {
+		return fmt.Sprintf("%.1fKB", float64(bytes)/1024)
+	}
+	return fmt.Sprintf("%.1fMB", float64(bytes)/float64(mb))
+}
 
 // effectiveMinFileBytes applies cfg.Organizer.MinFileSizeMB while preventing normal short
 // TV/Anime episodes (e.g. 45-70MB 1080p H.265 Chinese anime episodes) from being silently
@@ -113,7 +289,7 @@ func effectiveMinFileBytes(minBytes int64, filePath string, taskMediaType model.
 	}
 	isEpisodic := taskMediaType == model.MediaTypeAnime ||
 		taskMediaType == model.MediaTypeTV ||
-		(taskMediaType != model.MediaTypeMovie && reEpisodicFileHint.MatchString(filepath.Base(filePath)))
+		(taskMediaType != model.MediaTypeMovie && isEpisodicFilePath(filePath))
 	if !isEpisodic {
 		return minBytes
 	}
@@ -390,11 +566,20 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 
 		isSubscribedTask := strings.EqualFold(strings.TrimSpace(task.Source), "subscribe")
 		isExplicitTask := isSubscribedTask || strings.EqualFold(strings.TrimSpace(task.Source), "manual")
-		eligible := make([]eligibleDownloadFile, 0, len(files))
-		checkPaths := make([]string, 0, len(files))
-		skippedSmallCount := 0
-		var largestSmallSize int64
-		var largestSmallPath string
+
+		type dirPackStat struct {
+			total    int
+			episodic int
+		}
+		type candidateDownloadFile struct {
+			rf         resolvedDownloadFile
+			dir        string
+			isEpisodic bool
+		}
+		candidates := make([]candidateDownloadFile, 0, len(files))
+		dirStats := make(map[string]dirPackStat)
+		taskTotalVideos := 0
+		taskEpisodicVideos := 0
 		for _, rf := range files {
 			if ctx.Err() != nil {
 				break
@@ -413,20 +598,62 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			} else if ignoreMatch.matchFile(srcFile) {
 				continue
 			}
-			fileSize := rf.size
-			if !rf.hasSize {
+			dir := filepath.Dir(srcFile)
+			epFile := isEpisodicPackFile(srcFile)
+			candidates = append(candidates, candidateDownloadFile{
+				rf:         rf,
+				dir:        dir,
+				isEpisodic: epFile,
+			})
+			taskTotalVideos++
+			ds := dirStats[dir]
+			ds.total++
+			if epFile {
+				taskEpisodicVideos++
+				ds.episodic++
+			}
+			dirStats[dir] = ds
+		}
+
+		taskIsEpisodicPack := qualifiesAsEpisodicPack(taskEpisodicVideos, taskTotalVideos)
+		packDirs := make(map[string]bool, len(dirStats))
+		for dir, ds := range dirStats {
+			if qualifiesAsEpisodicPack(ds.episodic, ds.total) {
+				packDirs[dir] = true
+			}
+		}
+
+		eligible := make([]eligibleDownloadFile, 0, len(candidates))
+		checkPaths := make([]string, 0, len(candidates))
+		skippedSmallCount := 0
+		var largestSmallSize int64
+		var largestSmallPath string
+		var largestSmallThreshold int64
+		for _, cand := range candidates {
+			if ctx.Err() != nil {
+				break
+			}
+			srcFile := cand.rf.path
+			fileSize := cand.rf.size
+			if !cand.rf.hasSize {
 				fi, statErr := os.Stat(srcFile)
 				if statErr != nil || !fi.Mode().IsRegular() {
 					continue
 				}
 				fileSize = fi.Size()
 			}
-			fileMinBytes := effectiveMinFileBytes(minBytes, srcFile, task.MediaType, isSubscribedTask)
+			var fileMinBytes int64
+			if cand.isEpisodic && (taskIsEpisodicPack || packDirs[cand.dir]) {
+				fileMinBytes = shortEpisodePackMinBytes(minBytes)
+			} else {
+				fileMinBytes = effectiveMinFileBytes(minBytes, srcFile, task.MediaType, isSubscribedTask)
+			}
 			if fileMinBytes > 0 && fileSize < fileMinBytes {
 				skippedSmallCount++
-				if fileSize > largestSmallSize {
+				if fileSize > largestSmallSize || largestSmallPath == "" {
 					largestSmallSize = fileSize
 					largestSmallPath = srcFile
+					largestSmallThreshold = fileMinBytes
 				}
 				continue
 			}
@@ -650,9 +877,12 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			} else {
 				skipMsg := "skipped: no eligible media files"
 				if skippedSmallCount > 0 {
-					effMinMB := effectiveMinFileBytes(minBytes, largestSmallPath, task.MediaType, isSubscribedTask) / (1024 * 1024)
-					skipMsg = fmt.Sprintf("已跳过：%d 个视频文件均小于最小整理阈值 (%dMB，最大 %.1fMB)",
-						skippedSmallCount, effMinMB, float64(largestSmallSize)/(1024*1024))
+					effMinBytes := largestSmallThreshold
+					if effMinBytes <= 0 {
+						effMinBytes = effectiveMinFileBytes(minBytes, largestSmallPath, task.MediaType, isSubscribedTask)
+					}
+					skipMsg = fmt.Sprintf("已跳过：%d 个视频文件均小于最小整理阈值 (%s，最大 %s)",
+						skippedSmallCount, formatThresholdBytes(effMinBytes), formatSkippedFileSize(largestSmallSize, effMinBytes))
 					if largestSmallPath != "" {
 						rec := model.OrganizeRecord{
 							RunID:        summary.RunID,
@@ -766,6 +996,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 		orgCache := &organizedSourceCache{st: s.st, prefix: dirPrefix}
 		failCache := &organizeFailureCache{st: s.st, prefix: dirPrefix}
 		ignoreMatch := newIgnoreMatcher(cfg.Organizer.IgnoredPaths, cfg.Organizer.IgnoredFiles, sd.IgnoredKeywords)
+		packDirCache := make(map[string]bool)
 
 		mode := strings.TrimSpace(sd.Mode)
 		if mode == "" {
@@ -812,7 +1043,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			if statErr != nil || !fi.Mode().IsRegular() {
 				return nil
 			}
-			fileMinBytes := effectiveMinFileBytes(minBytes, path, "", false)
+			fileMinBytes := effectiveDirWalkMinFileBytes(minBytes, fi.Size(), path, ignoreMatch, packDirCache)
 			if fileMinBytes > 0 && fi.Size() < fileMinBytes {
 				return nil
 			}
@@ -1020,6 +1251,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 	pendingSubReconciles := make(map[int64][]int)
 	orgCache := &organizedSourceCache{st: s.st, prefix: organizedPrefixForDir(targetDir)}
 	sidecarCache := NewSidecarCache()
+	packDirCache := make(map[string]bool)
 	recBuf := &organizeRecordBuffer{st: s.st}
 	failBuf := &organizeFailureBuffer{st: s.st}
 	defer func() {
@@ -1073,7 +1305,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		if statErr != nil || !fi.Mode().IsRegular() {
 			return nil
 		}
-		fileMinBytes := effectiveMinFileBytes(minBytes, path, "", false)
+		fileMinBytes := effectiveDirWalkMinFileBytes(minBytes, fi.Size(), path, ignoreMatch, packDirCache)
 		if fileMinBytes > 0 && fi.Size() < fileMinBytes {
 			return nil
 		}
@@ -1633,18 +1865,22 @@ func applyDownloadTaskHints(analysis *model.AIAnalysisResult, task model.Downloa
 		return
 	}
 	isSubscribed := strings.EqualFold(strings.TrimSpace(task.Source), "subscribe")
-	if analysis.TMDBID == "" && task.TMDBID != "" {
+	isMislabeledMovieTask := task.MediaType == model.MediaTypeMovie &&
+		(analysis.MediaType == model.MediaTypeTV || analysis.MediaType == model.MediaTypeAnime || analysis.Season > 0 || analysis.Episode > 0)
+	if analysis.TMDBID == "" && task.TMDBID != "" && !isMislabeledMovieTask {
 		analysis.TMDBID = task.TMDBID
 	}
-	if task.Year != "" && (analysis.Year == "" || (!analysis.UsedAI && isSubscribed && analysis.MediaType != model.MediaTypeMovie)) {
+	if task.Year != "" && (analysis.Year == "" || (!analysis.UsedAI && isSubscribed && analysis.MediaType != model.MediaTypeMovie)) && !(isMislabeledMovieTask && task.TMDBID != "") {
 		analysis.Year = task.Year
 	}
 	if task.Title != "" && (analysis.Title == "" || (!analysis.UsedAI && isSubscribed)) {
 		analysis.Title = task.Title
 	}
 	if analysis.MediaType == "" || analysis.MediaType == model.MediaTypeOther {
-		if task.MediaType != "" && task.MediaType != model.MediaTypeOther {
+		if task.MediaType != "" && task.MediaType != model.MediaTypeOther && !isMislabeledMovieTask {
 			analysis.MediaType = task.MediaType
+		} else if analysis.Season > 0 || analysis.Episode > 0 {
+			analysis.MediaType = model.MediaTypeTV
 		}
 	} else if !analysis.UsedAI && task.MediaType == model.MediaTypeAnime && analysis.MediaType == model.MediaTypeTV {
 		analysis.MediaType = model.MediaTypeAnime

@@ -32,7 +32,7 @@ import (
 	"velabox/internal/updater"
 )
 
-var version = "v1.2.0"
+var version = "v1.2.1"
 
 type application struct {
 	cfgMgr       *config.Manager

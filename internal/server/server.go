@@ -1349,6 +1349,85 @@ func (s *Server) handleMTeamSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var (
+	// M-Team numeric category IDs mapped to VelaBox MediaType.
+	mteamCategoryMediaType = map[string]model.MediaType{
+		// Movie
+		"401": model.MediaTypeMovie, // Movie(SD)
+		"419": model.MediaTypeMovie, // Movie(HD)
+		"420": model.MediaTypeMovie, // Movie(DVDiSO)
+		"421": model.MediaTypeMovie, // Movie(Blu-Ray)
+		"439": model.MediaTypeMovie, // Movie(Remux)
+		// TV / Series / Short Drama
+		"402": model.MediaTypeTV, // TV Series(HD)
+		"403": model.MediaTypeTV, // TV Series(SD)
+		"435": model.MediaTypeTV, // TV Series(DVDiSO)
+		"438": model.MediaTypeTV, // TV Series(BD)
+		"449": model.MediaTypeTV, // TV Series / Variety / Short Drama
+		"450": model.MediaTypeTV, // TV Series / Short Drama
+		// Anime
+		"405": model.MediaTypeAnime, // Animation
+	}
+
+	// Strong episodic / multi-season title signals. Boundaries exclude ASCII alnum so
+	// normal movie titles (e.g. "2012", "Se7en", "Blade Runner 2049", "Star Wars Episode 1")
+	// do not false-positive.
+	reManualMultiSeason = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S0*[1-9]\d?\s*[\-~～至]\s*S?0*[1-9]\d?(?:$|[^A-Za-z0-9])`)
+	reManualSeasonEp    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S0*\d{1,2}[\s._\-]*EP?0*\d{1,4}(?:(?:\s*[\-~～至]\s*)?(?:EP?)?0*\d{1,4}|v\d)?(?:$|[^A-Za-z0-9])`)
+	reManualStandaloneS = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S\d{2}(?:$|[^A-Za-z0-9])`)
+	reManualWordSeason  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:Season[\s._\-]*0*[1-9]\d?(?:\s*[\-~～至]\s*(?:Season[\s._\-]*)?0*[1-9]\d?)?|(?:Complete|Full)[\s._\-]*Seasons?)(?:$|[^A-Za-z0-9])`)
+	reManualEpRange     = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])EP?0*\d{1,4}\s*[\-~～至]\s*(?:EP?)?0*\d{1,4}(?:$|[^A-Za-z0-9])`)
+	reManualSingleEp    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:EP0*\d{1,4}|Episode[\s._\-]*\d{2,4}|E\d{2,4})(?:v\d)?(?:$|[^A-Za-z0-9])`)
+	reManualCNSeason    = regexp.MustCompile(`第\s*[零一二两三四五六七八九十百\d]+\s*(?:[\-~～至到]\s*第?\s*[零一二两三四五六七八九十百\d]+\s*)?季|全\s*[一二两三四五六七八九十百\d]+\s*季`)
+	reManualCNEpisode   = regexp.MustCompile(`(?:全|共)\s*[一二两三四五六七八九十百千\d]+\s*[集话話]|(?:更(?:新)?至\s*)?第\s*[零一二两三四五六七八九十百千\d]+\s*(?:[\-~～至到]\s*第?\s*[零一二两三四五六七八九十百千\d]+\s*)?[集话話]|更(?:新)?至\s*[零一二两三四五六七八九十百千\d]+\s*[集话話]`)
+)
+
+func hasStrongEpisodicTitleSignal(title string) bool {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return false
+	}
+	return reManualMultiSeason.MatchString(s) ||
+		reManualSeasonEp.MatchString(s) ||
+		reManualStandaloneS.MatchString(s) ||
+		reManualWordSeason.MatchString(s) ||
+		reManualEpRange.MatchString(s) ||
+		reManualSingleEp.MatchString(s) ||
+		reManualCNSeason.MatchString(s) ||
+		reManualCNEpisode.MatchString(s)
+}
+
+func resolveManualDownloadMediaType(requested model.MediaType, title, category string) model.MediaType {
+	reqType := model.MediaType(strings.ToLower(strings.TrimSpace(string(requested))))
+	catType := mteamCategoryMediaType[strings.TrimSpace(category)]
+
+	switch reqType {
+	case model.MediaTypeTV, model.MediaTypeAnime:
+		return reqType
+	case model.MediaTypeMovie:
+		if catType == model.MediaTypeAnime {
+			return model.MediaTypeAnime
+		}
+		if hasStrongEpisodicTitleSignal(title) {
+			return model.MediaTypeTV
+		}
+		return model.MediaTypeMovie
+	case "", model.MediaTypeOther:
+		if catType == model.MediaTypeAnime {
+			return model.MediaTypeAnime
+		}
+		if hasStrongEpisodicTitleSignal(title) {
+			return model.MediaTypeTV
+		}
+		if catType != "" {
+			return catType
+		}
+		return model.MediaTypeOther
+	default:
+		return reqType
+	}
+}
+
 func (s *Server) handleMTeamDownload(w http.ResponseWriter, r *http.Request) {
 	if s.deps.MTeam == nil {
 		writeServiceUnavailable(w, "mteam")
@@ -1363,6 +1442,7 @@ func (s *Server) handleMTeamDownload(w http.ResponseWriter, r *http.Request) {
 		TorrentID   string          `json:"torrent_id"`
 		DownloadURL string          `json:"download_url"`
 		Title       string          `json:"title"`
+		Category    string          `json:"category"`
 		MediaType   model.MediaType `json:"media_type"`
 		IsBrush     bool            `json:"is_brush"`
 	}
@@ -1402,11 +1482,9 @@ func (s *Server) handleMTeamDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	filename := fmt.Sprintf("mteam-%s.torrent", sanitizeFilenameToken(nameBase))
 
-	mediaType := req.MediaType
-	if mediaType == "" {
-		mediaType = model.MediaTypeOther
-	}
-	task, err := s.deps.Download.SubmitTorrentBytes(r.Context(), filename, data, strings.TrimSpace(req.Title), mediaType, req.IsBrush)
+	title := strings.TrimSpace(req.Title)
+	mediaType := resolveManualDownloadMediaType(req.MediaType, title, strings.TrimSpace(req.Category))
+	task, err := s.deps.Download.SubmitTorrentBytes(r.Context(), filename, data, title, mediaType, req.IsBrush)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("submit torrent to qbittorrent failed: %v", err))
 		return
@@ -1416,6 +1494,7 @@ func (s *Server) handleMTeamDownload(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{
 		"download_url": dlURL,
 		"filename":     filename,
+		"media_type":   mediaType,
 		"task":         task,
 	})
 }

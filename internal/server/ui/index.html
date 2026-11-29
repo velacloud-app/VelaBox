@@ -2201,7 +2201,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.2.0</span>
+            <span id="version-badge">v1.2.1</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshCurrentTab()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -2383,7 +2383,8 @@
               <div class="rp-cluster" style="flex:1;">
                 <input type="text" id="mt-keyword" placeholder="搜索片名 / 英文名 / IMDb / 4K..." style="flex:1;min-width:220px;" oninput="resetMTeamPage()" onkeydown="if(event.key==='Enter')searchMTeam()" />
                 <input type="text" id="mt-cats" placeholder="分类ID 如 401,402" style="width:136px;" oninput="resetMTeamPage()" onkeydown="if(event.key==='Enter')searchMTeam()" />
-                <select id="mt-media-type" style="width:118px;">
+                <select id="mt-media-type" style="width:136px;">
+                  <option value="">规划：自动识别</option>
                   <option value="movie">规划：电影</option>
                   <option value="tv">规划：剧集</option>
                   <option value="anime">规划：动漫</option>
@@ -3142,7 +3143,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.2.0</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.2.1</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -4127,7 +4128,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.2.0';
+        const ver = h.version || 'v1.2.1';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -4497,7 +4498,7 @@
       try {
         await api('/api/v1/mteam/download', {
           method: 'POST',
-          body: { torrent_id: t.id || '', download_url: t.download_url || '', title: t.title || '', media_type: document.getElementById('mt-media-type').value, is_brush: isBrush }
+          body: { torrent_id: t.id || '', download_url: t.download_url || '', title: t.title || '', category: t.category || '', media_type: document.getElementById('mt-media-type').value, is_brush: isBrush }
         });
         toast(`已推送到 qBittorrent: ${t.title || t.id}`);
         markDashboardDirtyOrReload();
@@ -8320,7 +8321,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.2.0';
+      const curVer = snap.current_version || 'v1.2.1';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';

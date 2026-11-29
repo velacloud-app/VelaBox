@@ -53,14 +53,14 @@ var (
 	reResolution = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(2160p|4k|uhd|1080p|1080i|720p|576p|480p)(?:$|[\s._\-\]\)])`)
 	reEdition    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(remux|blu-?ray|bdrip|bdmv|web-?dl|web-?rip|hdtv(?:rip)?|dvdrip|hdrip)(?:$|[\s._\-\]\)])`)
 
-	reSxxExx         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*EP?(\d{1,4})(?:\s*[-~]\s*(?:EP?)?(\d{1,4}))?(?:$|[\s._\-\]\)vV])`)
+	reSxxExx         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*EP?(\d{1,4})(?:\s*[-~]\s*(?:EP?)?(\d{1,4}))?(?:[vV]\d)?(?:$|[\s._\-\]\)])`)
 	reNxNN           = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{2,4})(?:$|[\s._\-\]\)])`)
 	reSeasonWord     = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])Season[\s._-]*(\d{1,2})(?:$|[\s._\-\]\)])`)
 	reSeasonShort    = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])S(\d{1,2})(?:$|[\s._\-\]\)])`)
 	reCNSeason       = regexp.MustCompile(`第([一二三四五六七八九十百零\d]+)[季部]`)
 	reCNEpisode      = regexp.MustCompile(`第([一二三四五六七八九十百零\d]+)[集话話]`)
-	reEPWord         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|Episode)[\s._-]*(\d{1,4})(?:\s*[-~]\s*(?:EP)?(\d{1,4}))?(?:$|[\s._\-\]\)vV])`)
-	reEShort         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])E(\d{2,4})(?:\s*[-~]\s*E?(\d{2,4}))?(?:$|[\s._\-\]\)vV])`)
+	reEPWord         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])(?:EP|Episode)[\s._-]*(\d{1,4})(?:\s*[-~]\s*(?:EP)?(\d{1,4}))?(?:[vV]\d)?(?:$|[\s._\-\]\)])`)
+	reEShort         = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\(])E(\d{2,4})(?:\s*[-~]\s*E?(\d{2,4}))?(?:[vV]\d)?(?:$|[\s._\-\]\)])`)
 	reBracketEp      = regexp.MustCompile(`[\[【](\d{1,4})(?:[vV]\d)?(?:\s*(?:END|FIN|完))?[\]】]`)
 	reDashEp         = regexp.MustCompile(`\s-\s(\d{1,4})(?:[vV]\d)?(?:\s|\[|\(|【|$)`)
 	rePureDigits     = regexp.MustCompile(`^\d{1,4}$`)
@@ -149,10 +149,22 @@ func SanitizeFilename(s string) string {
 	s = reBadPathChars.ReplaceAllString(s, " ")
 	s = reMultiSpace.ReplaceAllString(s, " ")
 	// Normalize accidental repeated dashes created around colons.
-	for strings.Contains(s, " -  - ") {
-		s = strings.ReplaceAll(s, " -  - ", " - ")
+	for strings.Contains(s, " - - ") {
+		s = strings.ReplaceAll(s, " - - ", " - ")
 	}
-	s = strings.Trim(s, " .")
+	// Trim leading/trailing dots, spaces, and dangling separator hyphens (e.g. from "持械入宋：").
+	for {
+		prev := s
+		s = strings.Trim(s, " .")
+		s = strings.TrimPrefix(s, "- ")
+		s = strings.TrimSuffix(s, " -")
+		if s == "-" {
+			s = ""
+		}
+		if s == prev {
+			break
+		}
+	}
 	if s == "." || s == ".." {
 		return ""
 	}
@@ -403,11 +415,36 @@ func isWeakOrGenericTitle(t string) bool {
 	if rePureDigits.MatchString(norm) && (len(norm) <= 3 || strings.HasPrefix(norm, "0")) {
 		return true
 	}
+	if isPureEpisodeOrSeasonToken(t) {
+		return true
+	}
 	// Single ASCII letter without CJK is too generic (e.g., "a.mp4").
 	if len([]rune(norm)) == 1 && !hasCJK(norm) {
 		return true
 	}
 	return false
+}
+
+func isPureEpisodeOrSeasonToken(s string) bool {
+	stripped := strings.TrimSpace(s)
+	if stripped == "" {
+		return false
+	}
+	for {
+		prev := stripped
+		stripped = reSxxExx.ReplaceAllString(stripped, " ")
+		stripped = reNxNN.ReplaceAllString(stripped, " ")
+		stripped = reCNSeason.ReplaceAllString(stripped, " ")
+		stripped = reCNEpisode.ReplaceAllString(stripped, " ")
+		stripped = reEPWord.ReplaceAllString(stripped, " ")
+		stripped = reEShort.ReplaceAllString(stripped, " ")
+		stripped = reSeasonWord.ReplaceAllString(stripped, " ")
+		stripped = reSeasonShort.ReplaceAllString(stripped, " ")
+		if stripped == prev {
+			break
+		}
+	}
+	return NormalizeTitle(stripped) == ""
 }
 
 func extractResolution(s string) string {
@@ -618,13 +655,23 @@ func extractTitleFromText(raw string) (title string, englishTitle string) {
 			cutIdx = loc[0]
 		}
 	}
+	// Episode/season markers may appear at index 0 (e.g. "第01集", "E01.1080p",
+	// "S02E05", "Season 4"), in which case the text carries no show title.
+	updateCutAllowStart := func(loc []int) {
+		if len(loc) == 2 && loc[0] >= 0 && loc[0] < cutIdx {
+			cutIdx = loc[0]
+		}
+	}
 
 	updateCut(reTechCutoff.FindStringIndex(s))
-	updateCut(reSxxExx.FindStringIndex(s))
-	updateCut(reNxNN.FindStringIndex(s))
-	updateCut(reCNSeason.FindStringIndex(s))
-	updateCut(reCNEpisode.FindStringIndex(s))
-	updateCut(reEPWord.FindStringIndex(s))
+	updateCutAllowStart(reSxxExx.FindStringIndex(s))
+	updateCutAllowStart(reNxNN.FindStringIndex(s))
+	updateCutAllowStart(reCNSeason.FindStringIndex(s))
+	updateCutAllowStart(reCNEpisode.FindStringIndex(s))
+	updateCutAllowStart(reEPWord.FindStringIndex(s))
+	updateCutAllowStart(reEShort.FindStringIndex(s))
+	updateCutAllowStart(reSeasonWord.FindStringIndex(s))
+	updateCutAllowStart(reSeasonShort.FindStringIndex(s))
 	updateCut(reDashEp.FindStringIndex(s))
 	updateCut(reParenYear.FindStringIndex(s))
 
@@ -652,7 +699,7 @@ func extractTitleFromText(raw string) (title string, englishTitle string) {
 	head = strings.ReplaceAll(head, ".", " ")
 	head = strings.ReplaceAll(head, "_", " ")
 	head = reMultiSpace.ReplaceAllString(head, " ")
-	head = strings.Trim(head, " -–—[]()【】（）")
+	head = strings.Trim(head, " -–—[]()【】（）:：·~～")
 
 	if head == "" {
 		return "", ""
