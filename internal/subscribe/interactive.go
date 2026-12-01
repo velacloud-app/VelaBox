@@ -45,10 +45,10 @@ func (s *Service) PreviewSearchSubscription(
 	cfg := s.getConfig()
 	dlHistory := s.loadSubDownloadHistory(evalSub.ID, evalSub.MediaType)
 
-	// Non-mutating Emby completeness check for UI context.
+	// Non-mutating Emby / built-in VelaCinema completeness check for UI context.
 	embyComplete := false
 	effectiveMissing := append([]int(nil), evalSub.MissingEpisodes...)
-	if s.emby != nil && cfg.Emby.Enabled {
+	if s.hasLibraryCatalog(cfg) {
 		if isSeriesType(evalSub.MediaType) {
 			season := evalSub.Season
 			if season <= 0 {

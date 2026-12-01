@@ -76,7 +76,8 @@ func Open(dbPath string) (*Store, error) {
 	return s, nil
 }
 
-// Close closes both the reader and writer database pools.
+// Close closes both the reader and writer database pools, running a best-effort
+// PRAGMA optimize and WAL truncate checkpoint before closing the writer pool.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -86,6 +87,9 @@ func (s *Store) Close() error {
 		readErr = s.readDB.Close()
 	}
 	if s.db != nil {
+		_, _ = s.db.Exec(`PRAGMA optimize`)
+		var busy, logFrames, ckptFrames int
+		_ = s.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &ckptFrames)
 		writeErr = s.db.Close()
 	}
 	return errors.Join(readErr, writeErr)
@@ -326,6 +330,186 @@ func (s *Store) migrate() error {
 			report_json TEXT NOT NULL,
 			etag TEXT NOT NULL DEFAULT ''
 		);`,
+
+		// Built-in Media Center (VelaCinema) tables
+		`CREATE TABLE IF NOT EXISTS media_libraries (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			media_type TEXT NOT NULL DEFAULT 'mixed',
+			paths_json TEXT NOT NULL DEFAULT '[]',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			write_nfo INTEGER NOT NULL DEFAULT 1,
+			last_scanned_at DATETIME,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS media_items (
+			id TEXT PRIMARY KEY,
+			library_id TEXT NOT NULL,
+			parent_id TEXT NOT NULL DEFAULT '',
+			series_id TEXT NOT NULL DEFAULT '',
+			item_type TEXT NOT NULL,
+			title TEXT NOT NULL,
+			original_title TEXT NOT NULL DEFAULT '',
+			sort_title TEXT NOT NULL DEFAULT '',
+			year TEXT NOT NULL DEFAULT '',
+			release_date TEXT NOT NULL DEFAULT '',
+			season_number INTEGER NOT NULL DEFAULT 0,
+			episode_number INTEGER NOT NULL DEFAULT 0,
+			tmdb_id TEXT NOT NULL DEFAULT '',
+			imdb_id TEXT NOT NULL DEFAULT '',
+			douban_id TEXT NOT NULL DEFAULT '',
+			overview TEXT NOT NULL DEFAULT '',
+			tagline TEXT NOT NULL DEFAULT '',
+			rating REAL NOT NULL DEFAULT 0,
+			genres_json TEXT NOT NULL DEFAULT '[]',
+			tags_json TEXT NOT NULL DEFAULT '[]',
+			cast_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT '',
+			poster_path TEXT NOT NULL DEFAULT '',
+			backdrop_path TEXT NOT NULL DEFAULT '',
+			logo_path TEXT NOT NULL DEFAULT '',
+			still_path TEXT NOT NULL DEFAULT '',
+			dir_path TEXT NOT NULL DEFAULT '',
+			collection_tmdb_id TEXT NOT NULL DEFAULT '',
+			collection_name TEXT NOT NULL DEFAULT '',
+			added_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_lib_type ON media_items(library_id, item_type, added_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_type_added ON media_items(item_type, added_at DESC, id);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_parent ON media_items(parent_id, season_number, episode_number);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_series_se ON media_items(series_id, season_number, episode_number) WHERE item_type='episode';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_tmdb ON media_items(item_type, tmdb_id) WHERE tmdb_id != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_rating ON media_items(item_type, rating DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_collection ON media_items(collection_tmdb_id) WHERE collection_tmdb_id != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_dir ON media_items(dir_path) WHERE dir_path != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_lower_title ON media_items(item_type, LOWER(title));`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_lower_orig_title ON media_items(item_type, LOWER(original_title));`,
+
+		`CREATE TABLE IF NOT EXISTS media_files (
+			id TEXT PRIMARY KEY,
+			item_id TEXT NOT NULL,
+			path TEXT NOT NULL UNIQUE,
+			size INTEGER NOT NULL DEFAULT 0,
+			mtime INTEGER NOT NULL DEFAULT 0,
+			dev INTEGER NOT NULL DEFAULT 0,
+			ino INTEGER NOT NULL DEFAULT 0,
+			version_label TEXT NOT NULL DEFAULT '',
+			edition TEXT NOT NULL DEFAULT '',
+			container TEXT NOT NULL DEFAULT '',
+			video_codec TEXT NOT NULL DEFAULT '',
+			width INTEGER NOT NULL DEFAULT 0,
+			height INTEGER NOT NULL DEFAULT 0,
+			hdr_type TEXT NOT NULL DEFAULT '',
+			audio_codec TEXT NOT NULL DEFAULT '',
+			audio_channels INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			bitrate INTEGER NOT NULL DEFAULT 0,
+			streams_json TEXT NOT NULL DEFAULT '[]',
+			chapters_json TEXT NOT NULL DEFAULT '[]',
+			probe_source TEXT NOT NULL DEFAULT '',
+			probed_at DATETIME,
+			missing INTEGER NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_files_item ON media_files(item_id, missing, size DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_files_missing ON media_files(missing, updated_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_files_missing_size ON media_files(missing, size);`,
+
+		`CREATE TABLE IF NOT EXISTS media_subtitles (
+			id TEXT PRIMARY KEY,
+			file_id TEXT NOT NULL,
+			source TEXT NOT NULL DEFAULT 'external',
+			stream_index INTEGER NOT NULL DEFAULT -1,
+			path TEXT NOT NULL DEFAULT '',
+			format TEXT NOT NULL DEFAULT '',
+			language TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			is_default INTEGER NOT NULL DEFAULT 0,
+			is_forced INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_subtitles_file ON media_subtitles(file_id);`,
+
+		`CREATE TABLE IF NOT EXISTS media_profiles (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			avatar TEXT NOT NULL DEFAULT '',
+			is_kids INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS media_watch_state (
+			profile_id TEXT NOT NULL,
+			item_id TEXT NOT NULL,
+			file_id TEXT NOT NULL DEFAULT '',
+			position_ms INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			watched INTEGER NOT NULL DEFAULT 0,
+			play_count INTEGER NOT NULL DEFAULT 0,
+			in_watchlist INTEGER NOT NULL DEFAULT 0,
+			favorited INTEGER NOT NULL DEFAULT 0,
+			keep_forever INTEGER NOT NULL DEFAULT 0,
+			last_watched_at DATETIME,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY (profile_id, item_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_watch_continue ON media_watch_state(profile_id, watched, position_ms, last_watched_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_watch_recent ON media_watch_state(profile_id, last_watched_at DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_watch_flags ON media_watch_state(profile_id, in_watchlist, favorited, keep_forever);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_watch_item ON media_watch_state(item_id);`,
+
+		`CREATE TABLE IF NOT EXISTS media_collections (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL DEFAULT 'manual',
+			tmdb_set_id TEXT NOT NULL DEFAULT '',
+			rule_json TEXT NOT NULL DEFAULT '{}',
+			poster_path TEXT NOT NULL DEFAULT '',
+			backdrop_path TEXT NOT NULL DEFAULT '',
+			overview TEXT NOT NULL DEFAULT '',
+			updated_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS media_collection_items (
+			collection_id TEXT NOT NULL,
+			item_id TEXT NOT NULL,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (collection_id, item_id)
+		);`,
+		`CREATE TABLE IF NOT EXISTS media_markers (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			item_id TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			start_ms INTEGER NOT NULL,
+			end_ms INTEGER NOT NULL,
+			source TEXT NOT NULL DEFAULT 'chapter'
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_markers_item ON media_markers(item_id, kind);`,
+
+		`CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
+			item_id UNINDEXED,
+			title,
+			original_title,
+			genres,
+			tags,
+			cast_names,
+			tokenize='trigram'
+		);`,
+
+		// Disk Space Guard cleanup audit logs (retains latest 200 runs)
+		`CREATE TABLE IF NOT EXISTS disk_cleanup_logs (
+			id TEXT PRIMARY KEY,
+			trigger TEXT NOT NULL DEFAULT 'auto',
+			dry_run INTEGER NOT NULL DEFAULT 0,
+			total_freed_bytes INTEGER NOT NULL DEFAULT 0,
+			deleted_count INTEGER NOT NULL DEFAULT 0,
+			skipped_count INTEGER NOT NULL DEFAULT 0,
+			error_count INTEGER NOT NULL DEFAULT 0,
+			circuit_triggered INTEGER NOT NULL DEFAULT 0,
+			summary TEXT NOT NULL DEFAULT '',
+			report_json TEXT NOT NULL,
+			created_at DATETIME NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_disk_cleanup_logs_created ON disk_cleanup_logs(created_at DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -399,7 +583,101 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("drop legacy index %s: %w", idx, err)
 		}
 	}
+
+	if err := s.ensureMediaFTSRowidsSynced(); err != nil {
+		return fmt.Errorf("migrate media_fts rowid sync: %w", err)
+	}
 	return nil
+}
+
+// ensureMediaFTSRowidsSynced verifies that every row in media_fts shares the exact rowid
+// of its corresponding media_items row so O(log N) rowid-based FTS5 updates and deletes
+// stay consistent on existing databases upgraded from auto-rowid inserts.
+func (s *Store) ensureMediaFTSRowidsSynced() error {
+	var itemCount, ftsCount int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM media_items`).Scan(&itemCount); err != nil {
+		return err
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM media_fts`).Scan(&ftsCount); err != nil {
+		return err
+	}
+	needsRebuild := itemCount != ftsCount
+	if !needsRebuild && ftsCount > 0 {
+		var mismatch int
+		if err := s.db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM media_fts f
+			LEFT JOIN media_items i ON i.rowid = f.rowid
+			WHERE i.id IS NULL OR i.id != f.item_id
+		)`).Scan(&mismatch); err != nil {
+			return err
+		}
+		needsRebuild = mismatch == 1
+	}
+	if !needsRebuild {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type ftsItem struct {
+		rowID      int64
+		id         string
+		title      string
+		origTitle  string
+		genresJSON string
+		tagsJSON   string
+		castJSON   string
+	}
+	rows, err := tx.Query(`SELECT rowid, id, title, original_title, genres_json, tags_json, cast_json FROM media_items`)
+	if err != nil {
+		return err
+	}
+	var items []ftsItem
+	for rows.Next() {
+		var it ftsItem
+		if err := rows.Scan(&it.rowID, &it.id, &it.title, &it.origTitle, &it.genresJSON, &it.tagsJSON, &it.castJSON); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(`DELETE FROM media_fts`); err != nil {
+		return err
+	}
+	if len(items) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO media_fts (rowid, item_id, title, original_title, genres, tags, cast_names) VALUES (?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, it := range items {
+			var genres, tags []string
+			var cast []model.MediaCastMember
+			_ = json.Unmarshal([]byte(it.genresJSON), &genres)
+			_ = json.Unmarshal([]byte(it.tagsJSON), &tags)
+			_ = json.Unmarshal([]byte(it.castJSON), &cast)
+			if _, err := stmt.Exec(
+				it.rowID, it.id, it.title, it.origTitle,
+				strings.Join(genres, " "), strings.Join(tags, " "), joinCastNames(cast),
+			); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ensureColumnExists(table, column, colDef string) error {

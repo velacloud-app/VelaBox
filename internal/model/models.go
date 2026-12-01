@@ -785,3 +785,335 @@ type SubDetailResponse struct {
 	RelatedSubscriptions []Subscription          `json:"related_subscriptions,omitempty"`
 	Downloads            []SubDownloadRecordView `json:"downloads,omitempty"`
 }
+
+// ---------- Built-in Media Center (VelaCinema) ----------
+
+type MediaLibrary struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	MediaType     string     `json:"media_type"` // movie, tv, anime, education, mixed
+	Paths         []string   `json:"paths"`
+	Enabled       bool       `json:"enabled"`
+	WriteNFO      bool       `json:"write_nfo"`
+	ItemCount     int        `json:"item_count,omitempty"`
+	FileCount     int        `json:"file_count,omitempty"`
+	TotalBytes    int64      `json:"total_bytes,omitempty"`
+	LastScannedAt *time.Time `json:"last_scanned_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type MediaCastMember struct {
+	Name        string `json:"name"`
+	Character   string `json:"character,omitempty"`
+	ProfilePath string `json:"profile_path,omitempty"`
+}
+
+type MediaStreamInfo struct {
+	Index     int    `json:"index"`
+	Type      string `json:"type"` // video, audio, subtitle
+	Codec     string `json:"codec"`
+	Language  string `json:"language,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Channels  int    `json:"channels,omitempty"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+	HDR       string `json:"hdr,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
+	IsForced  bool   `json:"is_forced,omitempty"`
+}
+
+type MediaChapter struct {
+	Title   string `json:"title"`
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+}
+
+type MediaFile struct {
+	ID            string            `json:"id"`
+	ItemID        string            `json:"item_id"`
+	Path          string            `json:"path"`
+	Size          int64             `json:"size"`
+	Mtime         int64             `json:"mtime"`
+	Dev           uint64            `json:"dev,omitempty"`
+	Ino           uint64            `json:"ino,omitempty"`
+	VersionLabel  string            `json:"version_label,omitempty"`
+	Edition       string            `json:"edition,omitempty"`
+	Container     string            `json:"container,omitempty"`
+	VideoCodec    string            `json:"video_codec,omitempty"`
+	Width         int               `json:"width,omitempty"`
+	Height        int               `json:"height,omitempty"`
+	HDRType       string            `json:"hdr_type,omitempty"`
+	AudioCodec    string            `json:"audio_codec,omitempty"`
+	AudioChannels int               `json:"audio_channels,omitempty"`
+	DurationMS    int64             `json:"duration_ms,omitempty"`
+	Bitrate       int64             `json:"bitrate,omitempty"`
+	Streams       []MediaStreamInfo `json:"streams,omitempty"`
+	Chapters      []MediaChapter    `json:"chapters,omitempty"`
+	ProbeSource   string            `json:"probe_source,omitempty"`
+	ProbedAt      *time.Time        `json:"probed_at,omitempty"`
+	Missing       bool              `json:"missing,omitempty"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+type MediaSubtitle struct {
+	ID          string `json:"id"`
+	FileID      string `json:"file_id"`
+	Source      string `json:"source"` // external, embedded
+	StreamIndex int    `json:"stream_index"`
+	Path        string `json:"path,omitempty"`
+	Format      string `json:"format"` // srt, ass, ssa, vtt, sup, sub
+	Language    string `json:"language,omitempty"`
+	Title       string `json:"title,omitempty"`
+	IsDefault   bool   `json:"is_default,omitempty"`
+	IsForced    bool   `json:"is_forced,omitempty"`
+}
+
+type MediaProfile struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Avatar    string    `json:"avatar,omitempty"`
+	IsKids    bool      `json:"is_kids"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type MediaWatchState struct {
+	ProfileID     string     `json:"profile_id"`
+	ItemID        string     `json:"item_id"`
+	FileID        string     `json:"file_id,omitempty"`
+	PositionMS    int64      `json:"position_ms"`
+	DurationMS    int64      `json:"duration_ms"`
+	Watched       bool       `json:"watched"`
+	PlayCount     int        `json:"play_count"`
+	InWatchlist   bool       `json:"in_watchlist"`
+	Favorited     bool       `json:"favorited"`
+	KeepForever   bool       `json:"keep_forever"`
+	LastWatchedAt *time.Time `json:"last_watched_at,omitempty"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type MediaMarker struct {
+	ID      int64  `json:"id,omitempty"`
+	ItemID  string `json:"item_id"`
+	Kind    string `json:"kind"` // intro, credits
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	Source  string `json:"source,omitempty"` // chapter, manual, series_default
+}
+
+type MediaItem struct {
+	ID               string            `json:"id"`
+	LibraryID        string            `json:"library_id"`
+	ParentID         string            `json:"parent_id,omitempty"`
+	SeriesID         string            `json:"series_id,omitempty"`
+	ItemType         string            `json:"item_type"` // movie, series, season, episode, video
+	Title            string            `json:"title"`
+	OriginalTitle    string            `json:"original_title,omitempty"`
+	SortTitle        string            `json:"sort_title,omitempty"`
+	Year             string            `json:"year,omitempty"`
+	ReleaseDate      string            `json:"release_date,omitempty"`
+	SeasonNumber     int               `json:"season_number,omitempty"`
+	EpisodeNumber    int               `json:"episode_number,omitempty"`
+	TMDBID           string            `json:"tmdb_id,omitempty"`
+	IMDBID           string            `json:"imdb_id,omitempty"`
+	DoubanID         string            `json:"douban_id,omitempty"`
+	Overview         string            `json:"overview,omitempty"`
+	Tagline          string            `json:"tagline,omitempty"`
+	Rating           float64           `json:"rating,omitempty"`
+	Genres           []string          `json:"genres,omitempty"`
+	Tags             []string          `json:"tags,omitempty"`
+	Cast             []MediaCastMember `json:"cast,omitempty"`
+	Status           string            `json:"status,omitempty"`
+	PosterPath       string            `json:"poster_path,omitempty"`
+	BackdropPath     string            `json:"backdrop_path,omitempty"`
+	LogoPath         string            `json:"logo_path,omitempty"`
+	StillPath        string            `json:"still_path,omitempty"`
+	DirPath          string            `json:"dir_path,omitempty"`
+	CollectionTMDBID string            `json:"collection_tmdb_id,omitempty"`
+	CollectionName   string            `json:"collection_name,omitempty"`
+	AddedAt          time.Time         `json:"added_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+
+	// Enriched view fields (populated on read)
+	LibraryName  string           `json:"library_name,omitempty"`
+	SeriesTitle  string           `json:"series_title,omitempty"`
+	RuntimeMS    int64            `json:"runtime_ms,omitempty"`
+	Resolution   string           `json:"resolution,omitempty"`
+	HDRType      string           `json:"hdr_type,omitempty"`
+	VersionCount int              `json:"version_count,omitempty"`
+	EpisodeCount int              `json:"episode_count,omitempty"`
+	SeasonCount  int              `json:"season_count,omitempty"`
+	TotalBytes   int64            `json:"total_bytes,omitempty"`
+	WatchState   *MediaWatchState `json:"watch_state,omitempty"`
+	Files        []MediaFile      `json:"files,omitempty"`
+	Subtitles    []MediaSubtitle  `json:"subtitles,omitempty"`
+	Markers      []MediaMarker    `json:"markers,omitempty"`
+}
+
+type MediaCollection struct {
+	ID           string      `json:"id"`
+	Name         string      `json:"name"`
+	Kind         string      `json:"kind"` // manual, tmdb_set, smart
+	TMDBSetID    string      `json:"tmdb_set_id,omitempty"`
+	RuleJSON     string      `json:"rule_json,omitempty"`
+	PosterPath   string      `json:"poster_path,omitempty"`
+	BackdropPath string      `json:"backdrop_path,omitempty"`
+	Overview     string      `json:"overview,omitempty"`
+	ItemCount    int         `json:"item_count"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+	Items        []MediaItem `json:"items,omitempty"`
+}
+
+type MediaCapabilities struct {
+	FFmpegAvailable  bool     `json:"ffmpeg_available"`
+	FFprobeAvailable bool     `json:"ffprobe_available"`
+	FFmpegPath       string   `json:"ffmpeg_path,omitempty"`
+	FFprobePath      string   `json:"ffprobe_path,omitempty"`
+	HWAccels         []string `json:"hw_accels,omitempty"`
+	WebDAVEnabled    bool     `json:"webdav_enabled"`
+	WebDAVPath       string   `json:"webdav_path"`
+	WebDAVAuthMode   string   `json:"webdav_auth_mode,omitempty"` // credentials, api_key, anonymous, locked
+	WebDAVUsername   string   `json:"webdav_username,omitempty"`
+	ActiveStreams    int      `json:"active_streams"`
+	ActiveTranscodes int      `json:"active_transcodes"`
+}
+
+type MediaScanStatus struct {
+	Running      bool       `json:"running"`
+	Phase        string     `json:"phase,omitempty"`
+	ScannedFiles int        `json:"scanned_files"`
+	AddedItems   int        `json:"added_items"`
+	UpdatedItems int        `json:"updated_items"`
+	MissingFiles int        `json:"missing_files"`
+	ErrorCount   int        `json:"error_count"`
+	LastError    string     `json:"last_error,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+}
+
+type MediaStats struct {
+	MovieCount     int        `json:"movie_count"`
+	SeriesCount    int        `json:"series_count"`
+	EpisodeCount   int        `json:"episode_count"`
+	VideoCount     int        `json:"video_count"`
+	FileCount      int        `json:"file_count"`
+	TotalBytes     int64      `json:"total_bytes"`
+	WatchedCount   int        `json:"watched_count"`
+	LockedCount    int        `json:"locked_count"`
+	UnmatchedCount int        `json:"unmatched_count"`
+	LastScannedAt  *time.Time `json:"last_scanned_at,omitempty"`
+}
+
+type MediaHubResponse struct {
+	Profile          MediaProfile      `json:"profile"`
+	Stats            MediaStats        `json:"stats"`
+	Capabilities     MediaCapabilities `json:"capabilities"`
+	ScanStatus       MediaScanStatus   `json:"scan_status"`
+	Hero             []MediaItem       `json:"hero"`
+	ContinueWatching []MediaItem       `json:"continue_watching"`
+	NextUp           []MediaItem       `json:"next_up"`
+	RecentlyAdded    []MediaItem       `json:"recently_added"`
+	TopRated         []MediaItem       `json:"top_rated"`
+	Watchlist        []MediaItem       `json:"watchlist"`
+	Collections      []MediaCollection `json:"collections"`
+}
+
+type MediaDetailResponse struct {
+	Item            MediaItem                 `json:"item"`
+	Seasons         []MediaItem               `json:"seasons,omitempty"`
+	Episodes        []MediaItem               `json:"episodes,omitempty"`
+	NextEpisode     *MediaItem                `json:"next_episode,omitempty"`
+	Related         []MediaItem               `json:"related,omitempty"`
+	ExternalPlayers []MediaExternalPlayerLink `json:"external_players,omitempty"`
+}
+
+type MediaExternalPlayerLink struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	CLI      string `json:"cli,omitempty"`
+	Platform string `json:"platform,omitempty"`
+}
+
+type MediaPlayInfo struct {
+	Item              MediaItem                 `json:"item"`
+	SelectedFile      MediaFile                 `json:"selected_file"`
+	Files             []MediaFile               `json:"files"`
+	Subtitles         []MediaSubtitle           `json:"subtitles"`
+	Markers           []MediaMarker             `json:"markers,omitempty"`
+	WatchState        *MediaWatchState          `json:"watch_state,omitempty"`
+	NextEpisode       *MediaItem                `json:"next_episode,omitempty"`
+	DirectPlayURL     string                    `json:"direct_play_url"`
+	DirectRemuxURL    string                    `json:"direct_remux_url,omitempty"`
+	HLSRemuxURL       string                    `json:"hls_remux_url,omitempty"`
+	M3UURL            string                    `json:"m3u_url"`
+	StreamToken       string                    `json:"stream_token"`
+	BrowserDirectHint string                    `json:"browser_direct_hint"` // direct, remux_recommended, external_recommended
+	BrowserDirectNote string                    `json:"browser_direct_note,omitempty"`
+	CanRemux          bool                      `json:"can_remux"`
+	ExternalPlayers   []MediaExternalPlayerLink `json:"external_players"`
+	CallbackURL       string                    `json:"callback_url,omitempty"`
+}
+
+// ---------- Disk Space Guard (>96% Auto-Cleanup) ----------
+
+type DiskMountStatus struct {
+	MountPoint     string    `json:"mount_point"`
+	DeviceID       uint64    `json:"device_id,omitempty"`
+	ManagedPaths   []string  `json:"managed_paths,omitempty"`
+	TotalBytes     int64     `json:"total_bytes"`
+	UsedBytes      int64     `json:"used_bytes"`
+	FreeBytes      int64     `json:"free_bytes"`
+	UsedPercent    float64   `json:"used_percent"`
+	WarnPercent    float64   `json:"warn_percent"`
+	TriggerPercent float64   `json:"trigger_percent"`
+	TargetPercent  float64   `json:"target_percent"`
+	Status         string    `json:"status"` // ok, warn, critical
+	CircuitOpen    bool      `json:"circuit_open"`
+	CheckedAt      time.Time `json:"checked_at"`
+}
+
+type DiskCleanupItem struct {
+	Tier             int    `json:"tier"`
+	Category         string `json:"category"` // cache, quarantine, brush, duplicate, watched, unwatched
+	MountPoint       string `json:"mount_point,omitempty"`
+	Path             string `json:"path"`
+	Title            string `json:"title,omitempty"`
+	SizeBytes        int64  `json:"size_bytes"`
+	ReclaimableBytes int64  `json:"reclaimable_bytes"`
+	Nlink            uint64 `json:"nlink,omitempty"`
+	Action           string `json:"action"` // deleted, would_delete, skipped_hardlink, skipped_protected, skipped_active, error
+	Reason           string `json:"reason,omitempty"`
+	Deleted          bool   `json:"deleted"`
+	Error            string `json:"error,omitempty"`
+}
+
+type DiskCleanupReport struct {
+	ID               string            `json:"id"`
+	Trigger          string            `json:"trigger"` // auto, manual, pre_organize, dry_run
+	DryRun           bool              `json:"dry_run"`
+	StartedAt        time.Time         `json:"started_at"`
+	FinishedAt       time.Time         `json:"finished_at"`
+	MountsBefore     []DiskMountStatus `json:"mounts_before"`
+	MountsAfter      []DiskMountStatus `json:"mounts_after"`
+	TotalFreedBytes  int64             `json:"total_freed_bytes"`
+	DeletedCount     int               `json:"deleted_count"`
+	WouldDeleteCount int               `json:"would_delete_count,omitempty"`
+	SkippedCount     int               `json:"skipped_count"`
+	ErrorCount       int               `json:"error_count"`
+	CircuitTriggered bool              `json:"circuit_triggered"`
+	Summary          string            `json:"summary"`
+	Items            []DiskCleanupItem `json:"items,omitempty"`
+}
+
+type StorageGuardStatus struct {
+	Enabled           bool               `json:"enabled"`
+	Running           bool               `json:"running"`
+	TriggerPercent    float64            `json:"trigger_percent"`
+	TargetPercent     float64            `json:"target_percent"`
+	WarnPercent       float64            `json:"warn_percent"`
+	AnyCircuitOpen    bool               `json:"any_circuit_open"`
+	Mounts            []DiskMountStatus  `json:"mounts"`
+	LastReport        *DiskCleanupReport `json:"last_report,omitempty"`
+	TotalFreedAllTime int64              `json:"total_freed_all_time"`
+}

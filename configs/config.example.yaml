@@ -205,3 +205,38 @@ auto_update:
   auto_apply: false # 检测到新版本后自动下载并替换二进制重启（NAS 建议关闭以免中断下载/整理任务）
   channel: "stable" # 更新通道：stable, beta
   feed_url: "" # 可选自定义更新源（留空默认 https://download.velacloud.app/velabox/latest.json，也可通过环境变量 VELABOX_UPDATE_URL 覆盖）
+
+media:
+  enabled: true # 开启内置 VelaCinema 媒体中心（无需外部 Emby 即可完成全套闭环）
+  scan_interval_minutes: 60 # 定时增量扫描间隔（分钟）
+  write_nfo: true # 刮削后自动写入 Kodi 标准 .nfo 文件（兼容 Infuse/VidHub/Kodi）
+  artwork_cache_max_mb: 1024 # 本地海报/剧照缓存上限（MB）
+  webdav_enabled: true # 开启内置只读 WebDAV (/webdav/)，供 Apple TV/Infuse/VidHub/Kodi 直连
+  webdav_username: "" # 可选 WebDAV 账号（留空且无 API Key 时仅局域网按需配置）
+  webdav_password: "" # 可选 WebDAV 密码（API 返回脱敏为 ***）
+  webdav_allow_anonymous: false # 是否允许 WebDAV 匿名只读访问
+  ffmpeg_path: "" # 可选自定义 ffmpeg 路径（留空自动探测）
+  ffprobe_path: "" # 可选自定义 ffprobe 路径（留空自动探测）
+  enable_transcode: true # 检测到 ffmpeg 时自动启用低负载视频直通/音频转 AAC Remux
+  max_transcode_sessions: 2 # 最大并发 Remux/转码会话数
+  transcode_cache_max_mb: 4096 # HLS 临时切片缓存上限（MB）
+  watched_threshold_pct: 90 # 观看进度达到该百分比自动标记为已观看
+
+storage_guard:
+  enabled: true # 启用磁盘空间守卫，防止 NAS 爆盘
+  check_interval_minutes: 10 # 磁盘水位巡检周期（分钟）
+  trigger_percent: 96 # 任意受管磁盘使用率高于 96% 自动触发清理与熔断保护
+  target_percent: 90 # 迟滞目标水位：释放至 <=90% 后停止，避免频繁抖动
+  warn_percent: 90 # 仪表盘琥珀色预警水位
+  watch_paths: [] # 留空则自动监控 DataDir、下载目录及全部媒体库所在物理分区
+  dry_run: false # 演练模式：开启后仅生成清理计划不删除真实文件
+  clean_caches: true # Tier 1: 清理转码缓存、超限海报缓存与过期备份
+  clean_quarantine: true # Tier 1: 清理超过保留天数的隔离区文件
+  quarantine_retain_days: 7 # 隔离区保留天数
+  clean_brush_torrents: true # Tier 2: 清理满盘分区上的非受保护刷流种子（硬链感知）
+  clean_duplicate_versions: true # Tier 3: 清理同一影片的冗余低优先版本（保留最佳版本）
+  clean_watched_media: true # Tier 4: 清理已观看且未收藏/未锁定的旧媒体
+  clean_old_unwatched_media: false # Tier 5: 清理超期未看且未锁定的旧媒体（默认关闭，谨慎开启）
+  min_watched_age_days: 7 # 已看媒体最短保留天数
+  min_unwatched_age_days: 30 # 未看媒体最短保留天数（仅 Tier 5 开启时生效）
+  protect_favorites: true # 绝对保护收藏、锁定与正在播放的媒体文件

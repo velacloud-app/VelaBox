@@ -1041,6 +1041,7 @@
     }
     .rp-switch input:checked + .rp-switch-track { background: var(--rp-accent); }
     .rp-switch input:checked + .rp-switch-track::after { transform: translateX(16px); }
+    .rp-form-grid > .rp-switch { align-self: stretch; }
 
     /* Tables (Vela tables-forms.css: surface bg, base sticky header, 40px rows) */
     .rp-table-wrap {
@@ -1294,6 +1295,7 @@
     .rp-swatch { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.12); }
 
     /* Modal (Vela dialogs-search.css) */
+    body.rp-scroll-lock { overflow: hidden; }
     .rp-underlay {
       position: fixed;
       inset: 0;
@@ -1305,6 +1307,7 @@
       z-index: 80;
     }
     .rp-underlay.open { display: flex; }
+    #apikey-modal, #upd-confirm-modal { z-index: 130; }
     .rp-modal {
       width: min(620px, 100%);
       max-height: 82vh;
@@ -1360,12 +1363,18 @@
       padding: 0 6px env(safe-area-inset-bottom, 0px);
       background: var(--rp-base);
       border-top: 1px solid var(--rp-hl-med);
+      overflow-x: auto;
+      scrollbar-width: none;
+      scroll-snap-type: x proximity;
+      -webkit-overflow-scrolling: touch;
     }
+    .rp-hubbar::-webkit-scrollbar { display: none; }
     @media (min-width: 1024px) { .rp-hubbar { display: none; } }
     .rp-hubbar button {
-      flex: 1 1 0;
-      min-width: 0;
+      flex: 1 0 58px;
+      min-width: 58px;
       height: 60px;
+      padding: 0 2px;
       border: 0;
       background: transparent;
       display: flex;
@@ -1374,6 +1383,8 @@
       justify-content: center;
       gap: 3px;
       font-size: 11px;
+      white-space: nowrap;
+      scroll-snap-align: start;
       color: var(--rp-subtle);
       cursor: pointer;
     }
@@ -1383,6 +1394,7 @@
       align-items: center;
       justify-content: center;
       width: 48px;
+      max-width: 100%;
       height: 28px;
       border-radius: var(--rp-r-pill);
       transition: background var(--rp-duration) var(--rp-ease);
@@ -1557,7 +1569,7 @@
       left: 50%;
       bottom: calc(20px + var(--rp-dock));
       transform: translateX(-50%);
-      z-index: 120;
+      z-index: 150;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -2031,7 +2043,891 @@
     .sub-reason-chip.ai-ok {
       background: color-mix(in srgb, var(--rp-positive) 20%, var(--rp-overlay));
     }
+
+    /* =========================================================================
+       VelaCinema Media Center, Theatre Player & Disk Space Guard (>96%)
+       ========================================================================= */
+    .vc-mode-hint {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 11px 14px;
+      border-radius: var(--rp-r-lg);
+      background: color-mix(in srgb, var(--rp-accent) 9%, var(--rp-surface));
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 28%, var(--rp-line));
+    }
+    .vc-mode-hint-text {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--rp-text);
+    }
+
+    /* Disk Space Guard Card */
+    .vc-sg-card { gap: 14px; }
+    .vc-sg-mounts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+      gap: 12px;
+    }
+    .vc-sg-mount {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+      padding: 12px 14px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+    }
+    .vc-sg-mount.crit {
+      border-color: color-mix(in srgb, var(--rp-negative) 65%, transparent);
+      background: color-mix(in srgb, var(--rp-negative) 6%, var(--rp-surface));
+    }
+    .vc-sg-mount.warn {
+      border-color: color-mix(in srgb, var(--rp-notice) 55%, transparent);
+    }
+    .vc-sg-mount-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .vc-sg-pct {
+      font-family: var(--rp-font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .vc-sg-pct.ok { color: color-mix(in srgb, var(--rp-positive) 78%, var(--rp-text)); }
+    .vc-sg-pct.warn { color: color-mix(in srgb, var(--rp-notice) 75%, var(--rp-text)); }
+    .vc-sg-pct.crit { color: var(--rp-negative); }
+    .vc-sg-freed { color: color-mix(in srgb, var(--rp-positive) 78%, var(--rp-text)); }
+    .vc-sg-bar {
+      position: relative;
+      height: 10px;
+      margin-top: 12px;
+      border-radius: var(--rp-r-pill);
+      background: var(--rp-hl-med);
+      overflow: visible;
+    }
+    .vc-sg-fill {
+      height: 100%;
+      border-radius: var(--rp-r-pill);
+      transition: width 260ms var(--rp-ease-out);
+    }
+    .vc-sg-fill.ok { background: linear-gradient(90deg, var(--rp-accent), var(--rp-positive)); }
+    .vc-sg-fill.warn { background: linear-gradient(90deg, var(--rp-notice), color-mix(in srgb, var(--rp-notice) 78%, var(--rp-negative))); }
+    .vc-sg-fill.crit { background: linear-gradient(90deg, color-mix(in srgb, var(--rp-negative) 85%, #000), var(--rp-negative)); }
+    .vc-sg-marker {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background: var(--rp-negative);
+      border-radius: 1px;
+      opacity: 0.85;
+      pointer-events: none;
+    }
+    .vc-sg-marker::after {
+      content: attr(data-pct);
+      position: absolute;
+      top: -15px;
+      right: 0;
+      font-size: 9.5px;
+      font-family: var(--rp-font-mono);
+      font-weight: 700;
+      color: var(--rp-negative);
+      white-space: nowrap;
+    }
+    @keyframes vcPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.55; }
+    }
+    .vc-pulse { animation: vcPulse 1.4s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .vc-pulse { animation: none; }
+    }
+    .vc-sg-preview {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-hl-high);
+    }
+    .vc-sg-item-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+    .vc-sg-item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 9px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      font-size: 12px;
+    }
+    .vc-sg-logs {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--rp-line);
+    }
+    .vc-sg-log-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      padding: 5px 8px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+    }
+
+    /* VelaCinema Scan Progress Banner */
+    .vc-scan-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      border-radius: var(--rp-r-lg);
+      background: color-mix(in srgb, var(--rp-accent) 12%, var(--rp-surface));
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 36%, transparent);
+      font-size: 13px;
+    }
+
+    /* VelaCinema Hero Spotlight */
+    .vc-hero {
+      position: relative;
+      min-height: 310px;
+      border-radius: var(--rp-r-xl);
+      overflow: hidden;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #0c1720) 0%, color-mix(in srgb, var(--rp-accent) 68%, #0e222b) 100%);
+      border: 1px solid var(--rp-hl-med);
+      box-shadow: var(--rp-shadow-lg);
+      color: #f4fbfa;
+      display: flex;
+      align-items: flex-end;
+    }
+    .vc-hero-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 22%;
+      z-index: 0;
+    }
+    .vc-hero-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      background: linear-gradient(90deg, rgba(8, 22, 29, 0.92) 0%, rgba(10, 29, 37, 0.72) 48%, rgba(10, 29, 37, 0.25) 100%),
+                  linear-gradient(180deg, rgba(8, 22, 29, 0.14) 0%, rgba(8, 22, 29, 0.88) 100%);
+    }
+    .vc-hero-inner {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      padding: 26px 28px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 720px;
+    }
+    .vc-hero-title {
+      font-size: 26px;
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+    }
+    .vc-hero-overview {
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: rgba(235, 247, 246, 0.86);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .vc-hero-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: var(--rp-r-pill);
+      background: rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(8px);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #f4fbfa;
+    }
+    .vc-hero-chip.star { background: color-mix(in srgb, var(--rp-notice) 34%, rgba(10, 16, 20, 0.55)); color: #ffd992; }
+    .vc-hero-chip.teal { background: color-mix(in srgb, var(--rp-accent) 44%, rgba(8, 22, 29, 0.5)); color: #e8fffe; }
+    .vc-hero-nav {
+      position: absolute;
+      top: 16px;
+      right: 18px;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .vc-hero-arrow {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(8, 22, 29, 0.55);
+      color: #ffffff;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+    }
+    .vc-hero-arrow:hover { background: color-mix(in srgb, var(--rp-accent) 68%, transparent); }
+    .vc-hero-dots {
+      position: absolute;
+      right: 22px;
+      bottom: 18px;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .vc-hero-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 99px;
+      border: 0;
+      padding: 0;
+      background: rgba(255, 255, 255, 0.35);
+      cursor: pointer;
+      transition: all 160ms var(--rp-ease);
+    }
+    .vc-hero-dot.active { width: 22px; background: var(--rp-positive); }
+
+    /* VelaCinema Section Strips & Poster Wall */
+    .vc-section {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .vc-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .vc-hrow {
+      display: flex;
+      gap: 14px;
+      overflow-x: auto;
+      padding-bottom: 6px;
+      scroll-snap-type: x proximity;
+    }
+    .vc-wide-card {
+      flex: 0 0 272px;
+      scroll-snap-align: start;
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--rp-r-lg);
+      overflow: hidden;
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+      box-shadow: var(--rp-shadow);
+      cursor: pointer;
+      transition: transform 160ms var(--rp-ease), border-color 160ms var(--rp-ease);
+    }
+    .vc-wide-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--rp-accent);
+    }
+    .vc-wide-thumb {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #101820) 0%, color-mix(in srgb, var(--rp-accent) 68%, #101820) 100%);
+      overflow: hidden;
+    }
+    .vc-wide-thumb img {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .vc-wide-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .vc-poster-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 600px) {
+      .vc-poster-grid { grid-template-columns: repeat(auto-fill, minmax(134px, 1fr)); gap: 12px; }
+    }
+    .vc-poster-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--rp-r-lg);
+      overflow: hidden;
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+      box-shadow: var(--rp-shadow);
+      cursor: pointer;
+      transition: transform 160ms var(--rp-ease), border-color 160ms var(--rp-ease), box-shadow 160ms var(--rp-ease);
+    }
+    .rp-card .vc-poster-card {
+      background: var(--rp-surface);
+    }
+    .vc-poster-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--rp-accent);
+      box-shadow: var(--rp-elevated);
+    }
+    .vc-poster-art {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      background: linear-gradient(155deg, color-mix(in srgb, var(--rp-iris) 60%, #101820) 0%, color-mix(in srgb, var(--rp-accent) 72%, #101820) 100%);
+      overflow: hidden;
+    }
+    .vc-poster-art img {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .vc-poster-fallback {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 36px 12px 14px;
+      text-align: center;
+      color: rgba(244, 251, 250, 0.92);
+      font-weight: 700;
+      font-size: 13.5px;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .vc-poster-fallback-text {
+      display: -webkit-box;
+      -webkit-line-clamp: 4;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+      max-width: 100%;
+    }
+    .vc-badge-tl, .vc-badge-tr {
+      position: absolute;
+      top: 7px;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .vc-badge-tl { left: 7px; align-items: flex-start; }
+    .vc-badge-tr { right: 7px; align-items: flex-end; }
+    .vc-badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 14px;
+      background: rgba(9, 23, 30, 0.78);
+      color: #f4fbfa;
+      backdrop-filter: blur(6px);
+    }
+    .vc-badge-pill.uhd { background: color-mix(in srgb, var(--rp-accent) 88%, #000); color: var(--rp-on-accent); }
+    .vc-badge-pill.hdr { background: color-mix(in srgb, var(--rp-notice) 88%, #000); color: #fff8eb; }
+    .vc-badge-pill.star { background: rgba(20, 22, 28, 0.82); color: #ffd98a; }
+    .vc-badge-pill.watched { background: color-mix(in srgb, var(--rp-positive) 90%, transparent); color: var(--rp-on-positive); }
+    .vc-badge-pill.lock { background: color-mix(in srgb, var(--rp-iris) 86%, #000); color: #f4fbfa; }
+    .vc-play-fab {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(8, 22, 29, 0.34);
+      opacity: 0;
+      transition: opacity 150ms var(--rp-ease);
+    }
+    .vc-poster-card:hover .vc-play-fab,
+    .vc-poster-card:focus-within .vc-play-fab,
+    .vc-wide-card:hover .vc-play-fab,
+    .vc-wide-card:focus-within .vc-play-fab { opacity: 1; }
+    .vc-play-circle {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      background: color-mix(in srgb, var(--rp-accent) 92%, transparent);
+      color: var(--rp-on-accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    }
+    .vc-prog-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 4px;
+      background: rgba(0, 0, 0, 0.48);
+      z-index: 3;
+    }
+    .vc-prog-fill {
+      height: 100%;
+      background: var(--rp-accent);
+    }
+    .vc-poster-meta {
+      padding: 9px 10px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .vc-poster-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      line-height: 18px;
+      color: var(--rp-text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .vc-poster-sub {
+      font-size: 11.5px;
+      color: var(--rp-subtle);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Library Pills & Collections */
+    .vc-lib-pills {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .vc-lib-pill {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid var(--rp-hl-med);
+      background: var(--rp-base);
+      color: var(--rp-subtle);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 140ms var(--rp-ease);
+    }
+    .vc-lib-pill:hover { border-color: var(--rp-accent); color: var(--rp-text); }
+    .vc-lib-pill.active {
+      background: var(--rp-accent);
+      border-color: var(--rp-accent);
+      color: var(--rp-on-accent);
+    }
+    .vc-coll-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+      gap: 14px;
+    }
+    .vc-coll-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: var(--rp-r-lg);
+      overflow: hidden;
+      border: 1px solid var(--rp-line);
+      background: var(--rp-surface);
+      cursor: pointer;
+      transition: transform 150ms var(--rp-ease), border-color 150ms var(--rp-ease);
+    }
+    .vc-coll-card:hover { transform: translateY(-2px); border-color: var(--rp-accent); }
+    .vc-coll-art {
+      position: relative;
+      height: 116px;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #0c1720) 0%, var(--rp-accent) 100%);
+      overflow: hidden;
+      display: flex;
+      align-items: flex-end;
+      padding: 10px 12px;
+      color: #ffffff;
+    }
+    .vc-coll-art img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.65;
+    }
+    .vc-coll-body {
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    /* Multi-client Connect & Diagnostics */
+    .vc-connect-url-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .vc-connect-url-row input {
+      flex: 1;
+      min-width: 240px;
+      font-family: var(--rp-font-mono);
+    }
+    .vc-guide-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 14px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+    }
+    .vc-guide-card ol {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--rp-subtle);
+    }
+    .vc-diag-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 10px;
+    }
+    .vc-diag-tile {
+      padding: 11px 13px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-line);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    /* Media Detail Modal */
+    .vc-detail-banner {
+      position: relative;
+      border-radius: var(--rp-r-lg);
+      overflow: hidden;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #0c1720) 0%, color-mix(in srgb, var(--rp-accent) 68%, #0e222b) 100%);
+      padding: 18px;
+      color: #f4fbfa;
+    }
+    .vc-detail-banner-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0.34;
+    }
+    .vc-detail-banner-grid {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: 142px minmax(0, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 640px) {
+      .vc-detail-banner-grid { grid-template-columns: 1fr; gap: 12px; }
+      .vc-detail-poster { width: 112px; }
+      .vc-hero-inner { padding: 54px 16px 40px; }
+      .vc-hero-dots { left: 16px; right: auto; bottom: 14px; }
+      #cinema-detail-modal .rp-modal { max-height: 88dvh; }
+    }
+    .vc-detail-poster {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      border-radius: 10px;
+      overflow: hidden;
+      background: rgba(18, 55, 71, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .vc-detail-poster img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; display: block; }
+    .vc-cast-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .vc-cast-chip {
+      padding: 3px 9px;
+      border-radius: var(--rp-r-pill);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-line);
+      font-size: 11.5px;
+      color: var(--rp-text);
+    }
+    .vc-tech-box {
+      padding: 12px 14px;
+      border-radius: var(--rp-r-lg);
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .vc-ep-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+      gap: 10px;
+      max-height: 320px;
+      overflow-y: auto;
+    }
+    .vc-ep-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-base);
+      border: 1px solid var(--rp-line);
+    }
+    .vc-ep-top {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 10px;
+      align-items: center;
+    }
+    .vc-ep-still {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      border-radius: 6px;
+      overflow: hidden;
+      background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #101820), color-mix(in srgb, var(--rp-accent) 68%, #101820));
+    }
+    .vc-ep-still img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    /* Integrated Theatre Web Player Modal (Scoped Dark Tokens for Light & Dark Mode) */
+    .vc-player-underlay {
+      padding: 0 !important;
+      background: rgba(5, 10, 14, 0.96) !important;
+      z-index: 100;
+    }
+    .vc-player-shell {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      color-scheme: dark;
+      --rp-base: #0a1218;
+      --rp-surface: #101d25;
+      --rp-overlay: #182934;
+      --rp-text: #eef6f7;
+      --rp-subtle: #a7bec6;
+      --rp-muted: #78939d;
+      --rp-hl-low: #122029;
+      --rp-hl-med: #263c48;
+      --rp-hl-high: #35505f;
+      --rp-line: rgba(255, 255, 255, 0.14);
+      --rp-fill: rgba(255, 255, 255, 0.1);
+      color: var(--rp-text);
+      background: #060b0f;
+    }
+    .vc-hud-select option,
+    .vc-player-drawer select option {
+      background: #101d25;
+      color: #eef6f7;
+    }
+    .vc-player-hud {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      background: linear-gradient(180deg, rgba(8, 17, 23, 0.96), rgba(8, 17, 23, 0.72));
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .vc-player-hud-left, .vc-player-hud-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .vc-player-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .vc-player-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #ffffff;
+      max-width: 46vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .vc-hud-btn {
+      background: rgba(255, 255, 255, 0.1) !important;
+      border: 1px solid rgba(255, 255, 255, 0.22) !important;
+      color: #eef6f7 !important;
+    }
+    .vc-hud-btn:hover { background: color-mix(in srgb, var(--rp-accent) 42%, transparent) !important; }
+    .vc-hud-select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: var(--rp-r-md);
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #eef6f7;
+      font-size: 12px;
+      width: auto;
+    }
+    .vc-compat-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 9px 16px;
+      background: color-mix(in srgb, var(--rp-notice) 22%, #111b20);
+      border-bottom: 1px solid color-mix(in srgb, var(--rp-notice) 45%, transparent);
+      color: #ffe8c2;
+      font-size: 12.5px;
+    }
+    .vc-player-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000000;
+      overflow: hidden;
+    }
+    #cinema-video {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+      background: #000000;
+      outline: none;
+    }
+    #cinema-video:focus-visible { outline: 2px solid var(--rp-accent); outline-offset: -2px; }
+    .vc-skip-pill {
+      position: absolute;
+      right: 26px;
+      bottom: 84px;
+      z-index: 15;
+      height: 40px;
+      padding: 0 18px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: color-mix(in srgb, var(--rp-accent) 92%, transparent);
+      color: var(--rp-on-accent);
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .vc-mark-intro-btn {
+      position: absolute;
+      left: 20px;
+      bottom: 84px;
+      z-index: 14;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(15, 25, 32, 0.72);
+      color: rgba(235, 247, 246, 0.85);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .vc-mark-intro-btn:hover { background: color-mix(in srgb, var(--rp-accent) 48%, transparent); color: #ffffff; }
+    .vc-next-card {
+      position: absolute;
+      right: 26px;
+      bottom: 84px;
+      z-index: 16;
+      width: min(320px, calc(100% - 32px));
+      padding: 14px 16px;
+      border-radius: var(--rp-r-lg);
+      background: rgba(13, 25, 32, 0.94);
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 55%, transparent);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    }
+    .vc-next-kicker { font-size: 11.5px; color: var(--rp-positive); font-weight: 600; margin-bottom: 4px; }
+    .vc-next-title { font-size: 14px; font-weight: 700; color: #ffffff; }
+    .vc-player-drawer {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 20;
+      width: min(340px, calc(100% - 28px));
+      max-height: calc(100% - 28px);
+      overflow-y: auto;
+      padding: 14px;
+      border-radius: var(--rp-r-lg);
+      background: rgba(15, 26, 33, 0.96);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--rp-text);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+    }
+    .vc-player-drawer label { color: var(--rp-subtle); }
+    .vc-ext-links-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
   </style>
+  <style id="cinema-cue-style"></style>
 </head>
 <body>
   <div class="rp-shell">
@@ -2161,6 +3057,11 @@
 
         <div class="rp-nav-group" data-group="routing">
           <div class="rp-group-title">追剧与媒体库</div>
+          <button class="rp-nav" data-tab="cinema" data-group="routing">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>
+            <span>媒体影院</span>
+            <span class="rp-nav-cnt" id="nav-cinema-cnt">0</span>
+          </button>
           <button class="rp-nav" data-tab="subscribe" data-group="routing">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
             <span>豆瓣与订阅</span>
@@ -2192,6 +3093,7 @@
           <span class="rp-mono" id="dash-uptime" style="margin-inline-start:auto;font-size:11px;color:var(--rp-muted);">-</span>
         </div>
         <div class="rp-dock-rows">
+          <div class="rp-dock-row"><span>影院</span><strong id="dock-cinema">就绪</strong></div>
           <div class="rp-dock-row"><span>qB</span><strong id="dock-qb">检测中</strong></div>
           <div class="rp-dock-row"><span>Emby</span><strong id="dock-emby">检测中</strong></div>
         </div>
@@ -2201,7 +3103,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.2.1</span>
+            <span id="version-badge">v1.3.0</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshCurrentTab()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -2243,7 +3145,7 @@
             <div class="rp-card">
               <div class="rp-tile-head rp-tint-c2">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                <span>Emby 媒体库</span>
+                <span id="stat-emby-title">Emby 媒体库</span>
               </div>
               <div class="rp-big" id="stat-emby">-</div>
               <div class="rp-label" id="stat-emby-meta">等待连接...</div>
@@ -2266,6 +3168,29 @@
               <div class="rp-big" id="stat-sub">-</div>
               <div class="rp-label" id="stat-org-meta">等待加载...</div>
             </div>
+          </div>
+
+          <!-- Disk Space Guard (>96% Auto-Cleanup) -->
+          <div class="rp-card vc-sg-card" id="dash-storage-card">
+            <div class="rp-row">
+              <div class="rp-cluster" style="gap:8px;">
+                <h3 class="rp-h3">磁盘空间守卫 (&gt;96% 自动清理)</h3>
+                <span class="rp-tag" id="storage-status-pill"><span class="rp-tag-dot"></span>检测中</span>
+                <span class="rp-tag iris" id="storage-dryrun-mode-pill" style="display:none;">全局演练模式 · 仅记录不删文件</span>
+                <span class="rp-tag accent" id="storage-threshold-pill">&gt;96% 自动释放至 90%</span>
+                <span class="rp-label">累计释放 <strong class="rp-mono" id="storage-freed-total">0 B</strong></span>
+              </div>
+              <div class="rp-cluster">
+                <button class="rp-btn sm" id="storage-dryrun-btn" onclick="runStorageCleanup(true)">演练预览 (Dry-Run)</button>
+                <button class="rp-btn sm notice" id="storage-clean-btn" onclick="runStorageCleanup(false)">立即清理空间</button>
+                <button class="rp-btn sm quiet" onclick="openStorageSettings()">配置策略</button>
+              </div>
+            </div>
+            <div class="vc-sg-mounts" id="storage-mounts-list">
+              <div class="rp-label">等待获取磁盘挂载点容量信息...</div>
+            </div>
+            <div class="vc-sg-preview" id="storage-dryrun-box" style="display:none;"></div>
+            <div class="vc-sg-logs" id="storage-logs-list"></div>
           </div>
 
           <div class="rp-g21">
@@ -2755,6 +3680,211 @@
           </div>
         </section>
 
+        <!-- TAB: VelaCinema 内置媒体中心 -->
+        <section id="tab-cinema" class="tab-pane">
+          <div class="rp-head">
+            <div class="rp-head-row">
+              <div class="rp-title">
+                <h1 class="rp-h1">VelaCinema · 内置媒体中心</h1>
+                <span class="rp-tag" id="cinema-stats-line">正在载入媒体库...</span>
+                <span class="rp-tag ok" id="cinema-cap-pill">Direct Play</span>
+              </div>
+              <div class="rp-cluster">
+                <select id="cinema-profile-select" onchange="switchCinemaProfile()" title="切换家庭观影档案" style="width:128px;">
+                  <option value="default">家庭默认</option>
+                </select>
+                <button class="rp-btn sm" onclick="openModal('cinema-profile-modal')">+ 档案</button>
+                <input type="text" id="cinema-search-input" placeholder="搜索片名 / 原名 / TMDB..." style="width:200px;" oninput="debouncedCinemaSearch()" onkeydown="if(event.key==='Enter')runCinemaSearchNow()" />
+                <button class="rp-btn sm" id="cinema-scan-btn" onclick="triggerMediaScan(false)">扫描媒体库</button>
+                <button class="rp-btn sm accent" id="cinema-scrape-btn" onclick="triggerMediaScan(true)">扫描并刮削</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scan Progress Banner -->
+          <div id="cinema-scan-banner" class="vc-scan-banner" style="display:none;"></div>
+
+          <!-- Segmented Subtabs -->
+          <div class="rp-row">
+            <div class="rp-seg" data-seg="cinema" id="cinema-sub-seg">
+              <div class="rp-seg-slider"></div>
+              <button class="rp-seg-btn active" data-cinema-sub="home" onclick="switchCinemaSub('home', this)">主页推荐</button>
+              <button class="rp-seg-btn" data-cinema-sub="library" onclick="switchCinemaSub('library', this)">全部媒体库</button>
+              <button class="rp-seg-btn" data-cinema-sub="collections" onclick="switchCinemaSub('collections', this)">合集与榜单</button>
+              <button class="rp-seg-btn" data-cinema-sub="connect" onclick="switchCinemaSub('connect', this)">多端连接</button>
+            </div>
+            <div class="rp-cluster">
+              <button class="rp-btn sm quiet" onclick="loadCinemaTab()">刷新影院</button>
+            </div>
+          </div>
+
+          <!-- Subtab 1: 主页推荐 -->
+          <div id="cinema-pane-home" style="display:flex;flex-direction:column;gap:20px;">
+            <div id="cinema-hero-wrap">
+              <div class="rp-card"><div class="rp-empty"><strong>VelaCinema 准备就绪</strong>点击右上角「扫描媒体库」或「扫描并刮削」索引 NAS 本地影片与剧集</div></div>
+            </div>
+
+            <div class="vc-section" id="cinema-continue-section" style="display:none;">
+              <div class="vc-section-head">
+                <div class="rp-cluster"><h3 class="rp-h3">继续观看</h3><span class="rp-tag accent" id="cinema-continue-cnt">0</span></div>
+              </div>
+              <div class="vc-hrow" id="cinema-continue-row"></div>
+            </div>
+
+            <div class="vc-section" id="cinema-nextup-section" style="display:none;">
+              <div class="vc-section-head">
+                <div class="rp-cluster"><h3 class="rp-h3">接下来看 (Next Up)</h3><span class="rp-tag" id="cinema-nextup-cnt">0</span></div>
+              </div>
+              <div class="vc-hrow" id="cinema-nextup-row"></div>
+            </div>
+
+            <div class="vc-section" id="cinema-recent-section">
+              <div class="vc-section-head">
+                <h3 class="rp-h3">最近入库</h3>
+                <button class="rp-btn sm quiet" onclick="switchCinemaSub('library')">浏览全部媒体库 →</button>
+              </div>
+              <div class="vc-poster-grid" id="cinema-recent-grid">
+                <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无入库影片</strong>点击右上角「扫描媒体库」即可自动索引电影、剧集、动漫与教育目录</div>
+              </div>
+            </div>
+
+            <div class="vc-section" id="cinema-toprated-section">
+              <div class="vc-section-head">
+                <h3 class="rp-h3">高分精选</h3>
+              </div>
+              <div class="vc-poster-grid" id="cinema-toprated-grid">
+                <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无评分数据</strong>运行「扫描并刮削」获取 TMDB 评分与海报</div>
+              </div>
+            </div>
+
+            <div class="vc-section" id="cinema-watchlist-section">
+              <div class="vc-section-head">
+                <h3 class="rp-h3">我的片单与收藏</h3>
+              </div>
+              <div class="vc-poster-grid" id="cinema-watchlist-grid">
+                <div class="rp-empty" style="grid-column:1/-1;"><strong>片单与收藏为空</strong>在影片详情页点击「加入片单」或「收藏」即可置顶在此</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Subtab 2: 全部媒体库 -->
+          <div id="cinema-pane-library" style="display:none;flex-direction:column;gap:14px;">
+            <div class="rp-card" style="gap:12px;">
+              <div class="vc-lib-pills" id="cinema-lib-pills">
+                <button type="button" class="vc-lib-pill active" onclick="selectCinemaLibrary('')">全部媒体库</button>
+              </div>
+              <div class="rp-cluster" style="align-items:center;">
+                <select id="cinema-filter-type" onchange="loadCinemaLibrary(false)" style="width:120px;">
+                  <option value="">全部类型</option>
+                  <option value="movie">电影</option>
+                  <option value="series">剧集 / 动漫</option>
+                  <option value="video">教育 / 视频</option>
+                </select>
+                <select id="cinema-filter-res" onchange="loadCinemaLibrary(false)" style="width:120px;">
+                  <option value="">全部画质</option>
+                  <option value="4K">4K / 2160P</option>
+                  <option value="1080P">1080P</option>
+                  <option value="720P">720P</option>
+                  <option value="SD">标清</option>
+                </select>
+                <select id="cinema-filter-watch" onchange="loadCinemaLibrary(false)" style="width:136px;">
+                  <option value="all">全部观影状态</option>
+                  <option value="unwatched">尚未观看</option>
+                  <option value="watched">已看完</option>
+                  <option value="locked">🛡️ 永不清理锁定</option>
+                  <option value="favorited">♥ 已收藏</option>
+                  <option value="watchlist">我的片单</option>
+                </select>
+                <select id="cinema-filter-sort" onchange="loadCinemaLibrary(false)" style="width:140px;">
+                  <option value="added_desc">最近入库</option>
+                  <option value="rating_desc">评分最高</option>
+                  <option value="year_desc">年份最新</option>
+                  <option value="title_asc">片名 A-Z</option>
+                  <option value="size_desc">体积最大</option>
+                </select>
+                <button class="rp-btn sm quiet" onclick="resetCinemaLibraryFilters()">重置筛选</button>
+                <span class="rp-label" id="cinema-library-summary" style="margin-inline-start:auto;"></span>
+              </div>
+            </div>
+            <div class="vc-poster-grid" id="cinema-library-grid">
+              <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无匹配的媒体项目</strong></div>
+            </div>
+            <div class="rp-pager" id="cinema-items-pager"></div>
+          </div>
+
+          <!-- Subtab 3: 合集与榜单 -->
+          <div id="cinema-pane-collections" style="display:none;flex-direction:column;gap:16px;">
+            <div class="rp-card">
+              <div class="rp-row">
+                <div>
+                  <h3 class="rp-h3">合集与智能榜单</h3>
+                  <span class="rp-label">自动汇聚 TMDB 系列合集、4K / 高分 / 未看 / 大体积智能榜单与自定义影单</span>
+                </div>
+                <button class="rp-btn sm accent" onclick="openModal('cinema-collection-modal')">+ 新建合集</button>
+              </div>
+              <div class="vc-coll-grid" id="cinema-collections-grid">
+                <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无合集或榜单</strong>扫描媒体库后将自动生成智能榜单与 TMDB 系列合集</div>
+              </div>
+            </div>
+            <div class="rp-card" id="cinema-collection-detail" style="display:none;"></div>
+          </div>
+
+          <!-- Subtab 4: 多端连接 -->
+          <div id="cinema-pane-connect" style="display:none;flex-direction:column;gap:16px;">
+            <div class="rp-card">
+              <div class="rp-row">
+                <div class="rp-cluster">
+                  <h3 class="rp-h3">WebDAV 原盘直连中心</h3>
+                  <span class="rp-tag ok" id="cinema-webdav-status">WebDAV 已启用</span>
+                  <span class="rp-tag" id="cinema-webdav-auth-pill" style="display:none;"></span>
+                </div>
+                <button class="rp-btn sm quiet" onclick="openMediaSettings()">WebDAV 账号设置</button>
+              </div>
+              <div class="vc-connect-url-row">
+                <input type="text" id="cinema-webdav-url" readonly />
+                <button class="rp-btn sm accent" onclick="copyCinemaWebDAVUrl()">复制 WebDAV 地址</button>
+              </div>
+              <span class="rp-label" id="cinema-webdav-hint">只读安全挂载全部已索引媒体库根目录，支持原盘直连、杜比视界与全景声无损透传。</span>
+              <div class="rp-g3" style="margin-top:4px;">
+                <div class="vc-guide-card">
+                  <div class="rp-cluster"><span class="rp-tag accent">Apple 生态</span><strong>Infuse &amp; VidHub</strong></div>
+                  <ol>
+                    <li>打开 Infuse / VidHub → 新增文件来源 → 选择 <strong>WebDAV</strong>（HTTP 或 HTTPS）。</li>
+                    <li>填入当前 NAS IP/域名与端口，路径填写 <code class="rp-mono">/webdav</code>。</li>
+                    <li>亦可在任意影片详情页点击 <strong>Infuse / VidHub</strong> 一键免配直连拉起！</li>
+                  </ol>
+                </div>
+                <div class="vc-guide-card">
+                  <div class="rp-cluster"><span class="rp-tag iris">客厅大屏</span><strong>Kodi / HTPC</strong></div>
+                  <ol>
+                    <li>进入 Kodi 视频 → 文件 → 添加视频 → 浏览 → 添加网络位置。</li>
+                    <li>协议选 <strong>WebDAV 服务器</strong>，远程路径填 <code class="rp-mono">/webdav</code>。</li>
+                    <li>VelaBox 自动生成标准 <code class="rp-mono">.nfo</code> 与本地海报，Kodi 可秒速离线刮削。</li>
+                  </ol>
+                </div>
+                <div class="vc-guide-card">
+                  <div class="rp-cluster"><span class="rp-tag ok">桌面原生</span><strong>IINA / VLC / MPV / PotPlayer</strong></div>
+                  <ol>
+                    <li>在任意影片详情页或播放器右上角直接点击 <strong>IINA / VLC / PotPlayer / nPlayer</strong>。</li>
+                    <li>支持复制签名直链或一键下载 <code class="rp-mono">.m3u</code> 播放列表，免装插件硬解 HEVC/HDR/DTS。</li>
+                    <li>内置 HTTP Range 零拷贝传输（sendfile），局域网拖动秒开。</li>
+                  </ol>
+                </div>
+              </div>
+            </div>
+
+            <div class="rp-card">
+              <div class="rp-row">
+                <h3 class="rp-h3">服务端流媒体能力诊断</h3>
+                <button class="rp-btn sm" onclick="loadCinemaCapabilities()">重新检测</button>
+              </div>
+              <div id="cinema-diag-body">
+                <div class="rp-label">正在检测服务端流媒体、FFmpeg/FFprobe 与硬件加速能力...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- TAB 5: Emby 媒体库 -->
         <section id="tab-emby" class="tab-pane">
           <div class="rp-head">
@@ -2770,6 +3900,14 @@
               </div>
             </div>
             <div class="rp-hint" id="emby-status-line">正在连接 Emby 服务器…</div>
+          </div>
+
+          <div id="emby-builtin-hint" class="vc-mode-hint">
+            <div class="vc-mode-hint-text">
+              <span class="rp-tag accent">无需外部 Emby 也能畅看</span>
+              <span>VelaBox 已内置 <strong>VelaCinema 媒体影院</strong>（海报墙、网页影院、字幕偏移与 WebDAV 原盘直连），不配置 Emby 同样完整可用。</span>
+            </div>
+            <button class="rp-btn sm accent" onclick="switchTab('cinema')">切换到媒体影院 →</button>
           </div>
 
           <div class="rp-g3" id="emby-libs-grid">
@@ -3111,6 +4249,8 @@
             <div class="rp-cfg-nav" id="cfg-nav">
               <button class="rp-cfg-btn active" data-cfg="server" onclick="switchCfgPanel('server')">基础服务</button>
               <button class="rp-cfg-btn" data-cfg="update" onclick="switchCfgPanel('update')"><span>自动更新</span><span class="rp-update-dot" id="cfg-nav-update-dot" style="display:none;"></span></button>
+              <button class="rp-cfg-btn" data-cfg="media" onclick="switchCfgPanel('media')">内置影院</button>
+              <button class="rp-cfg-btn" data-cfg="storage" onclick="switchCfgPanel('storage')">磁盘守卫</button>
               <button class="rp-cfg-btn" data-cfg="mteam" onclick="switchCfgPanel('mteam')">M-Team 站点</button>
               <button class="rp-cfg-btn" data-cfg="qb" onclick="switchCfgPanel('qb')">qBittorrent</button>
               <button class="rp-cfg-btn" data-cfg="douban" onclick="switchCfgPanel('douban')">豆瓣与订阅</button>
@@ -3143,7 +4283,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.2.1</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.0</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -3245,6 +4385,65 @@
                 </div>
               </div>
 
+              <div class="cfg-panel" id="cfg-panel-media">
+                <h3 class="rp-h3">内置媒体中心 (VelaCinema &amp; WebDAV)</h3>
+                <div class="rp-form-grid">
+                  <label class="rp-switch"><span>启用内置媒体中心 (media.enabled)</span><input type="checkbox" id="cfg-media-enabled" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>自动写入标准 .nfo 元数据文件</span><input type="checkbox" id="cfg-media-writenfo" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>后台自动扫描间隔 (分钟，最小 5)</label><input type="number" id="cfg-media-scan-min" step="1" min="5" /></div>
+                  <div class="rp-field"><label>海报/剧照缓存上限 (MB)</label><input type="number" id="cfg-media-art-mb" step="1" min="64" /></div>
+                  <div class="rp-field"><label>自动标记已看进度阈值 (50–99%)</label><input type="number" id="cfg-media-watched-pct" step="1" min="50" max="99" /></div>
+                  <div class="rp-field"><label>最大并发 Remux 会话数 (1–8)</label><input type="number" id="cfg-media-max-sessions" step="1" min="1" max="8" /></div>
+
+                  <div class="rp-field span-2" style="padding-top:8px;border-top:1px solid var(--rp-line);">
+                    <strong style="font-size:13px;">WebDAV 原盘直连服务 (/webdav)</strong>
+                  </div>
+                  <label class="rp-switch"><span>启用只读 WebDAV 服务</span><input type="checkbox" id="cfg-media-webdav-enabled" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>允许局域网匿名只读访问</span><input type="checkbox" id="cfg-media-webdav-anon" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>WebDAV 用户名</label><input type="text" id="cfg-media-webdav-user" placeholder="例如：velabox" /></div>
+                  <div class="rp-field"><label>WebDAV 密码（留 *** 保持不变）</label><input type="password" id="cfg-media-webdav-pass" placeholder="留空或设置独立密码" /></div>
+
+                  <div class="rp-field span-2" style="padding-top:8px;border-top:1px solid var(--rp-line);">
+                    <strong style="font-size:13px;">可选 FFmpeg / HLS 无损封装 (Remux)</strong>
+                  </div>
+                  <label class="rp-switch span-2"><span>启用可选 HLS 无损封装（检测到 FFmpeg 时自动加速 MKV/AC3 浏览器播放）</span><input type="checkbox" id="cfg-media-transcode" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>FFmpeg 路径（可选，留空自动探测）</label><input type="text" id="cfg-media-ffmpeg" placeholder="/usr/bin/ffmpeg" /></div>
+                  <div class="rp-field"><label>FFprobe 路径（可选，留空自动探测）</label><input type="text" id="cfg-media-ffprobe" placeholder="/usr/bin/ffprobe" /></div>
+                </div>
+              </div>
+
+              <div class="cfg-panel" id="cfg-panel-storage">
+                <h3 class="rp-h3">磁盘空间守卫 (&gt;96% 分级自动清理与熔断保护)</h3>
+                <div class="rp-form-grid">
+                  <label class="rp-switch"><span>启用磁盘空间守卫</span><input type="checkbox" id="cfg-sg-enabled" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>全局演练模式（仅记录不删除文件）</span><input type="checkbox" id="cfg-sg-dryrun" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>巡检间隔 (分钟)</label><input type="number" id="cfg-sg-interval" step="1" min="1" /></div>
+                  <div class="rp-field"><label>触发清理阈值 (% · 默认 96)</label><input type="number" id="cfg-sg-trigger" step="0.5" min="50" max="99.5" /></div>
+                  <div class="rp-field"><label>清理目标水位 (% · 默认 90)</label><input type="number" id="cfg-sg-target" step="0.5" min="40" max="98" /></div>
+                  <div class="rp-field"><label>黄色预警阈值 (% · 默认 90)</label><input type="number" id="cfg-sg-warn" step="0.5" min="40" max="98" /></div>
+
+                  <div class="rp-field span-2" style="padding-top:8px;border-top:1px solid var(--rp-line);">
+                    <strong style="font-size:13px;">安全分级清理阶梯 (Tier 1 → Tier 5)</strong>
+                    <span class="rp-label">严格校验硬链接 (nlink&gt;1) 与正在播放保护，🛡️「永不清理锁定」的影片永远跳过。</span>
+                  </div>
+                  <label class="rp-switch"><span>Tier 1: 清理转码与海报临时缓存</span><input type="checkbox" id="cfg-sg-caches" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>Tier 1: 清理过期隔离区文件</span><input type="checkbox" id="cfg-sg-quarantine" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>Tier 2: 清理旧刷流种子与文件</span><input type="checkbox" id="cfg-sg-brush" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>Tier 3: 清理同影片低画质重复版本</span><input type="checkbox" id="cfg-sg-dups" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>Tier 4: 清理已看完的老旧影视</span><input type="checkbox" id="cfg-sg-watched" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch"><span>Tier 5: 兜底清理长期未看的老旧影视</span><input type="checkbox" id="cfg-sg-unwatched" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch span-2"><span>保护「已收藏」与「片单中」的影片不被清理</span><input type="checkbox" id="cfg-sg-protect" /><span class="rp-switch-track"></span></label>
+
+                  <div class="rp-field"><label>隔离区保留天数</label><input type="number" id="cfg-sg-qdays" step="1" min="0" /></div>
+                  <div class="rp-field"><label>已看影视最短保留天数</label><input type="number" id="cfg-sg-wdays" step="1" min="0" /></div>
+                  <div class="rp-field"><label>未看影视最短保留天数</label><input type="number" id="cfg-sg-udays" step="1" min="1" /></div>
+                  <div class="rp-field span-2">
+                    <label>额外监控路径（逗号或换行分隔，留空自动监控全部媒体库与下载目录挂载点）</label>
+                    <textarea id="cfg-sg-paths" rows="3" placeholder="/media/movies&#10;/downloads"></textarea>
+                  </div>
+                </div>
+              </div>
+
               <div class="cfg-panel" id="cfg-panel-json">
                 <h3 class="rp-h3">高级 JSON 配置</h3>
                 <span class="rp-label">可编辑 path_mappings、download_plan、sync_dirs、auto_remove.rules 等完整配置结构</span>
@@ -3261,6 +4460,7 @@
   <!-- Mobile Bottom Hub Bar (Vela hubbar) -->
   <nav class="rp-hubbar" id="mobile-hubbar">
     <button class="active" data-tab="dashboard" onclick="switchTab('dashboard')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>总览</span></button>
+    <button data-tab="cinema" onclick="switchTab('cinema')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg></span><span>影院</span></button>
     <button data-tab="mteam" onclick="switchTab('mteam')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span><span>馒头</span></button>
     <button data-tab="qb" onclick="switchTab('qb')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span><span>qB</span></button>
     <button data-tab="subscribe" onclick="switchTab('subscribe')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span><span>订阅</span></button>
@@ -3270,7 +4470,7 @@
   </nav>
 
   <!-- Modal: Quick Command / Search (⌘K) -->
-  <div class="rp-underlay" id="cmd-modal">
+  <div class="rp-underlay" id="cmd-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="max-width:520px;">
       <div class="rp-dialog">
         <input type="text" id="cmd-input" placeholder="输入关键词快速跳转页面、或回车直接搜索 M-Team..." oninput="filterCmdList()" onkeydown="if(event.key==='Enter')runCmdTop()" />
@@ -3280,7 +4480,7 @@
   </div>
 
   <!-- Modal: Create / Edit Brush Task -->
-  <div class="rp-underlay" id="brush-modal">
+  <div class="rp-underlay" id="brush-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="width:min(760px, 100%);">
       <div class="rp-dialog">
         <div class="rp-row"><h3 class="rp-h3" id="br-modal-title">新建刷流任务</h3><button class="rp-btn quiet sm" onclick="closeModal('brush-modal')">关闭</button></div>
@@ -3335,7 +4535,7 @@
   </div>
 
   <!-- Modal: Add qB Download -->
-  <div class="rp-underlay" id="qb-add-modal">
+  <div class="rp-underlay" id="qb-add-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="max-width:500px;">
       <div class="rp-dialog">
         <div class="rp-row"><h3 class="rp-h3">添加磁链或种子链接</h3><button class="rp-btn quiet sm" onclick="closeModal('qb-add-modal')">关闭</button></div>
@@ -3354,7 +4554,7 @@
   </div>
 
   <!-- Modal: Add / Edit Subscription -->
-  <div class="rp-underlay" id="sub-add-modal">
+  <div class="rp-underlay" id="sub-add-modal" role="dialog" aria-modal="true">
     <div class="rp-modal">
       <div class="rp-dialog">
         <div class="rp-row"><h3 class="rp-h3" id="sub-modal-title">新增影视订阅</h3><button class="rp-btn quiet sm" onclick="closeModal('sub-add-modal')">关闭</button></div>
@@ -3386,7 +4586,7 @@
   </div>
 
   <!-- Modal: Subscription Detail & Season/Episode Selector -->
-  <div class="rp-underlay" id="sub-detail-modal">
+  <div class="rp-underlay" id="sub-detail-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="width:min(880px, 100%);">
       <div class="rp-dialog">
         <div class="rp-row">
@@ -3401,7 +4601,7 @@
   </div>
 
   <!-- Modal: Interactive Subscription Torrent Search & Pick Workbench -->
-  <div class="rp-underlay" id="sub-search-modal">
+  <div class="rp-underlay" id="sub-search-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="width:min(980px, 100%); max-height:86vh;">
       <div class="rp-dialog" style="gap:14px;">
         <div class="rp-row">
@@ -3462,7 +4662,7 @@
   </div>
 
   <!-- Modal: Emby Missing Series M-Team Candidates -->
-  <div class="rp-underlay" id="audit-mteam-modal">
+  <div class="rp-underlay" id="audit-mteam-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="width:min(760px, 100%);">
       <div class="rp-dialog">
         <div class="rp-row">
@@ -3492,7 +4692,7 @@
   </div>
 
   <!-- Modal: API Key -->
-  <div class="rp-underlay" id="apikey-modal">
+  <div class="rp-underlay" id="apikey-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="max-width:440px;">
       <div class="rp-dialog">
         <div class="rp-row"><h3 class="rp-h3">控制台 API 密钥</h3><button class="rp-btn quiet sm" onclick="closeModal('apikey-modal')">关闭</button></div>
@@ -3509,7 +4709,7 @@
   </div>
 
   <!-- Modal: Software Update Confirmation -->
-  <div class="rp-underlay" id="upd-confirm-modal">
+  <div class="rp-underlay" id="upd-confirm-modal" role="dialog" aria-modal="true">
     <div class="rp-modal" style="max-width:480px;">
       <div class="rp-dialog">
         <div class="rp-row">
@@ -3520,6 +4720,172 @@
         <div class="rp-dialog-foot">
           <button class="rp-btn" id="upd-confirm-cancel-btn" onclick="resolveUpdateConfirm(false)">取消</button>
           <button class="rp-btn accent" id="upd-confirm-ok-btn" onclick="resolveUpdateConfirm(true)">确认更新并重启</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: VelaCinema Media Detail -->
+  <div class="rp-underlay" id="cinema-detail-modal" role="dialog" aria-modal="true">
+    <div class="rp-modal" style="width:min(920px, 100%); max-height:90vh;">
+      <div class="rp-dialog" style="gap:14px;">
+        <div class="rp-row">
+          <h3 class="rp-h3" id="cinema-detail-title">影片详情</h3>
+          <button class="rp-btn quiet sm" onclick="closeModal('cinema-detail-modal')">关闭</button>
+        </div>
+        <div id="cinema-detail-body" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="rp-empty"><strong>加载中...</strong>正在获取影片元数据与流媒体信息</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: VelaCinema Integrated Theatre Web Player -->
+  <div class="rp-underlay vc-player-underlay" id="cinema-player-modal" role="dialog" aria-modal="true">
+    <div class="vc-player-shell">
+      <div class="vc-player-hud">
+        <div class="vc-player-hud-left">
+          <button class="rp-btn sm vc-hud-btn" onclick="closeCinemaPlayer()">← 返回</button>
+          <div class="vc-player-title-wrap">
+            <div id="player-title" class="vc-player-title">正在准备播放...</div>
+            <span class="rp-tag ok" id="player-meta-pill">Direct Play</span>
+          </div>
+        </div>
+        <div class="vc-player-hud-right">
+          <select id="player-version-select" onchange="switchPlayerVersion()" class="vc-hud-select" style="display:none;" title="切换影片版本"></select>
+          <select id="player-speed-select" onchange="changePlayerSpeed()" class="vc-hud-select" title="播放倍速">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <button class="rp-btn sm vc-hud-btn" id="player-sub-btn" onclick="togglePlayerSubDrawer()">字幕</button>
+          <button class="rp-btn sm vc-hud-btn" id="player-ext-btn" onclick="togglePlayerExtDrawer()">外部播放器</button>
+        </div>
+      </div>
+
+      <div id="player-compat-banner" class="vc-compat-banner" style="display:none;"></div>
+
+      <div class="vc-player-stage">
+        <video id="cinema-video" controls playsinline preload="metadata" crossorigin="anonymous"></video>
+
+        <button type="button" id="player-skip-btn" class="vc-skip-pill" style="display:none;" onclick="triggerPlayerSkip()">跳过片头 →</button>
+        <button type="button" id="player-mark-intro-btn" class="vc-mark-intro-btn" onclick="markPlayerIntroEnd()" title="将当前位置标记为片头结束，后续集数自动提示跳过">标记片头结束</button>
+
+        <div id="player-next-card" class="vc-next-card" style="display:none;">
+          <div id="player-next-kicker" class="vc-next-kicker">即将自动播放下一集</div>
+          <div id="player-next-title" class="vc-next-title">-</div>
+          <div class="rp-cluster" style="margin-top:8px;">
+            <button class="rp-btn sm accent" onclick="playNextCinemaEpisode()">立即播放</button>
+            <button class="rp-btn sm quiet" onclick="cancelPlayerNextCountdown()">取消</button>
+          </div>
+        </div>
+
+        <div id="player-sub-drawer" class="vc-player-drawer" style="display:none;">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:13px;">字幕与样式控制</strong>
+            <button class="rp-btn quiet sm" onclick="togglePlayerSubDrawer()">关闭</button>
+          </div>
+          <div class="rp-field">
+            <label>字幕轨道</label>
+            <select id="player-sub-select" onchange="applyPlayerSubtitle()">
+              <option value="">关闭字幕</option>
+            </select>
+          </div>
+          <div class="rp-field">
+            <label>字幕时间轴偏移: <strong id="player-sub-offset-val" class="rp-mono">0 ms</strong></label>
+            <div class="rp-cluster">
+              <button class="rp-btn sm" onclick="adjustPlayerSubOffset(-500)">-0.5s</button>
+              <button class="rp-btn sm" onclick="adjustPlayerSubOffset(-100)">-0.1s</button>
+              <button class="rp-btn sm quiet" onclick="adjustPlayerSubOffset(0)">重置</button>
+              <button class="rp-btn sm" onclick="adjustPlayerSubOffset(100)">+0.1s</button>
+              <button class="rp-btn sm" onclick="adjustPlayerSubOffset(500)">+0.5s</button>
+            </div>
+          </div>
+          <div class="rp-form-grid">
+            <div class="rp-field">
+              <label>字体大小</label>
+              <select id="player-sub-size" onchange="applyPlayerSubStyle()">
+                <option value="0.9">小</option>
+                <option value="1.15" selected>标准</option>
+                <option value="1.45">大</option>
+                <option value="1.8">超大</option>
+              </select>
+            </div>
+            <div class="rp-field">
+              <label>背景不透明度</label>
+              <select id="player-sub-bg" onchange="applyPlayerSubStyle()">
+                <option value="0">透明无底</option>
+                <option value="0.45">柔和 (45%)</option>
+                <option value="0.72" selected>影院 (72%)</option>
+                <option value="0.92">高对比 (92%)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="player-ext-drawer" class="vc-player-drawer" style="display:none;">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:13px;">外部原生播放器接力</strong>
+            <button class="rp-btn quiet sm" onclick="togglePlayerExtDrawer()">关闭</button>
+          </div>
+          <div class="rp-label">遇到杜比视界、DTS/TrueHD 或大码率原盘？一键接力到系统原生播放器：</div>
+          <div id="player-ext-links" class="vc-ext-links-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Family Profile Management -->
+  <div class="rp-underlay" id="cinema-profile-modal" role="dialog" aria-modal="true">
+    <div class="rp-modal" style="max-width:460px;">
+      <div class="rp-dialog">
+        <div class="rp-row">
+          <h3 class="rp-h3">家庭观影档案管理</h3>
+          <button class="rp-btn quiet sm" onclick="closeModal('cinema-profile-modal')">关闭</button>
+        </div>
+        <div class="rp-form-grid">
+          <div class="rp-field span-2">
+            <label>新档案名称 *</label>
+            <input type="text" id="cinema-profile-name" placeholder="例如：客厅电视 / 宝宝动画" onkeydown="if(event.key==='Enter')saveCinemaProfile()" />
+          </div>
+          <label class="rp-switch span-2">
+            <span>设为儿童档案 (is_kids)</span>
+            <input type="checkbox" id="cinema-profile-kids" />
+            <span class="rp-switch-track"></span>
+          </label>
+        </div>
+        <div class="rp-dialog-foot">
+          <button class="rp-btn" onclick="closeModal('cinema-profile-modal')">取消</button>
+          <button class="rp-btn accent" onclick="saveCinemaProfile()">新建档案</button>
+        </div>
+        <div id="cinema-profile-list" style="display:flex;flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid var(--rp-line);"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Create Custom Media Collection -->
+  <div class="rp-underlay" id="cinema-collection-modal" role="dialog" aria-modal="true">
+    <div class="rp-modal" style="max-width:460px;">
+      <div class="rp-dialog">
+        <div class="rp-row">
+          <h3 class="rp-h3">新建自定义合集</h3>
+          <button class="rp-btn quiet sm" onclick="closeModal('cinema-collection-modal')">关闭</button>
+        </div>
+        <div class="rp-form-grid">
+          <div class="rp-field span-2">
+            <label>合集名称 *</label>
+            <input type="text" id="cinema-coll-name" placeholder="例如：周末家庭影院 / 科幻必看" onkeydown="if(event.key==='Enter')saveCinemaCollection()" />
+          </div>
+          <div class="rp-field span-2">
+            <label>合集简介（可选）</label>
+            <input type="text" id="cinema-coll-overview" placeholder="记录这份影单的主题说明" />
+          </div>
+        </div>
+        <div class="rp-dialog-foot">
+          <button class="rp-btn" onclick="closeModal('cinema-collection-modal')">取消</button>
+          <button class="rp-btn accent" onclick="saveCinemaCollection()">创建合集</button>
         </div>
       </div>
     </div>
@@ -3605,6 +4971,41 @@
       subSearchFilter: 'all',
       subSearchSelected: {},
       subSearchPushed: [],
+      cinemaSub: 'home',
+      cinemaProfileId: localStorage.getItem('velabox_cinema_profile') || 'default',
+      cinemaProfiles: [],
+      cinemaHub: null,
+      cinemaHeroItems: [],
+      cinemaHeroIdx: 0,
+      cinemaLibraries: [],
+      cinemaActiveLib: '',
+      cinemaLibraryItems: [],
+      cinemaCollections: [],
+      cinemaActiveCollection: null,
+      cinemaCapabilities: null,
+      cinemaScanStatus: null,
+      cinemaScanPollTimer: null,
+      cinemaSearchTimer: null,
+      cinemaDetail: null,
+      cinemaDetailVersionIdx: 0,
+      cinemaDetailSeason: 1,
+      cinemaDetailParentSeriesId: '',
+      playerActive: false,
+      playerInfo: null,
+      playerMode: 'direct',
+      playerSubId: '',
+      playerSubOffsetMs: 0,
+      playerActiveSubUrl: '',
+      playerActiveMarker: null,
+      playerHeartbeatTimer: null,
+      playerNextTimer: null,
+      playerNextCountdown: 0,
+      playerNextCanceled: false,
+      playerPendingSeekSec: 0,
+      playerLastReportedSec: -1,
+      storageGuard: null,
+      storageLogs: [],
+      storageRunning: false,
       pagers: {
         mteam:      { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         brushTasks: { page: 1, pageSize: 20, total: 0, totalPages: 0 },
@@ -3621,7 +5022,8 @@
         subCheck:   { page: 1, pageSize: 15, total: 0, totalPages: 0 },
         auditEdu:   { page: 1, pageSize: 15, total: 0, totalPages: 0 },
         orgRecs:    { page: 1, pageSize: 20, total: 0, totalPages: 0 },
-        embyItems:  { page: 1, pageSize: 20, total: 0, totalPages: 0 }
+        embyItems:  { page: 1, pageSize: 20, total: 0, totalPages: 0 },
+        cinemaItems: { page: 1, pageSize: 24, total: 0, totalPages: 0 }
       },
       apiKey: localStorage.getItem('velabox_api_key') || localStorage.getItem('nastools_api_key') || '',
       palette: localStorage.getItem('velabox_palette_v2') || 'vela/teal',
@@ -3719,6 +5121,7 @@
     // --- Quick Command Modal (⌘K) ---
     const QUICK_CMDS = [
       { label: '仪表盘总览', hint: '页面', run: () => switchTab('dashboard') },
+      { label: '媒体影院 (VelaCinema)', hint: '页面', run: () => switchTab('cinema') },
       { label: '馒头搜索与刷流', hint: '页面', run: () => switchTab('mteam') },
       { label: 'qBittorrent 下载管理', hint: '页面', run: () => switchTab('qb') },
       { label: '豆瓣与订阅', hint: '页面', run: () => switchTab('subscribe') },
@@ -3726,6 +5129,7 @@
       { label: 'AI 整理', hint: '页面', run: () => switchTab('ai') },
       { label: 'AI 未识别归位与缺失剧集补全', hint: '动作', run: () => openEmbyAuditFromDash() },
       { label: 'AI 豆瓣订阅准确度核验', hint: '动作', run: () => openSubAuditFromDash() },
+      { label: '磁盘空间守卫设置 (>96%)', hint: '系统', run: () => openStorageSettings() },
       { label: '系统配置', hint: '页面', run: () => switchTab('config') },
       { label: '自动更新 / 检查新版本', hint: '系统', run: () => openUpdateSettings() },
       { label: '立即同步 qBittorrent 种子', hint: '动作', run: () => quickAction('/api/v1/qb/sync', '已完成 qB 同步') },
@@ -3771,6 +5175,68 @@
       searchMTeam();
     }
     document.addEventListener('keydown', e => {
+      const playerModal = document.getElementById('cinema-player-modal');
+      if (playerModal && playerModal.classList.contains('open')) {
+        const tag = e.target && e.target.tagName ? String(e.target.tagName).toUpperCase() : '';
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCinemaPlayer();
+          return;
+        }
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          const v = document.getElementById('cinema-video');
+          if (v) {
+            if ((e.code === 'Space' || e.key === ' ') && tag !== 'BUTTON' && tag !== 'A') {
+              e.preventDefault();
+              if (v.paused) {
+                if (typeof v.play === 'function') {
+                  const p = v.play();
+                  if (p && typeof p.catch === 'function') p.catch(() => {});
+                }
+              } else if (typeof v.pause === 'function') {
+                v.pause();
+              }
+              return;
+            }
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              v.currentTime = Math.max(0, Number(v.currentTime || 0) - 10);
+              return;
+            }
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              const dur = Number(v.duration || 0);
+              const next = Number(v.currentTime || 0) + 10;
+              v.currentTime = dur > 0 ? Math.min(dur, next) : next;
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              v.volume = Math.min(1, Math.round((Number(v.volume ?? 1) + 0.1) * 10) / 10);
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              v.volume = Math.max(0, Math.round((Number(v.volume ?? 1) - 0.1) * 10) / 10);
+              return;
+            }
+            if (e.code === 'KeyM' || e.key === 'm' || e.key === 'M') {
+              e.preventDefault();
+              v.muted = !v.muted;
+              return;
+            }
+            if (e.code === 'KeyF' || e.key === 'f' || e.key === 'F') {
+              e.preventDefault();
+              if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+                document.exitFullscreen().catch(() => {});
+              } else if (typeof v.requestFullscreen === 'function') {
+                v.requestFullscreen().catch(() => {});
+              }
+              return;
+            }
+          }
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openCmdModal();
@@ -3799,6 +5265,13 @@
       setV('qb-add-type', 'movie');
       setC('qb-add-brush', false);
     }
+    function syncBodyScrollLock() {
+      if (!document || !document.body || !document.body.classList) return;
+      const openList = typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('.rp-underlay.open')
+        : [];
+      document.body.classList.toggle('rp-scroll-lock', Boolean(openList && openList.length > 0));
+    }
     function openModal(id) {
       const el = document.getElementById(id);
       if (!el) return;
@@ -3808,11 +5281,24 @@
       if (id === 'qb-add-modal') {
         resetQBAddModal();
       }
+      if (id === 'cinema-profile-modal') {
+        setV('cinema-profile-name', '');
+        setC('cinema-profile-kids', false);
+        renderCinemaProfileSelect();
+      }
+      if (id === 'cinema-collection-modal') {
+        setV('cinema-coll-name', '');
+        setV('cinema-coll-overview', '');
+      }
       el.classList.add('open');
+      if (document && document.body && document.body.classList) {
+        document.body.classList.add('rp-scroll-lock');
+      }
     }
     function closeModal(id) {
       const el = document.getElementById(id);
       if (el) el.classList.remove('open');
+      syncBodyScrollLock();
       if (id === 'apikey-modal') state.authPrompted = false;
       if (id === 'brush-modal') state.editingBrushTaskId = null;
       if (id === 'sub-add-modal') state.editingSubId = null;
@@ -3834,6 +5320,13 @@
         const resolver = state.updateConfirmResolver;
         state.updateConfirmResolver = null;
         resolver(false);
+      }
+      if (id === 'cinema-detail-modal') {
+        state.cinemaDetail = null;
+        state.cinemaDetailParentSeriesId = '';
+      }
+      if (id === 'cinema-player-modal') {
+        return teardownCinemaPlayer();
       }
     }
     function esc(s) {
@@ -4011,6 +5504,7 @@
         case 'auditEdu': renderAuditEducation(false); break;
         case 'orgRecs': loadOrganizeRecords(true); break;
         case 'embyItems': loadEmbyItems(true); break;
+        case 'cinemaItems': loadCinemaLibrary(true); break;
       }
     }
 
@@ -4050,7 +5544,9 @@
         throw err;
       }
       if (!res.ok || (payload && payload.code && payload.code !== 0)) {
-        throw new Error((payload && payload.message) ? payload.message : `HTTP ${res.status}`);
+        const err = new Error((payload && payload.message) ? payload.message : `HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
       }
       const hDot = document.getElementById('health-dot');
       if (hDot && hDot.classList.contains('offline')) {
@@ -4083,6 +5579,7 @@
 
     function switchTab(tab) {
       if (tab !== 'ai') stopEmbyAuditPoll();
+      if (tab !== 'cinema') stopCinemaScanPoll();
       if (tab !== 'config' && !state.updateApplying) stopUpdatePoll();
       state.activeTab = tab;
       document.querySelectorAll('#side-links .rp-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -4118,6 +5615,7 @@
           else if (state.mteamSub === 'torrents') { loadBrushStats(); loadBrushTorrents(true); }
           break;
         case 'qb': loadQBTab(); break;
+        case 'cinema': loadCinemaTab(); break;
         case 'subscribe': loadSubscribeTab(); break;
         case 'emby': loadEmbyTab(); break;
         case 'ai': loadAITab(); break;
@@ -4128,7 +5626,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.2.1';
+        const ver = h.version || 'v1.3.0';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -4198,13 +5696,27 @@
           document.getElementById('dock-qb').textContent = '离线';
         }
         const embyMetaEl = document.getElementById('stat-emby-meta');
+        const embyTitleEl = document.getElementById('stat-emby-title');
+        const isBuiltinMediaMode = Boolean(
+          (d.emby && d.emby.mode === 'builtin') ||
+          ((!d.emby || d.emby.enabled === false) && d.media && d.media.enabled)
+        );
         if (d.emby && d.emby.connected && d.emby.counts) {
           const c = d.emby.counts;
+          if (embyTitleEl) embyTitleEl.textContent = 'Emby 媒体库';
           document.getElementById('stat-emby').textContent = `${c.MovieCount || 0} 影 · ${c.SeriesCount || 0} 剧`;
           embyMetaEl.textContent = `${c.EpisodeCount || 0} 集 · ${d.emby.library_count || 0} 个库`;
           embyMetaEl.title = embyMetaEl.textContent;
           document.getElementById('dock-emby').textContent = `${c.MovieCount || 0}影 · ${c.SeriesCount || 0}剧`;
+        } else if (isBuiltinMediaMode) {
+          const ms = (d.media && (d.media.stats || d.media)) || {};
+          if (embyTitleEl) embyTitleEl.textContent = 'VelaCinema (内置媒体中心)';
+          document.getElementById('stat-emby').textContent = `${ms.movie_count || 0} 影 · ${ms.series_count || 0} 剧`;
+          embyMetaEl.textContent = `VelaCinema (内置媒体中心) · ${ms.episode_count || 0} 集`;
+          embyMetaEl.title = embyMetaEl.textContent;
+          document.getElementById('dock-emby').textContent = '内置模式';
         } else {
+          if (embyTitleEl) embyTitleEl.textContent = 'Emby 媒体库';
           document.getElementById('stat-emby').textContent = '未连接';
           embyMetaEl.textContent = (d.emby && d.emby.error) ? d.emby.error : '请在系统配置填写 Emby';
           embyMetaEl.title = embyMetaEl.textContent;
@@ -4222,7 +5734,22 @@
         if (d.organizer) {
           document.getElementById('stat-org-meta').textContent = `入库 ${d.organizer.recent_success || 0} · 失败 ${d.organizer.recent_failed || 0} · AI ${d.organizer.recent_ai_used || 0}`;
         }
-        const names = { mteam: 'M-Team', brush: '刷流引擎', qb: 'qBittorrent', douban: '豆瓣同步', subscribe: '订阅中心', emby: 'Emby', organizer: '智能整理', ai: 'AI 识别' };
+        if (d.media && typeof d.media === 'object') {
+          const ms = d.media.stats || d.media;
+          const totalItems = Number(ms.movie_count || 0) + Number(ms.series_count || 0) + Number(ms.video_count || 0);
+          document.getElementById('nav-cinema-cnt').textContent = String(totalItems);
+          document.getElementById('dock-cinema').textContent = d.media.enabled === false
+            ? '已停用'
+            : `${ms.movie_count || 0}影 · ${ms.series_count || 0}剧`;
+        }
+        if (d.storage_guard && typeof d.storage_guard === 'object') {
+          renderStorageGuard(d.storage_guard);
+          if (d.storage_guard.last_report && (!state.storageLogs || state.storageLogs.length === 0)) {
+            renderStorageLogs([d.storage_guard.last_report]);
+          }
+          loadStorageLogs(true);
+        }
+        const names = { mteam: 'M-Team', brush: '刷流引擎', qb: 'qBittorrent', douban: '豆瓣同步', subscribe: '订阅中心', media: '内置影院', storage_guard: '磁盘守卫', emby: 'Emby', organizer: '智能整理', ai: 'AI 识别' };
         const mods = d.modules || {};
         const orgAutoOn = !!(d.organizer && d.organizer.qb_auto_organize);
         document.getElementById('quick-toggle-brush').setAttribute('aria-pressed', mods.brush ? 'true' : 'false');
@@ -5130,7 +6657,7 @@
     function proxyPosterSrc(url) {
       if (!url) return '';
       const base = `/api/v1/poster?url=${encodeURIComponent(url)}`;
-      return state.apiKey ? `${base}?apikey=${encodeURIComponent(state.apiKey)}` : base;
+      return state.apiKey ? `${base}&apikey=${encodeURIComponent(state.apiKey)}` : base;
     }
     function handlePosterImgError(img) {
       if (img && img.classList) img.classList.add('is-broken');
@@ -8156,6 +9683,44 @@
       setC('cfg-org-sec', c.organizer?.enable_secondary_category); setC('cfg-org-qbsync', c.organizer?.qb_completed_sync_enabled); setC('cfg-org-dryrun', c.organizer?.dry_run);
       setC('cfg-br-enabled', c.brush?.enabled); setC('cfg-br-protect', c.brush?.protect_subscribed); setV('cfg-br-interval', c.brush?.remove_check_interval_sec);
       setC('cfg-ar-enabled', c.auto_remove?.enabled); setV('cfg-ar-interval', c.auto_remove?.interval_sec);
+      // Built-in Media Center (VelaCinema)
+      const mc = c.media || {};
+      setC('cfg-media-enabled', c.media ? mc.enabled !== false : true);
+      setV('cfg-media-scan-min', mc.scan_interval_minutes ?? 60);
+      setC('cfg-media-writenfo', c.media ? mc.write_nfo !== false : true);
+      setV('cfg-media-art-mb', mc.artwork_cache_max_mb ?? 1024);
+      setC('cfg-media-webdav-enabled', c.media ? mc.webdav_enabled !== false : true);
+      setV('cfg-media-webdav-user', mc.webdav_username || '');
+      setV('cfg-media-webdav-pass', mc.webdav_password || '');
+      setC('cfg-media-webdav-anon', !!mc.webdav_allow_anonymous);
+      setV('cfg-media-ffmpeg', mc.ffmpeg_path || '');
+      setV('cfg-media-ffprobe', mc.ffprobe_path || '');
+      setC('cfg-media-transcode', c.media ? mc.enable_transcode !== false : true);
+      setV('cfg-media-max-sessions', mc.max_transcode_sessions ?? 2);
+      setV('cfg-media-watched-pct', mc.watched_threshold_pct ?? 90);
+      // Disk Space Guard (>96%)
+      const sg = c.storage_guard || {};
+      setC('cfg-sg-enabled', c.storage_guard ? sg.enabled !== false : true);
+      setV('cfg-sg-interval', sg.check_interval_minutes ?? 10);
+      setV('cfg-sg-trigger', sg.trigger_percent ?? 96);
+      setV('cfg-sg-target', sg.target_percent ?? 90);
+      setV('cfg-sg-warn', sg.warn_percent ?? 90);
+      setC('cfg-sg-dryrun', !!sg.dry_run);
+      setC('cfg-sg-caches', c.storage_guard ? sg.clean_caches !== false : true);
+      setC('cfg-sg-quarantine', c.storage_guard ? sg.clean_quarantine !== false : true);
+      setV('cfg-sg-qdays', sg.quarantine_retain_days ?? 7);
+      setC('cfg-sg-brush', c.storage_guard ? sg.clean_brush_torrents !== false : true);
+      setC('cfg-sg-dups', c.storage_guard ? sg.clean_duplicate_versions !== false : true);
+      setC('cfg-sg-watched', c.storage_guard ? sg.clean_watched_media !== false : true);
+      setC('cfg-sg-unwatched', !!sg.clean_old_unwatched_media);
+      setV('cfg-sg-wdays', sg.min_watched_age_days ?? 7);
+      setV('cfg-sg-udays', sg.min_unwatched_age_days ?? 30);
+      setC('cfg-sg-protect', c.storage_guard ? sg.protect_favorites !== false : true);
+      setV('cfg-sg-paths', (sg.watch_paths || []).join('\n'));
+    }
+
+    function parseWatchPathsInput(v) {
+      return String(v || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
     }
 
     function collectConfigFromForm() {
@@ -8176,6 +9741,40 @@
       c.organizer = Object.assign(c.organizer || {}, { transfer_mode: getV('cfg-org-mode'), movie_path: getV('cfg-org-movie'), tv_path: getV('cfg-org-tv'), anime_path: getV('cfg-org-anime'), education_path: getV('cfg-org-education'), unknown_path: getV('cfg-org-unknown'), min_file_size_mb: getI('cfg-org-minmb'), enable_secondary_category: getC('cfg-org-sec'), qb_completed_sync_enabled: getC('cfg-org-qbsync'), dry_run: getC('cfg-org-dryrun') });
       c.brush = Object.assign(c.brush || {}, { enabled: getC('cfg-br-enabled'), protect_subscribed: getC('cfg-br-protect'), remove_check_interval_sec: getI('cfg-br-interval') });
       c.auto_remove = Object.assign(c.auto_remove || {}, { enabled: getC('cfg-ar-enabled'), interval_sec: getI('cfg-ar-interval') });
+      c.media = Object.assign(c.media || {}, {
+        enabled: getC('cfg-media-enabled'),
+        scan_interval_minutes: getI('cfg-media-scan-min'),
+        write_nfo: getC('cfg-media-writenfo'),
+        artwork_cache_max_mb: getI('cfg-media-art-mb'),
+        webdav_enabled: getC('cfg-media-webdav-enabled'),
+        webdav_username: getV('cfg-media-webdav-user'),
+        webdav_password: getV('cfg-media-webdav-pass'),
+        webdav_allow_anonymous: getC('cfg-media-webdav-anon'),
+        ffmpeg_path: getV('cfg-media-ffmpeg'),
+        ffprobe_path: getV('cfg-media-ffprobe'),
+        enable_transcode: getC('cfg-media-transcode'),
+        max_transcode_sessions: getI('cfg-media-max-sessions'),
+        watched_threshold_pct: getI('cfg-media-watched-pct')
+      });
+      c.storage_guard = Object.assign(c.storage_guard || {}, {
+        enabled: getC('cfg-sg-enabled'),
+        check_interval_minutes: getI('cfg-sg-interval'),
+        trigger_percent: getN('cfg-sg-trigger'),
+        target_percent: getN('cfg-sg-target'),
+        warn_percent: getN('cfg-sg-warn'),
+        dry_run: getC('cfg-sg-dryrun'),
+        clean_caches: getC('cfg-sg-caches'),
+        clean_quarantine: getC('cfg-sg-quarantine'),
+        quarantine_retain_days: getI('cfg-sg-qdays'),
+        clean_brush_torrents: getC('cfg-sg-brush'),
+        clean_duplicate_versions: getC('cfg-sg-dups'),
+        clean_watched_media: getC('cfg-sg-watched'),
+        clean_old_unwatched_media: getC('cfg-sg-unwatched'),
+        min_watched_age_days: getI('cfg-sg-wdays'),
+        min_unwatched_age_days: getI('cfg-sg-udays'),
+        protect_favorites: getC('cfg-sg-protect'),
+        watch_paths: parseWatchPathsInput(getV('cfg-sg-paths'))
+      });
       return c;
     }
 
@@ -8321,7 +9920,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.2.1';
+      const curVer = snap.current_version || 'v1.3.0';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -8743,7 +10342,2127 @@
       }
     }
 
+    // =========================================================================
+    // Disk Space Guard (>96% Auto-Cleanup & Circuit Breaker)
+    // =========================================================================
+    function openStorageSettings() {
+      switchTab('config');
+      switchCfgPanel('storage');
+    }
+    function openMediaSettings() {
+      switchTab('config');
+      switchCfgPanel('media');
+    }
+    function storageTierLabel(tier, cat) {
+      const map = {
+        cache: 'T1 临时缓存',
+        quarantine: 'T1 过期隔离区',
+        brush: 'T2 刷流种子',
+        duplicate: 'T3 低画质重复版本',
+        watched: 'T4 已看老旧影视',
+        unwatched: 'T5 长期未看影视'
+      };
+      return map[cat] || (`Tier ${tier || 1}`);
+    }
+    function storageActionBadge(action) {
+      const m = {
+        deleted: { cls: 'ok', text: '已清理' },
+        would_delete: { cls: 'accent', text: '预计清理' },
+        skipped_hardlink: { cls: 'warn', text: '跳过(硬链接做种中)' },
+        skipped_protected: { cls: 'iris', text: '跳过(锁定/收藏保护)' },
+        skipped_active: { cls: 'warn', text: '跳过(正在播放)' },
+        error: { cls: 'err', text: '失败' }
+      }[action] || { cls: '', text: action || '-' };
+      return `<span class="rp-tag ${m.cls}">${esc(m.text)}</span>`;
+    }
+
+    function renderStorageGuard(sg) {
+      if (!sg || typeof sg !== 'object') return;
+      state.storageGuard = sg;
+      const trig = Number(sg.trigger_percent || 96);
+      const tgt = Number(sg.target_percent || 90);
+      const warn = Number(sg.warn_percent || 90);
+
+      const pill = document.getElementById('storage-status-pill');
+      if (pill) {
+        if (!sg.enabled) {
+          pill.className = 'rp-tag';
+          pill.innerHTML = '<span class="rp-tag-dot"></span>已停用';
+        } else if (sg.any_circuit_open) {
+          pill.className = 'rp-tag err vc-pulse';
+          pill.innerHTML = '<span class="rp-tag-dot"></span>熔断保护中';
+        } else if (sg.running) {
+          pill.className = 'rp-tag accent';
+          pill.innerHTML = '<span class="rp-tag-dot"></span>清理执行中';
+        } else {
+          pill.className = 'rp-tag ok';
+          pill.innerHTML = '<span class="rp-tag-dot"></span>监控中';
+        }
+      }
+      const dryPill = document.getElementById('storage-dryrun-mode-pill');
+      if (dryPill) {
+        const isGlobalDry = sg.dry_run !== undefined
+          ? !!sg.dry_run
+          : !!(state.configObj && state.configObj.storage_guard && state.configObj.storage_guard.dry_run);
+        dryPill.style.display = isGlobalDry ? 'inline-flex' : 'none';
+      }
+      const thrEl = document.getElementById('storage-threshold-pill');
+      if (thrEl) thrEl.textContent = `>${trig}% 自动释放至 ${tgt}%`;
+      const freedEl = document.getElementById('storage-freed-total');
+      if (freedEl) freedEl.textContent = fmtBytes(sg.total_freed_all_time || 0);
+
+      const mountsEl = document.getElementById('storage-mounts-list');
+      if (!mountsEl) return;
+      const mounts = Array.isArray(sg.mounts) ? sg.mounts : [];
+      if (mounts.length === 0) {
+        mountsEl.innerHTML = '<div class="rp-label">尚未发现可监控挂载点，可在「配置策略」中手动填写监控路径</div>';
+        return;
+      }
+      mountsEl.innerHTML = mounts.map(m => {
+        const pct = Math.max(0, Math.min(100, Number(m.used_percent || 0)));
+        const mTrig = Math.max(50, Math.min(99.5, Number(m.trigger_percent || trig)));
+        const mWarn = Number(m.warn_percent || warn);
+        const st = m.status === 'critical' || pct > mTrig ? 'crit' : ((m.status === 'warn' || pct >= mWarn) ? 'warn' : 'ok');
+        const pctText = (pct > mTrig && Number(pct.toFixed(1)) <= mTrig) ? pct.toFixed(2) : pct.toFixed(1);
+        const subpaths = Array.isArray(m.managed_paths) && m.managed_paths.length > 0
+          ? m.managed_paths.join(' · ')
+          : m.mount_point;
+        const cbPill = m.circuit_open
+          ? '<span class="rp-tag err vc-pulse">熔断保护中 · 暂停入库/刷流</span>'
+          : (st === 'crit' ? '<span class="rp-tag err">超过阈值</span>' : (st === 'warn' ? '<span class="rp-tag warn">接近预警</span>' : '<span class="rp-tag ok">健康</span>'));
+        return `<div class="vc-sg-mount ${st}">
+          <div class="vc-sg-mount-head">
+            <div class="rp-cluster" style="gap:6px;min-width:0;">
+              <strong class="rp-mono" style="font-size:13px;">${esc(m.mount_point || '/')}</strong>
+              ${cbPill}
+            </div>
+            <span class="vc-sg-pct ${st}">${pctText}%</span>
+          </div>
+          <div class="vc-sg-bar" title="已用 ${pctText}% · 自动清理阈值 ${mTrig}%">
+            <div class="vc-sg-fill ${st}" style="width:${pct.toFixed(1)}%;"></div>
+            <div class="vc-sg-marker" style="left:${mTrig.toFixed(1)}%;" data-pct="${mTrig}%"></div>
+          </div>
+          <div class="rp-row" style="min-height:0;font-size:11.5px;color:var(--rp-subtle);">
+            <span class="rp-mono">${fmtBytes(m.used_bytes)} / ${fmtBytes(m.total_bytes)} (剩余 ${fmtBytes(m.free_bytes)})</span>
+          </div>
+          <div class="rp-label rp-truncate" title="${esc(subpaths)}">托管路径: ${esc(subpaths)}</div>
+        </div>`;
+      }).join('');
+    }
+
+    function renderStorageLogs(logs) {
+      state.storageLogs = Array.isArray(logs) ? logs : [];
+      const box = document.getElementById('storage-logs-list');
+      if (!box) return;
+      if (state.storageLogs.length === 0) {
+        box.innerHTML = `<div class="rp-row" style="min-height:0;"><span class="rp-label">暂无历史清理记录</span><button class="rp-btn sm quiet" onclick="loadStorageLogs(false)">刷新记录</button></div>`;
+        return;
+      }
+      const rows = state.storageLogs.slice(0, 5).map(r => {
+        const modeTag = r.dry_run ? '<span class="rp-tag iris">演练</span>' : '<span class="rp-tag ok">实删</span>';
+        const cbTag = r.circuit_triggered ? '<span class="rp-tag err">触发熔断</span>' : '';
+        const items = Array.isArray(r.items) ? r.items : [];
+        const matchedCount = r.dry_run
+          ? (Number(r.would_delete_count || 0) || items.filter(i => i.action === 'would_delete').length)
+          : Number(r.deleted_count || 0);
+        return `<div class="vc-sg-log-row">
+          <div class="rp-cluster" style="gap:6px;">
+            <span class="rp-mono rp-label">${fmtTime(r.finished_at || r.started_at)}</span>
+            ${modeTag}${cbTag}
+            <span class="rp-tag">${esc(r.trigger || 'auto')}</span>
+            <span>${esc(r.summary || `释放 ${fmtBytes(r.total_freed_bytes || 0)}`)}</span>
+          </div>
+          <div class="rp-cluster" style="gap:8px;">
+            <strong class="rp-mono vc-sg-freed">${fmtBytes(r.total_freed_bytes || 0)}</strong>
+            <span class="rp-label">${r.dry_run ? '预计' : '删'} ${matchedCount} / 跳 ${r.skipped_count || 0}</span>
+          </div>
+        </div>`;
+      }).join('');
+      box.innerHTML = `<div class="rp-row" style="min-height:0;"><span class="rp-label">最近清理审计日志</span><button class="rp-btn sm quiet" onclick="loadStorageLogs(false)">刷新日志</button></div>${rows}`;
+    }
+
+    async function loadStorageGuard() {
+      try {
+        const sg = await api('/api/v1/storage/status');
+        if (sg && typeof sg === 'object') {
+          renderStorageGuard(sg);
+          if (sg.last_report && state.storageLogs.length === 0) {
+            renderStorageLogs([sg.last_report]);
+          }
+        }
+      } catch (e) { reportErr('获取磁盘守卫状态失败', e); }
+    }
+
+    async function loadStorageLogs(silent) {
+      try {
+        const res = await api('/api/v1/storage/logs?limit=8');
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        if (list.length > 0 || !state.storageGuard || !state.storageGuard.last_report) {
+          renderStorageLogs(list);
+        }
+      } catch (e) {
+        if (!silent) reportErr('加载清理日志失败', e);
+      }
+    }
+
+    function closeStorageDryRunBox() {
+      const box = document.getElementById('storage-dryrun-box');
+      if (box) box.style.display = 'none';
+    }
+
+    function renderStorageDryRunBox(report) {
+      const box = document.getElementById('storage-dryrun-box');
+      if (!box || !report) return;
+      const items = Array.isArray(report.items) ? report.items : [];
+      const title = report.dry_run ? '磁盘清理演练预览 (Dry-Run · 未删除任何文件)' : '磁盘空间清理执行报告';
+      const reclaimable = Number(report.total_freed_bytes || 0);
+      const matchedCount = report.dry_run
+        ? (Number(report.would_delete_count || 0) || items.filter(i => i.action === 'would_delete').length)
+        : Number(report.deleted_count || 0);
+      const itemRows = items.length > 0
+        ? items.slice(0, 30).map(it => `<div class="vc-sg-item-row">
+            <div style="min-width:0;flex:1;">
+              <div class="rp-cluster" style="gap:6px;">
+                <span class="rp-tag">${esc(storageTierLabel(it.tier, it.category))}</span>
+                ${storageActionBadge(it.action)}
+                <strong class="rp-truncate">${esc(it.title || it.path)}</strong>
+              </div>
+              <div class="rp-label rp-mono rp-truncate" title="${esc(it.path || '')}">${esc(it.path || '')}${it.reason ? ' · ' + esc(it.reason) : ''}</div>
+            </div>
+            <strong class="rp-mono" style="white-space:nowrap;">${fmtBytes(it.reclaimable_bytes || it.size_bytes || 0)}</strong>
+          </div>`).join('')
+        : '<div class="rp-label">当前没有需要释放的候选文件，磁盘空间处于安全区间。</div>';
+      const truncNotice = items.length > 30
+        ? `<div class="rp-label" style="text-align:center;padding-top:4px;">仅展示前 30 项，共 ${items.length} 项</div>`
+        : '';
+      const execBtn = (report.dry_run && reclaimable > 0)
+        ? '<button class="rp-btn sm notice" onclick="runStorageCleanup(false)">确认执行清理</button>'
+        : '';
+      box.style.display = 'flex';
+      box.innerHTML = `<div class="rp-row" style="min-height:0;">
+          <div class="rp-cluster" style="gap:8px;">
+            <strong style="font-size:13.5px;">${esc(title)}</strong>
+            <span class="rp-tag ${report.dry_run ? 'iris' : 'ok'}">${report.dry_run ? '预计可释放' : '本次已释放'} ${fmtBytes(reclaimable)}</span>
+            <span class="rp-label">命中 ${matchedCount} 项 · 跳过 ${report.skipped_count || 0} 项${report.error_count ? ` · 异常 ${report.error_count}` : ''}</span>
+          </div>
+          <div class="rp-cluster">
+            ${execBtn}
+            <button class="rp-btn sm quiet" onclick="closeStorageDryRunBox()">收起</button>
+          </div>
+        </div>
+        ${report.summary ? `<div class="rp-label">${esc(report.summary)}</div>` : ''}
+        <div class="vc-sg-item-list">${itemRows}</div>${truncNotice}`;
+    }
+
+    async function runStorageCleanup(dryRun) {
+      if (state.storageRunning) return;
+      if (!dryRun && !confirm('确定立即执行磁盘分级清理？将按安全阶梯（缓存 → 过期隔离区 → 刷流 → 低画质重复版 → 老旧已看影视）释放空间，并自动保护硬链接与🛡️锁定影片。')) {
+        return;
+      }
+      state.storageRunning = true;
+      const drBtn = document.getElementById('storage-dryrun-btn');
+      const clBtn = document.getElementById('storage-clean-btn');
+      if (drBtn) drBtn.disabled = true;
+      if (clBtn) clBtn.disabled = true;
+      try {
+        const report = await api('/api/v1/storage/cleanup', {
+          method: 'POST',
+          body: { dry_run: !!dryRun, force: true }
+        });
+        if (report) {
+          renderStorageDryRunBox(report);
+          toast(dryRun
+            ? `演练完成：预计可释放 ${fmtBytes(report.total_freed_bytes || 0)}`
+            : `空间清理完成：已释放 ${fmtBytes(report.total_freed_bytes || 0)}`,
+            report.circuit_triggered ? 'warn' : 'ok');
+          if (!dryRun) {
+            loadStorageGuard();
+          }
+          loadStorageLogs(true);
+        }
+      } catch (e) {
+        reportErr(dryRun ? '演练预览失败' : '清理空间失败', e);
+      } finally {
+        state.storageRunning = false;
+        if (drBtn) drBtn.disabled = false;
+        if (clBtn) clBtn.disabled = false;
+      }
+    }
+
+    // =========================================================================
+    // VelaCinema Built-in Media Center (Hub / Library / Collections / Connect)
+    // =========================================================================
+    function cinemaArtworkUrl(itemId, kind, size) {
+      if (!itemId) return '';
+      const p = new URLSearchParams();
+      if (size) p.set('size', size);
+      if (state.apiKey) p.set('apikey', state.apiKey);
+      const qs = p.toString();
+      return `/api/v1/media/artwork/${encodeURIComponent(itemId)}/${encodeURIComponent(kind || 'poster')}${qs ? '?' + qs : ''}`;
+    }
+    function cinemaFormatRuntime(ms) {
+      const m = Math.round(Number(ms || 0) / 60000);
+      if (m <= 0) return '';
+      if (m < 60) return `${m} 分钟`;
+      const h = Math.floor(m / 60), rm = m % 60;
+      return rm > 0 ? `${h} 小时 ${rm} 分` : `${h} 小时`;
+    }
+    function cinemaFormatClock(sec) {
+      sec = Math.max(0, Math.floor(Number(sec || 0)));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      const pad = n => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+    }
+    function cinemaItemTypeLabel(t) {
+      return { movie: '电影', series: '剧集', season: '季', episode: '单集', video: '视频' }[t] || (t || '媒体');
+    }
+
+    async function loadCinemaTab() {
+      loadCinemaProfiles();
+      if (state.cinemaSub === 'home') {
+        await loadCinemaHub();
+      } else if (state.cinemaSub === 'library') {
+        await Promise.all([loadCinemaLibraries(), loadCinemaLibrary(true)]);
+      } else if (state.cinemaSub === 'collections') {
+        await loadCinemaCollections();
+      } else if (state.cinemaSub === 'connect') {
+        await loadCinemaConnect();
+      }
+    }
+
+    function switchCinemaSub(sub, btn) {
+      state.cinemaSub = sub;
+      if (!btn) {
+        btn = document.querySelector(`#cinema-sub-seg .rp-seg-btn[data-cinema-sub="${sub}"]`);
+      }
+      if (btn) {
+        const seg = btn.closest('.rp-seg');
+        if (seg) {
+          seg.querySelectorAll('.rp-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+          syncSegmented(seg);
+        }
+      }
+      ['home', 'library', 'collections', 'connect'].forEach(p => {
+        const el = document.getElementById('cinema-pane-' + p);
+        if (el) el.style.display = p === sub ? 'flex' : 'none';
+      });
+      if (sub === 'home') loadCinemaHub();
+      else if (sub === 'library') { loadCinemaLibraries(); loadCinemaLibrary(false); }
+      else if (sub === 'collections') loadCinemaCollections();
+      else if (sub === 'connect') loadCinemaConnect();
+    }
+
+    async function loadCinemaProfiles() {
+      try {
+        const res = await api('/api/v1/media/profiles');
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        if (list.length > 0) {
+          state.cinemaProfiles = list;
+          if (!list.some(p => p.id === state.cinemaProfileId)) {
+            state.cinemaProfileId = list[0].id;
+            localStorage.setItem('velabox_cinema_profile', state.cinemaProfileId);
+          }
+          renderCinemaProfileSelect();
+        }
+      } catch (_) {}
+    }
+
+    function renderCinemaProfileSelect() {
+      const sel = document.getElementById('cinema-profile-select');
+      const profiles = state.cinemaProfiles.length > 0
+        ? state.cinemaProfiles
+        : [{ id: 'default', name: '家庭默认', is_kids: false }];
+      if (sel) {
+        sel.innerHTML = profiles.map(p => `<option value="${esc(p.id)}" ${p.id === state.cinemaProfileId ? 'selected' : ''}>${esc(p.name)}${p.is_kids ? ' (儿童)' : ''}</option>`).join('');
+        sel.value = state.cinemaProfileId;
+      }
+      const listEl = document.getElementById('cinema-profile-list');
+      if (listEl) {
+        listEl.innerHTML = profiles.map(p => `<div class="rp-row" style="min-height:0;padding:6px 8px;border-radius:var(--rp-r-md);background:var(--rp-base);">
+          <div class="rp-cluster" style="gap:6px;">
+            <strong>${esc(p.name)}</strong>
+            ${p.is_kids ? '<span class="rp-tag accent">儿童档案</span>' : ''}
+            ${p.id === state.cinemaProfileId ? '<span class="rp-tag ok">当前使用</span>' : ''}
+          </div>
+          ${p.id !== 'default' ? `<button class="rp-btn sm quiet" onclick="deleteCinemaProfile('${esc(p.id)}')">删除</button>` : '<span class="rp-label">默认</span>'}
+        </div>`).join('');
+      }
+    }
+
+    function switchCinemaProfile() {
+      const sel = document.getElementById('cinema-profile-select');
+      if (!sel) return;
+      state.cinemaProfileId = sel.value || 'default';
+      localStorage.setItem('velabox_cinema_profile', state.cinemaProfileId);
+      renderCinemaProfileSelect();
+      loadCinemaTab();
+    }
+
+    async function saveCinemaProfile() {
+      const name = document.getElementById('cinema-profile-name').value.trim();
+      if (!name) return toast('请输入档案名称', 'warn');
+      const is_kids = document.getElementById('cinema-profile-kids').checked;
+      try {
+        const created = await api('/api/v1/media/profiles', { method: 'POST', body: { name, is_kids } });
+        toast(`已创建档案「${name}」`);
+        closeModal('cinema-profile-modal');
+        await loadCinemaProfiles();
+        if (created && created.id) {
+          state.cinemaProfileId = created.id;
+          localStorage.setItem('velabox_cinema_profile', state.cinemaProfileId);
+          renderCinemaProfileSelect();
+          loadCinemaTab();
+        }
+      } catch (e) { reportErr('创建档案失败', e); }
+    }
+
+    async function deleteCinemaProfile(id) {
+      if (!id || id === 'default') return;
+      if (!confirm('确定删除该家庭观影档案及其独立观看进度？')) return;
+      try {
+        await api(`/api/v1/media/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast('已删除档案');
+        if (state.cinemaProfileId === id) {
+          state.cinemaProfileId = 'default';
+          localStorage.setItem('velabox_cinema_profile', 'default');
+        }
+        await loadCinemaProfiles();
+        loadCinemaTab();
+      } catch (e) { reportErr('删除档案失败', e); }
+    }
+
+    async function loadCinemaHub() {
+      const seq = nextReqSeq('cinemaHub');
+      try {
+        const hub = (await api(`/api/v1/media/hub?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`)) || {};
+        if (!isLatestReq('cinemaHub', seq)) return;
+        renderCinemaHub(hub);
+      } catch (e) {
+        if (!isLatestReq('cinemaHub', seq)) return;
+        reportErr('加载媒体中心失败', e);
+      }
+    }
+
+    function renderCinemaHub(hub) {
+      state.cinemaHub = hub || {};
+      const st = hub.stats || {};
+      const totalItems = Number(st.movie_count || 0) + Number(st.series_count || 0) + Number(st.video_count || 0);
+      const mediaDisabled = hub.enabled === false || hub.media_enabled === false;
+      const statsEl = document.getElementById('cinema-stats-line');
+      if (statsEl) {
+        statsEl.textContent = mediaDisabled
+          ? '内置媒体中心已停用'
+          : `${st.movie_count || 0} 电影 · ${st.series_count || 0} 剧集 (${st.episode_count || 0} 集) · ${fmtBytes(st.total_bytes || 0)}`;
+      }
+      document.getElementById('nav-cinema-cnt').textContent = String(totalItems);
+      document.getElementById('dock-cinema').textContent = mediaDisabled
+        ? '已停用'
+        : `${st.movie_count || 0}影 · ${st.series_count || 0}剧`;
+
+      if (hub.capabilities) {
+        state.cinemaCapabilities = hub.capabilities;
+        const capPill = document.getElementById('cinema-cap-pill');
+        if (capPill) {
+          capPill.className = hub.capabilities.ffmpeg_available ? 'rp-tag ok' : 'rp-tag accent';
+          capPill.textContent = hub.capabilities.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+        }
+      }
+      if (hub.scan_status) {
+        renderCinemaScanBanner(hub.scan_status);
+        if (hub.scan_status.running) startCinemaScanPoll();
+      }
+      if (hub.profile && hub.profile.id && state.cinemaProfiles.length === 0) {
+        state.cinemaProfiles = [hub.profile];
+        renderCinemaProfileSelect();
+      }
+      if (Array.isArray(hub.collections)) {
+        state.cinemaCollections = hub.collections;
+        renderCinemaCollections(hub.collections);
+      }
+
+      const heroItems = Array.isArray(hub.hero) ? hub.hero : [];
+      const cw = Array.isArray(hub.continue_watching) ? hub.continue_watching : [];
+      const nu = Array.isArray(hub.next_up) ? hub.next_up : [];
+      const recent = Array.isArray(hub.recently_added) ? hub.recently_added : [];
+      const topRated = Array.isArray(hub.top_rated) ? hub.top_rated : [];
+      const wl = Array.isArray(hub.watchlist) ? hub.watchlist : [];
+
+      const cwSec = document.getElementById('cinema-continue-section');
+      const cwRow = document.getElementById('cinema-continue-row');
+      const cwCnt = document.getElementById('cinema-continue-cnt');
+      const nuSec = document.getElementById('cinema-nextup-section');
+      const nuRow = document.getElementById('cinema-nextup-row');
+      const nuCnt = document.getElementById('cinema-nextup-cnt');
+      const recentSec = document.getElementById('cinema-recent-section');
+      const recentEl = document.getElementById('cinema-recent-grid');
+      const topSec = document.getElementById('cinema-toprated-section');
+      const topEl = document.getElementById('cinema-toprated-grid');
+      const wlSec = document.getElementById('cinema-watchlist-section');
+      const wlEl = document.getElementById('cinema-watchlist-grid');
+      const heroWrap = document.getElementById('cinema-hero-wrap');
+
+      if (mediaDisabled) {
+        state.cinemaHeroItems = [];
+        if (heroWrap) {
+          heroWrap.innerHTML = `<div class="rp-card"><div class="rp-empty">
+            <strong>VelaCinema 内置媒体中心已停用</strong>
+            <div class="rp-label" style="margin-bottom:12px;">当前配置已关闭 <code class="rp-mono">media.enabled</code>，前往系统配置开启后即可使用海报墙、网页影院与 WebDAV 原盘直连。</div>
+            <div class="rp-cluster" style="justify-content:center;"><button class="rp-btn accent" onclick="openMediaSettings()">前往开启内置媒体中心</button></div>
+          </div></div>`;
+        }
+        [cwSec, nuSec, recentSec, topSec, wlSec].forEach(el => { if (el) el.style.display = 'none'; });
+        return;
+      }
+
+      const isLibraryEmpty = totalItems === 0 && heroItems.length === 0 && cw.length === 0 && nu.length === 0 && recent.length === 0;
+      if (isLibraryEmpty) {
+        state.cinemaHeroItems = [];
+        if (heroWrap) {
+          heroWrap.innerHTML = `<div class="rp-card"><div class="rp-empty">
+            <strong>欢迎来到 VelaCinema 私人家庭影院</strong>
+            <div class="rp-label" style="margin-bottom:14px;">媒体库尚无已索引影片。立即扫描 NAS 本地目录，即可构建海报墙、开启网页影院与 Infuse/VidHub/Kodi WebDAV 原盘直连。</div>
+            <div class="rp-cluster" style="justify-content:center;gap:8px;">
+              <button class="rp-btn" onclick="triggerMediaScan(false)">扫描媒体库</button>
+              <button class="rp-btn accent" onclick="triggerMediaScan(true)">扫描并刮削 (TMDB)</button>
+              <button class="rp-btn quiet" onclick="openMediaSettings()">配置媒体目录</button>
+            </div>
+          </div></div>`;
+        }
+        [cwSec, nuSec, recentSec, topSec, wlSec].forEach(el => { if (el) el.style.display = 'none'; });
+        return;
+      }
+
+      // Hero Spotlight
+      state.cinemaHeroItems = heroItems;
+      if (state.cinemaHeroIdx >= state.cinemaHeroItems.length) state.cinemaHeroIdx = 0;
+      renderCinemaHero();
+
+      // Continue Watching
+      if (cwSec && cwRow) {
+        cwSec.style.display = cw.length > 0 ? 'flex' : 'none';
+        if (cwCnt) cwCnt.textContent = String(cw.length);
+        cwRow.innerHTML = cw.map(it => renderCinemaWideCard(it, 'continue')).join('');
+      }
+
+      // Next Up
+      if (nuSec && nuRow) {
+        nuSec.style.display = nu.length > 0 ? 'flex' : 'none';
+        if (nuCnt) nuCnt.textContent = String(nu.length);
+        nuRow.innerHTML = nu.map(it => renderCinemaWideCard(it, 'nextup')).join('');
+      }
+
+      // Recently Added
+      if (recentSec) recentSec.style.display = recent.length > 0 ? 'flex' : 'none';
+      if (recentEl) {
+        recentEl.innerHTML = recent.length > 0
+          ? recent.map(renderCinemaPosterCard).join('')
+          : '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无入库影片</strong>点击右上角「扫描媒体库」索引本地电影、剧集、动漫与教育目录</div>';
+      }
+
+      // Top Rated
+      if (topSec) topSec.style.display = topRated.length > 0 ? 'flex' : 'none';
+      if (topEl) {
+        topEl.innerHTML = topRated.length > 0
+          ? topRated.map(renderCinemaPosterCard).join('')
+          : '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无高分榜单</strong>点击「扫描并刮削」拉取 TMDB 评分与海报</div>';
+      }
+
+      // Watchlist & Favorites
+      if (wlSec) wlSec.style.display = wl.length > 0 ? 'flex' : 'none';
+      if (wlEl) {
+        wlEl.innerHTML = wl.length > 0
+          ? wl.map(renderCinemaPosterCard).join('')
+          : '<div class="rp-empty" style="grid-column:1/-1;"><strong>我的片单与收藏为空</strong>打开任意影片详情可一键收藏或加入片单</div>';
+      }
+    }
+
+    function renderCinemaHero() {
+      const wrap = document.getElementById('cinema-hero-wrap');
+      if (!wrap) return;
+      const items = state.cinemaHeroItems || [];
+      if (items.length === 0) {
+        wrap.innerHTML = `<div class="rp-card"><div class="rp-empty">
+          <strong>欢迎来到 VelaCinema 私人家庭影院</strong>
+          <div class="rp-label" style="margin-bottom:14px;">点击下方按钮扫描本地影视目录，即可自动构建家庭影院海报墙。</div>
+          <div class="rp-cluster" style="justify-content:center;gap:8px;">
+            <button class="rp-btn" onclick="triggerMediaScan(false)">扫描媒体库</button>
+            <button class="rp-btn accent" onclick="triggerMediaScan(true)">扫描并刮削 (TMDB)</button>
+            <button class="rp-btn quiet" onclick="openMediaSettings()">配置媒体目录</button>
+          </div>
+        </div></div>`;
+        return;
+      }
+      const idx = Math.max(0, Math.min(state.cinemaHeroIdx, items.length - 1));
+      const item = items[idx];
+      const bgUrl = cinemaArtworkUrl(item.id, 'backdrop', 'w1280');
+      const genres = Array.isArray(item.genres) ? item.genres.slice(0, 4) : [];
+      const inWl = !!(item.watch_state && item.watch_state.in_watchlist);
+      const navHtml = items.length > 1
+        ? `<div class="vc-hero-nav"><button type="button" class="vc-hero-arrow" onclick="cinemaHeroStep(-1)" title="上一部">‹</button><button type="button" class="vc-hero-arrow" onclick="cinemaHeroStep(1)" title="下一部">›</button></div>
+           <div class="vc-hero-dots">${items.map((_, i) => `<button type="button" class="vc-hero-dot ${i === idx ? 'active' : ''}" onclick="cinemaHeroGo(${i})" title="第 ${i + 1} 部"></button>`).join('')}</div>`
+        : '';
+      wrap.innerHTML = `<div class="vc-hero">
+        <img class="vc-hero-bg" src="${esc(bgUrl)}" alt="" onerror="this.style.display='none'" />
+        <div class="vc-hero-scrim"></div>
+        ${navHtml}
+        <div class="vc-hero-inner">
+          <div class="rp-cluster" style="gap:6px;">
+            <span class="vc-hero-chip teal">${esc(cinemaItemTypeLabel(item.item_type))}</span>
+            ${item.year ? `<span class="vc-hero-chip">${esc(item.year)}</span>` : ''}
+            ${Number(item.rating) > 0 ? `<span class="vc-hero-chip star">★ ${Number(item.rating).toFixed(1)}</span>` : ''}
+            ${item.resolution ? `<span class="vc-hero-chip">${esc(item.resolution)}</span>` : ''}
+            ${item.hdr_type ? `<span class="vc-hero-chip">${esc(item.hdr_type)}</span>` : ''}
+            ${genres.map(g => `<span class="vc-hero-chip">${esc(g)}</span>`).join('')}
+          </div>
+          <div class="vc-hero-title">${esc(item.title)}</div>
+          ${item.overview ? `<div class="vc-hero-overview">${esc(item.overview)}</div>` : ''}
+          <div class="rp-cluster" style="margin-top:4px;gap:8px;">
+            <button class="rp-btn accent" onclick="openCinemaPlayer('${esc(item.id)}')">▶ 立即播放</button>
+            <button class="rp-btn vc-hud-btn" onclick="openCinemaDetail('${esc(item.id)}')">查看详情</button>
+            <button class="rp-btn vc-hud-btn" onclick="toggleCinemaHeroWatchlist()">${inWl ? '✓ 已在片单' : '+ 加入片单'}</button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function cinemaHeroStep(delta) {
+      const n = state.cinemaHeroItems.length;
+      if (n <= 1) return;
+      state.cinemaHeroIdx = (state.cinemaHeroIdx + delta + n) % n;
+      renderCinemaHero();
+    }
+    function cinemaHeroGo(idx) {
+      if (idx >= 0 && idx < state.cinemaHeroItems.length) {
+        state.cinemaHeroIdx = idx;
+        renderCinemaHero();
+      }
+    }
+    async function toggleCinemaHeroWatchlist() {
+      const item = state.cinemaHeroItems[state.cinemaHeroIdx];
+      if (!item) return;
+      const ok = await toggleCinemaItemFlag(item.id, 'in_watchlist');
+      if (!ok) return;
+      renderCinemaHero();
+      if (state.activeTab === 'cinema' && state.cinemaSub === 'home') {
+        loadCinemaHub();
+      }
+    }
+
+    function renderCinemaWideCard(item, mode) {
+      const ws = item.watch_state || {};
+      const dur = Number(ws.duration_ms || item.runtime_ms || 0);
+      const pos = Number(ws.position_ms || 0);
+      const pct = dur > 0 ? Math.min(100, Math.max(0, Math.round((pos / dur) * 100))) : 0;
+      const remMin = dur > pos ? Math.max(1, Math.round((dur - pos) / 60000)) : 0;
+      const epTag = formatEpisodeTag(item.season_number, item.episode_number, 0);
+      const artKind = item.item_type === 'episode' ? 'still' : 'backdrop';
+      const imgUrl = cinemaArtworkUrl(item.id, artKind, 'w780');
+      const headline = item.series_title ? `${item.series_title}` : item.title;
+      const subline = mode === 'continue'
+        ? `${epTag ? epTag + ' · ' : ''}${remMin > 0 ? `剩余 ${remMin} 分钟` : `${pct}%`}`
+        : `${epTag ? epTag + ' · ' : ''}${item.title || '下一集'}`;
+      const [palA, palB] = posterPaletteFor(headline);
+      return `<div class="vc-wide-card" onclick="openCinemaPlayer('${esc(item.id)}')">
+        <div class="vc-wide-thumb" style="background:linear-gradient(135deg,${palA},${palB});">
+          <div class="vc-poster-fallback" style="padding:14px 12px;font-size:13px;"><span class="vc-poster-fallback-text">${esc(headline || '未命名')}${epTag ? ' · ' + esc(epTag) : ''}</span></div>
+          <img src="${esc(imgUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />
+          <div class="vc-badge-tl">
+            ${epTag ? `<span class="vc-badge-pill uhd">${esc(epTag)}</span>` : ''}
+            ${item.resolution ? `<span class="vc-badge-pill">${esc(item.resolution)}</span>` : ''}
+          </div>
+          <div class="vc-play-fab"><span class="vc-play-circle">▶</span></div>
+          ${pct > 0 ? `<div class="vc-prog-bar"><div class="vc-prog-fill" style="width:${pct}%;"></div></div>` : ''}
+        </div>
+        <div class="vc-wide-body">
+          <div class="vc-poster-title" title="${esc(headline)}">${esc(headline)}</div>
+          <div class="vc-poster-sub" title="${esc(subline)}">${esc(subline)}</div>
+        </div>
+      </div>`;
+    }
+
+    function renderCinemaPosterCard(item) {
+      const ws = item.watch_state || {};
+      const dur = Number(ws.duration_ms || item.runtime_ms || 0);
+      const pos = Number(ws.position_ms || 0);
+      const pct = (!ws.watched && dur > 0 && pos > 0) ? Math.min(99, Math.max(2, Math.round((pos / dur) * 100))) : 0;
+      const posterUrl = cinemaArtworkUrl(item.id, 'poster', 'w342');
+      const resCls = String(item.resolution || '').toUpperCase().includes('4K') || String(item.resolution || '').includes('2160') ? 'uhd' : '';
+      const subParts = [];
+      if (item.year) subParts.push(item.year);
+      if (item.item_type === 'series' && item.episode_count > 0) subParts.push(`${item.episode_count} 集`);
+      else subParts.push(cinemaItemTypeLabel(item.item_type));
+      const [palA, palB] = posterPaletteFor(item.title);
+      return `<div class="vc-poster-card" onclick="openCinemaDetail('${esc(item.id)}')">
+        <div class="vc-poster-art" style="background:linear-gradient(155deg,${palA},${palB});">
+          <div class="vc-poster-fallback"><span class="vc-poster-fallback-text">${esc(item.title || '未命名')}</span></div>
+          <img src="${esc(posterUrl)}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.display='none'" />
+          <div class="vc-badge-tl">
+            ${item.resolution ? `<span class="vc-badge-pill ${resCls}">${esc(item.resolution)}</span>` : ''}
+            ${item.hdr_type ? `<span class="vc-badge-pill hdr">${esc(item.hdr_type)}</span>` : ''}
+            ${Number(item.version_count || 0) > 1 ? `<span class="vc-badge-pill">${item.version_count}版</span>` : ''}
+          </div>
+          <div class="vc-badge-tr">
+            ${Number(item.rating) > 0 ? `<span class="vc-badge-pill star">★ ${Number(item.rating).toFixed(1)}</span>` : ''}
+            ${ws.watched ? '<span class="vc-badge-pill watched" title="已看完">✓</span>' : ''}
+            ${ws.keep_forever ? '<span class="vc-badge-pill lock" title="🛡️ 永不清理锁定">🛡️</span>' : ''}
+          </div>
+          <div class="vc-play-fab">
+            <button type="button" class="vc-play-circle" onclick="cinemaQuickPlay(event,'${esc(item.id)}')" title="立即播放">▶</button>
+          </div>
+          ${pct > 0 ? `<div class="vc-prog-bar"><div class="vc-prog-fill" style="width:${pct}%;"></div></div>` : ''}
+        </div>
+        <div class="vc-poster-meta">
+          <div class="vc-poster-title" title="${esc(item.title)}">${esc(item.title)}</div>
+          <div class="vc-poster-sub">${esc(subParts.join(' · '))}</div>
+        </div>
+      </div>`;
+    }
+
+    function cinemaQuickPlay(ev, itemId) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      openCinemaPlayer(itemId);
+    }
+
+    function debouncedCinemaSearch() {
+      if (state.cinemaSearchTimer) clearTimeout(state.cinemaSearchTimer);
+      state.cinemaSearchTimer = setTimeout(() => {
+        state.cinemaSearchTimer = null;
+        runCinemaSearchNow();
+      }, 280);
+    }
+
+    function runCinemaSearchNow() {
+      const q = (document.getElementById('cinema-search-input')?.value || '').trim();
+      if (q && state.cinemaSub !== 'library') {
+        switchCinemaSub('library');
+        return;
+      }
+      if (state.cinemaSub === 'library') {
+        loadCinemaLibrary(false);
+      } else {
+        loadCinemaHub();
+      }
+    }
+
+    async function loadCinemaLibraries() {
+      try {
+        const res = await api('/api/v1/media/libraries');
+        state.cinemaLibraries = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        renderCinemaLibraryPills();
+      } catch (_) {}
+    }
+
+    function renderCinemaLibraryPills() {
+      const el = document.getElementById('cinema-lib-pills');
+      if (!el) return;
+      const pills = [`<button type="button" class="vc-lib-pill ${state.cinemaActiveLib === '' ? 'active' : ''}" onclick="selectCinemaLibrary('')">全部媒体库</button>`];
+      for (const lib of state.cinemaLibraries) {
+        const cnt = Number(lib.item_count || 0);
+        pills.push(`<button type="button" class="vc-lib-pill ${state.cinemaActiveLib === lib.id ? 'active' : ''}" onclick="selectCinemaLibrary('${esc(lib.id)}')">${esc(lib.name)} <span style="opacity:0.75;">${cnt}</span></button>`);
+      }
+      el.innerHTML = pills.join('');
+    }
+
+    function selectCinemaLibrary(libId) {
+      state.cinemaActiveLib = libId || '';
+      renderCinemaLibraryPills();
+      loadCinemaLibrary(false);
+    }
+
+    function resetCinemaLibraryFilters() {
+      state.cinemaActiveLib = '';
+      setV('cinema-search-input', '');
+      setV('cinema-filter-type', '');
+      setV('cinema-filter-res', '');
+      setV('cinema-filter-watch', 'all');
+      setV('cinema-filter-sort', 'added_desc');
+      renderCinemaLibraryPills();
+      loadCinemaLibrary(false);
+    }
+
+    async function loadCinemaLibrary(keepPage = false) {
+      const seq = nextReqSeq('cinemaLibrary');
+      try {
+        const pg = getPager('cinemaItems');
+        if (!keepPage) pg.page = 1;
+        const p = new URLSearchParams({
+          profile_id: state.cinemaProfileId || 'default',
+          page: String(pg.page),
+          page_size: String(pg.pageSize)
+        });
+        if (state.cinemaActiveLib) p.set('library_id', state.cinemaActiveLib);
+        const q = (document.getElementById('cinema-search-input')?.value || '').trim();
+        const typeVal = document.getElementById('cinema-filter-type')?.value || '';
+        const resVal = document.getElementById('cinema-filter-res')?.value || '';
+        const watchVal = document.getElementById('cinema-filter-watch')?.value || 'all';
+        const sortVal = document.getElementById('cinema-filter-sort')?.value || 'added_desc';
+        if (q) p.set('q', q);
+        if (typeVal) p.set('item_type', typeVal);
+        if (resVal) p.set('resolution', resVal);
+        if (watchVal && watchVal !== 'all') p.set('watch_filter', watchVal);
+        if (sortVal) p.set('sort', sortVal);
+
+        const res = await api('/api/v1/media/items?' + p.toString());
+        if (!isLatestReq('cinemaLibrary', seq)) return;
+        const paged = extractPaged(res, pg.page, pg.pageSize);
+        pg.page = paged.page;
+        pg.pageSize = paged.pageSize;
+        pg.total = paged.total;
+        pg.totalPages = paged.totalPages;
+        state.cinemaLibraryItems = paged.items;
+        const sumEl = document.getElementById('cinema-library-summary');
+        if (sumEl) sumEl.textContent = `共 ${pg.total} 部影片`;
+        const grid = document.getElementById('cinema-library-grid');
+        if (grid) {
+          grid.innerHTML = paged.items.length > 0
+            ? paged.items.map(renderCinemaPosterCard).join('')
+            : '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无匹配的媒体项目</strong>请调整筛选条件或点击右上角「扫描媒体库」</div>';
+        }
+        renderPager('cinema-items-pager', 'cinemaItems', { sizes: [12, 24, 48, 96] });
+      } catch (e) {
+        if (!isLatestReq('cinemaLibrary', seq)) return;
+        reportErr('加载媒体库列表失败', e);
+      }
+    }
+
+    async function loadCinemaCollections() {
+      const seq = nextReqSeq('cinemaCollections');
+      try {
+        const res = await api(`/api/v1/media/collections?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`);
+        if (!isLatestReq('cinemaCollections', seq)) return;
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        state.cinemaCollections = list;
+        renderCinemaCollections(list);
+      } catch (e) {
+        if (!isLatestReq('cinemaCollections', seq)) return;
+        reportErr('加载合集列表失败', e);
+      }
+    }
+
+    function renderCinemaCollections(list) {
+      const grid = document.getElementById('cinema-collections-grid');
+      if (!grid) return;
+      if (!Array.isArray(list) || list.length === 0) {
+        grid.innerHTML = '<div class="rp-empty" style="grid-column:1/-1;"><strong>暂无合集与智能榜单</strong>扫描媒体库后自动生成 4K / 高分 / 未看 / 大体积智能榜单与 TMDB 系列合集</div>';
+        return;
+      }
+      const kindMap = { tmdb_set: { cls: 'accent', label: 'TMDB 系列' }, smart: { cls: 'iris', label: '智能榜单' }, manual: { cls: 'ok', label: '自定义合集' } };
+      grid.innerHTML = list.map(c => {
+        const km = kindMap[c.kind] || { cls: '', label: c.kind || '合集' };
+        const delBtn = c.kind === 'manual'
+          ? `<button type="button" class="rp-btn sm quiet" onclick="deleteCinemaCollection(event,'${esc(c.id)}')">删除</button>`
+          : '';
+        const [cPalA, cPalB] = posterPaletteFor(c.name);
+        const coverItemId = Array.isArray(c.items) && c.items[0] ? c.items[0].id : '';
+        const coverUrl = coverItemId
+          ? cinemaArtworkUrl(coverItemId, 'backdrop', 'w780')
+          : ((c.backdrop_path && /^https?:\/\//i.test(c.backdrop_path))
+              ? proxyPosterSrc(c.backdrop_path)
+              : ((c.poster_path && /^https?:\/\//i.test(c.poster_path)) ? proxyPosterSrc(c.poster_path) : ''));
+        return `<div class="vc-coll-card" onclick="openCinemaCollection('${esc(c.id)}')">
+          <div class="vc-coll-art" style="background:linear-gradient(135deg,${cPalA},${cPalB});">
+            <div class="vc-poster-fallback" style="padding:10px 14px 36px;font-size:15px;opacity:0.28;"><span class="vc-poster-fallback-text">${esc(c.name)}</span></div>
+            ${coverUrl ? `<img src="${esc(coverUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />` : ''}
+            <div style="position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;width:100%;">
+              <span class="rp-tag ${km.cls}">${esc(km.label)}</span>
+              <span class="vc-badge-pill">${Number(c.item_count || 0)} 部</span>
+            </div>
+          </div>
+          <div class="vc-coll-body">
+            <div class="rp-row" style="min-height:0;">
+              <strong style="font-size:14px;">${esc(c.name)}</strong>
+              ${delBtn}
+            </div>
+            <div class="rp-label rp-truncate" title="${esc(c.overview || '')}">${esc(c.overview || '点击展开查看合集内影片')}</div>
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    async function openCinemaCollection(id) {
+      const box = document.getElementById('cinema-collection-detail');
+      if (!box) return;
+      box.style.display = 'flex';
+      box.innerHTML = '<div class="rp-empty"><strong>正在加载合集内容...</strong></div>';
+      try {
+        const coll = await api(`/api/v1/media/collections/${encodeURIComponent(id)}?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`);
+        state.cinemaActiveCollection = coll;
+        const items = Array.isArray(coll?.items) ? coll.items : [];
+        box.innerHTML = `<div class="rp-row">
+            <div>
+              <h3 class="rp-h3">${esc(coll?.name || '合集详情')} (${items.length})</h3>
+              ${coll?.overview ? `<span class="rp-label">${esc(coll.overview)}</span>` : ''}
+            </div>
+            <button class="rp-btn sm quiet" onclick="closeCinemaCollectionDetail()">收起合集</button>
+          </div>
+          <div class="vc-poster-grid">
+            ${items.length > 0 ? items.map(renderCinemaPosterCard).join('') : '<div class="rp-empty" style="grid-column:1/-1;"><strong>该合集暂无影片</strong></div>'}
+          </div>`;
+      } catch (e) {
+        reportErr('加载合集详情失败', e);
+        box.style.display = 'none';
+      }
+    }
+
+    function closeCinemaCollectionDetail() {
+      state.cinemaActiveCollection = null;
+      const box = document.getElementById('cinema-collection-detail');
+      if (box) box.style.display = 'none';
+    }
+
+    async function saveCinemaCollection() {
+      const name = document.getElementById('cinema-coll-name').value.trim();
+      if (!name) return toast('请输入合集名称', 'warn');
+      const overview = document.getElementById('cinema-coll-overview').value.trim();
+      try {
+        await api('/api/v1/media/collections', { method: 'POST', body: { name, overview, kind: 'manual' } });
+        toast(`已创建合集「${name}」`);
+        setV('cinema-coll-name', '');
+        setV('cinema-coll-overview', '');
+        closeModal('cinema-collection-modal');
+        loadCinemaCollections();
+      } catch (e) { reportErr('创建合集失败', e); }
+    }
+
+    async function deleteCinemaCollection(ev, id) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      if (!confirm('确定删除该自定义合集？（不会删除本地视频文件）')) return;
+      try {
+        await api(`/api/v1/media/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast('已删除合集');
+        if (state.cinemaActiveCollection && state.cinemaActiveCollection.id === id) closeCinemaCollectionDetail();
+        loadCinemaCollections();
+      } catch (e) { reportErr('删除合集失败', e); }
+    }
+
+    async function loadCinemaConnect() {
+      if (state.cinemaCapabilities) {
+        renderCinemaConnect(state.cinemaCapabilities);
+      } else {
+        const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : 'http://localhost:3000';
+        setV('cinema-webdav-url', origin + '/webdav/');
+      }
+      await loadCinemaCapabilities();
+    }
+
+    async function loadCinemaCapabilities() {
+      try {
+        const caps = (await api('/api/v1/media/capabilities')) || {};
+        renderCinemaCapabilities(caps);
+      } catch (e) { reportErr('获取流媒体能力失败', e); }
+    }
+
+    function renderCinemaConnect(caps) {
+      caps = caps || state.cinemaCapabilities || {};
+      const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : 'http://localhost:3000';
+      const davPath = caps.webdav_path || '/webdav/';
+      setV('cinema-webdav-url', origin + davPath);
+      const davSt = document.getElementById('cinema-webdav-status');
+      if (davSt) {
+        davSt.className = caps.webdav_enabled ? 'rp-tag ok' : 'rp-tag warn';
+        davSt.textContent = caps.webdav_enabled ? 'WebDAV 已启用' : 'WebDAV 已停用';
+      }
+      const authPill = document.getElementById('cinema-webdav-auth-pill');
+      const hintEl = document.getElementById('cinema-webdav-hint');
+      const authMode = String(caps.webdav_auth_mode || '').toLowerCase();
+      const user = caps.webdav_username || '';
+      if (authPill) {
+        if (!caps.webdav_enabled || !authMode) {
+          authPill.style.display = 'none';
+        } else {
+          const authMap = {
+            credentials: { cls: 'ok', text: `账号密码鉴权${user ? ' · ' + user : ''}` },
+            api_key: { cls: 'accent', text: 'API Key 鉴权' },
+            anonymous: { cls: 'warn', text: '局域网匿名只读' },
+            locked: { cls: 'err', text: '未配置鉴权（已锁定）' }
+          };
+          const meta = authMap[authMode] || { cls: '', text: authMode };
+          authPill.className = `rp-tag ${meta.cls}`;
+          authPill.textContent = meta.text;
+          authPill.style.display = 'inline-flex';
+        }
+      }
+      if (hintEl) {
+        if (!caps.webdav_enabled) {
+          hintEl.textContent = 'WebDAV 服务当前未启用，点击右上角「WebDAV 账号设置」即可开启。';
+        } else if (authMode === 'credentials') {
+          hintEl.textContent = `Infuse / VidHub / Kodi 凭据：用户名填「${user || '已配置用户名'}」，密码填已设置的 WebDAV 密码（只读挂载全部媒体库）。`;
+        } else if (authMode === 'api_key') {
+          hintEl.textContent = `Infuse / VidHub / Kodi 凭据：用户名填「${user || 'velabox'}」（或任意非空值），密码填写服务端 server.api_key。`;
+        } else if (authMode === 'anonymous') {
+          hintEl.textContent = 'Infuse / VidHub / Kodi 凭据：当前已开启局域网匿名只读，用户名与密码均可留空直接连接。';
+        } else if (authMode === 'locked') {
+          hintEl.textContent = '安全锁定：尚未配置 WebDAV 用户名/密码或匿名只读，请点击右上角「WebDAV 账号设置」完成配置。';
+        } else {
+          hintEl.textContent = '只读安全挂载全部已索引媒体库根目录，支持原盘直连、杜比视界与全景声无损透传。';
+        }
+      }
+    }
+
+    function renderCinemaCapabilities(caps) {
+      state.cinemaCapabilities = caps || {};
+      renderCinemaConnect(state.cinemaCapabilities);
+      const capPill = document.getElementById('cinema-cap-pill');
+      if (capPill) {
+        capPill.className = caps.ffmpeg_available ? 'rp-tag ok' : 'rp-tag accent';
+        capPill.textContent = caps.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+      }
+      const body = document.getElementById('cinema-diag-body');
+      if (!body) return;
+      const hwList = Array.isArray(caps.hw_accels) && caps.hw_accels.length > 0 ? caps.hw_accels.join(', ') : '无 / 纯软件 Remux';
+      const tipHtml = !caps.ffmpeg_available
+        ? `<div class="rp-upd-alert warn" style="margin-top:10px;"><strong>可选提示：</strong>当前宿主机未检测到 FFmpeg。<strong>Direct Play 原盘直连、WebDAV、Infuse / VidHub / IINA / Kodi 均已开箱即用</strong>；如需在浏览器直接播放 MKV / AC3 / DTS 音轨，安装 FFmpeg 并在「系统配置 → 内置影院」填写路径即可启用无损封装 (Remux)。</div>`
+        : '';
+      body.innerHTML = `<div class="vc-diag-grid">
+          <div class="vc-diag-tile"><span class="rp-label">Direct Play 引擎</span><strong><span class="rp-tag ok">sendfile 零拷贝就绪</span></strong><span class="rp-label">HTTP Range 拖动秒开</span></div>
+          <div class="vc-diag-tile"><span class="rp-label">FFmpeg (HLS/fMP4 Remux)</span><strong><span class="rp-tag ${caps.ffmpeg_available ? 'ok' : 'warn'}">${caps.ffmpeg_available ? '已就绪' : '未检测到'}</span></strong><span class="rp-label rp-mono rp-truncate">${esc(caps.ffmpeg_path || '未配置')}</span></div>
+          <div class="vc-diag-tile"><span class="rp-label">FFprobe 媒体探测</span><strong><span class="rp-tag ${caps.ffprobe_available ? 'ok' : 'accent'}">${caps.ffprobe_available ? '已就绪' : '纯 Go 解析回退'}</span></strong><span class="rp-label rp-mono rp-truncate">${esc(caps.ffprobe_path || '内置 MKV/MP4 解析器')}</span></div>
+          <div class="vc-diag-tile"><span class="rp-label">硬件加速能力</span><strong>${esc(hwList)}</strong><span class="rp-label">活跃直连 ${caps.active_streams || 0} · 转码 ${caps.active_transcodes || 0}</span></div>
+        </div>${tipHtml}`;
+    }
+
+    function copyCinemaWebDAVUrl() {
+      const url = document.getElementById('cinema-webdav-url')?.value || '';
+      if (!url) return;
+      copyCinemaText(url, 'WebDAV 直连地址');
+    }
+
+    function copyCinemaText(text, label) {
+      if (!text) return;
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text)
+          .then(() => toast(`已复制${label || '内容'}`))
+          .catch(() => prompt(`请复制${label || '内容'}:`, text));
+      } else {
+        prompt(`请复制${label || '内容'}:`, text);
+      }
+    }
+
+    // --- Media Scan & Polling ---
+    async function triggerMediaScan(scrape) {
+      try {
+        const res = await api('/api/v1/media/scan', {
+          method: 'POST',
+          body: { async: true, hydrate: !!scrape, force: !!scrape }
+        });
+        toast(scrape ? '已启动后台扫描与 TMDB 刮削' : '已启动后台媒体库扫描');
+        if (res && typeof res === 'object') renderCinemaScanBanner(res);
+        startCinemaScanPoll();
+      } catch (e) {
+        const msg = String((e && e.message) || '');
+        if ((e && e.status === 409) || /already running|正在扫描|进行中/i.test(msg)) {
+          toast('媒体库扫描已在后台进行中，已自动接管进度');
+          renderCinemaScanBanner(Object.assign({ running: true, phase: 'scanning' }, state.cinemaScanStatus || {}));
+          startCinemaScanPoll();
+          return;
+        }
+        reportErr('触发媒体扫描失败', e);
+      }
+    }
+
+    function renderCinemaScanBanner(st) {
+      state.cinemaScanStatus = st;
+      const el = document.getElementById('cinema-scan-banner');
+      if (!el) return;
+      if (!st || (!st.running && !st.last_error)) {
+        el.style.display = 'none';
+        return;
+      }
+      el.style.display = 'flex';
+      if (st.running) {
+        el.innerHTML = `<div class="rp-cluster" style="gap:8px;">
+            <span class="rp-tag accent vc-pulse"><span class="rp-tag-dot"></span>正在扫描媒体库</span>
+            <span>阶段: <strong>${esc(st.phase || 'scanning')}</strong></span>
+            <span class="rp-mono rp-label">已扫 ${st.scanned_files || 0} 文件 · 新增 ${st.added_items || 0} · 更新 ${st.updated_items || 0}${st.error_count ? ` · 异常 ${st.error_count}` : ''}</span>
+          </div>`;
+      } else if (st.last_error) {
+        el.innerHTML = `<div class="rp-cluster" style="gap:8px;"><span class="rp-tag err">上次扫描异常</span><span class="rp-label">${esc(st.last_error)}</span></div>`;
+      }
+    }
+
+    function stopCinemaScanPoll() {
+      if (state.cinemaScanPollTimer) {
+        clearTimeout(state.cinemaScanPollTimer);
+        state.cinemaScanPollTimer = null;
+      }
+    }
+
+    function startCinemaScanPoll() {
+      if (state.cinemaScanPollTimer) return;
+      const tick = async () => {
+        state.cinemaScanPollTimer = null;
+        if (state.activeTab !== 'cinema') return;
+        try {
+          const st = await api('/api/v1/media/scan/status');
+          renderCinemaScanBanner(st);
+          if (st && st.running) {
+            state.cinemaScanPollTimer = setTimeout(tick, 1800);
+          } else {
+            toast(`媒体库扫描完成：新增 ${st?.added_items || 0}，更新 ${st?.updated_items || 0}`);
+            loadCinemaTab();
+          }
+        } catch (_) {}
+      };
+      state.cinemaScanPollTimer = setTimeout(tick, 1200);
+    }
+
+    // =========================================================================
+    // Rich Media Detail Modal (#cinema-detail-modal)
+    // =========================================================================
+    async function openCinemaDetail(itemId, parentSeriesId) {
+      if (!itemId) return;
+      state.cinemaDetailParentSeriesId = parentSeriesId || '';
+      openModal('cinema-detail-modal');
+      const titleEl = document.getElementById('cinema-detail-title');
+      const bodyEl = document.getElementById('cinema-detail-body');
+      if (titleEl) titleEl.textContent = '影片详情';
+      if (bodyEl) bodyEl.innerHTML = '<div class="rp-empty"><strong>加载中...</strong>正在拉取影片元数据、版本与剧集列表</div>';
+      try {
+        const d = await api(`/api/v1/media/items/${encodeURIComponent(itemId)}?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`);
+        state.cinemaDetail = d;
+        state.cinemaDetailVersionIdx = 0;
+        if (d && d.item && d.item.item_type !== 'episode') {
+          state.cinemaDetailParentSeriesId = '';
+        } else if (d && d.item && d.item.series_id) {
+          state.cinemaDetailParentSeriesId = d.item.series_id;
+        }
+        const seasons = Array.isArray(d?.seasons) ? d.seasons : [];
+        if (seasons.length > 0) {
+          const firstS = seasons.find(s => Number(s.season_number) > 0) || seasons[0];
+          state.cinemaDetailSeason = (firstS.season_number === undefined || firstS.season_number === null) ? 1 : Number(firstS.season_number);
+        } else {
+          state.cinemaDetailSeason = 1;
+        }
+        renderCinemaDetail();
+      } catch (e) {
+        reportErr('加载影片详情失败', e);
+        if (bodyEl) bodyEl.innerHTML = `<div class="rp-empty"><strong>加载失败</strong>${esc(e?.message || '')}</div>`;
+      }
+    }
+
+    function renderCinemaDetail() {
+      const d = state.cinemaDetail;
+      const bodyEl = document.getElementById('cinema-detail-body');
+      if (!d || !d.item || !bodyEl) return;
+      const item = d.item;
+      const ws = item.watch_state || {};
+      const titleEl = document.getElementById('cinema-detail-title');
+      if (titleEl) titleEl.textContent = item.title || '影片详情';
+
+      const files = Array.isArray(item.files) ? item.files : [];
+      const verIdx = Math.max(0, Math.min(state.cinemaDetailVersionIdx, Math.max(0, files.length - 1)));
+      const selFile = files[verIdx] || null;
+      const allSubs = Array.isArray(item.subtitles) ? item.subtitles : [];
+      const subs = (selFile && selFile.id)
+        ? allSubs.filter(s => !s.file_id || s.file_id === selFile.id)
+        : allSubs;
+      const extPlayers = Array.isArray(d.external_players) ? d.external_players : [];
+      const genres = Array.isArray(item.genres) ? item.genres : [];
+      const cast = Array.isArray(item.cast) ? item.cast.slice(0, 12) : [];
+
+      const posSec = Math.floor(Number(ws.position_ms || 0) / 1000);
+      let playLabel = '▶ 网页播放';
+      if (item.item_type === 'series' && d.next_episode) {
+        const nextTag = formatEpisodeTag(d.next_episode.season_number, d.next_episode.episode_number, 0);
+        playLabel = `▶ 播放下一集 ${nextTag}`;
+      } else if (posSec > 5 && !ws.watched) {
+        playLabel = `▶ 继续播放 (${cinemaFormatClock(posSec)})`;
+      }
+
+      const backdropUrl = cinemaArtworkUrl(item.id, 'backdrop', 'w1280');
+      const posterUrl = cinemaArtworkUrl(item.id, 'poster', 'w500');
+      const [detPalA, detPalB] = posterPaletteFor(item.title);
+
+      const parts = [];
+      // 0. Back to Series button when viewing an episode
+      const backSeriesId = item.item_type === 'episode' ? (item.series_id || state.cinemaDetailParentSeriesId || '') : '';
+      if (backSeriesId) {
+        const backLabel = item.series_title ? `← 返回剧集：${item.series_title}` : '← 返回剧集';
+        parts.push(`<div class="rp-row" style="min-height:0;">
+          <button type="button" class="rp-btn sm" onclick="openCinemaDetail('${esc(backSeriesId)}')">${esc(backLabel)}</button>
+        </div>`);
+      }
+
+      // 1. Hero Banner
+      parts.push(`<div class="vc-detail-banner">
+        <img class="vc-detail-banner-bg" src="${esc(backdropUrl)}" alt="" onerror="this.style.display='none'" />
+        <div class="vc-detail-banner-grid">
+          <div class="vc-detail-poster" style="background:linear-gradient(155deg,${detPalA},${detPalB});">
+            <div class="vc-poster-fallback" style="padding:14px 10px;font-size:13px;"><span class="vc-poster-fallback-text">${esc(item.title || '未命名')}</span></div>
+            <img src="${esc(posterUrl)}" alt="${esc(item.title)}" onerror="this.style.display='none'" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
+            <div>
+              <div style="font-size:20px;font-weight:800;line-height:1.25;">${esc(item.title)}</div>
+              ${item.original_title && item.original_title !== item.title ? `<div style="font-size:12.5px;opacity:0.8;margin-top:2px;">${esc(item.original_title)}</div>` : ''}
+            </div>
+            <div class="rp-cluster" style="gap:6px;">
+              ${item.year ? `<span class="vc-hero-chip">${esc(item.year)}</span>` : ''}
+              ${Number(item.rating) > 0 ? `<span class="vc-hero-chip star">★ ${Number(item.rating).toFixed(1)}</span>` : ''}
+              ${item.runtime_ms ? `<span class="vc-hero-chip">${esc(cinemaFormatRuntime(item.runtime_ms))}</span>` : ''}
+              ${item.resolution ? `<span class="vc-hero-chip teal">${esc(item.resolution)}</span>` : ''}
+              ${item.hdr_type ? `<span class="vc-hero-chip">${esc(item.hdr_type)}</span>` : ''}
+              ${genres.map(g => `<span class="vc-hero-chip">${esc(g)}</span>`).join('')}
+            </div>
+            ${item.overview ? `<div style="font-size:13px;line-height:1.6;color:rgba(240,250,249,0.9);">${esc(item.overview)}</div>` : ''}
+            <div class="rp-cluster" style="gap:7px;margin-top:4px;">
+              <button class="rp-btn accent" onclick="playCinemaDetailPrimary()">${esc(playLabel)}</button>
+              <button class="rp-btn sm ${ws.watched ? 'positive' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','watched')">${ws.watched ? '✓ 已看' : '标记已看'}</button>
+              <button class="rp-btn sm ${ws.favorited ? 'notice' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','favorited')">${ws.favorited ? '♥ 已收藏' : '收藏'}</button>
+              <button class="rp-btn sm ${ws.in_watchlist ? 'accent' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','in_watchlist')">${ws.in_watchlist ? '✓ 已在片单' : '+ 片单'}</button>
+              <button class="rp-btn sm ${ws.keep_forever ? 'positive' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','keep_forever')" title="锁定后磁盘空间守卫(>96%)永远不会自动清理此影片">${ws.keep_forever ? '🛡️ 已锁定永不清理' : '🛡️ 永不清理锁定'}</button>
+              <button class="rp-btn sm vc-hud-btn" onclick="hydrateCinemaItem('${esc(item.id)}')">刷新元数据 (TMDB/NFO)</button>
+            </div>
+          </div>
+        </div>
+      </div>`);
+
+      // 2. Cast chips
+      if (cast.length > 0) {
+        parts.push(`<div class="vc-cast-list">${cast.map(c => `<span class="vc-cast-chip">${esc(c.name)}${c.character ? ` <span style="opacity:0.65;">饰 ${esc(c.character)}</span>` : ''}</span>`).join('')}</div>`);
+      }
+
+      // 3. Multi-version & Technical Info Panel
+      if (selFile) {
+        const verPills = files.length > 1
+          ? `<div class="rp-cluster" style="gap:6px;">
+              <span class="rp-label">切换版本:</span>
+              ${files.map((f, i) => `<button type="button" class="vc-lib-pill ${i === verIdx ? 'active' : ''}" onclick="selectCinemaDetailVersion(${i})">${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '版本 ' + (i + 1)))} (${fmtBytes(f.size)})</button>`).join('')}
+            </div>`
+          : '';
+        const techTags = [
+          selFile.container ? `<span class="rp-tag">${esc(selFile.container.toUpperCase())}</span>` : '',
+          selFile.video_codec ? `<span class="rp-tag accent">${esc(selFile.video_codec.toUpperCase())}</span>` : '',
+          selFile.width && selFile.height ? `<span class="rp-tag">${selFile.width}×${selFile.height}</span>` : '',
+          selFile.hdr_type ? `<span class="rp-tag warn">${esc(selFile.hdr_type)}</span>` : '',
+          selFile.audio_codec ? `<span class="rp-tag iris">${esc(selFile.audio_codec.toUpperCase())}${selFile.audio_channels ? ' ' + selFile.audio_channels + 'ch' : ''}</span>` : '',
+          `<span class="rp-tag">${fmtBytes(selFile.size)}</span>`
+        ].filter(Boolean).join('');
+        const subTags = subs.length > 0
+          ? `<div class="rp-cluster" style="gap:5px;"><span class="rp-label">字幕 (${subs.length}):</span>${subs.map(s => `<span class="rp-tag">${esc(s.title || s.language || '字幕')} (${esc((s.format || '').toUpperCase())})</span>`).join('')}</div>`
+          : '<div class="rp-label">字幕: 未检测到外挂或内封字幕</div>';
+        parts.push(`<div class="vc-tech-box">
+          ${verPills}
+          <div class="rp-cluster" style="gap:6px;">${techTags}</div>
+          ${subTags}
+          <div class="rp-label rp-mono rp-truncate" title="${esc(selFile.path || '')}">文件: ${esc(selFile.path || '-')}</div>
+        </div>`);
+      }
+
+      // 4. External Player Launch Bar
+      if (extPlayers.length > 0 || selFile) {
+        const linksHtml = extPlayers.map(ep => `<a class="rp-btn sm" href="${esc(ep.url)}" title="${esc(ep.platform || ep.name)}">${esc(ep.name)}</a>`).join('');
+        parts.push(`<div class="vc-tech-box">
+          <div class="rp-row" style="min-height:0;">
+            <strong style="font-size:13px;">外部原生播放器一键直连</strong>
+            <span class="rp-label">支持 Infuse / VidHub / IINA / VLC / PotPlayer / nPlayer 原盘硬解</span>
+          </div>
+          <div class="rp-cluster" style="gap:6px;">
+            ${linksHtml}
+            <button class="rp-btn sm quiet" onclick="copyCinemaDetailDirectURL()">复制直链</button>
+            <button class="rp-btn sm quiet" onclick="downloadCinemaDetailM3U()">下载 M3U</button>
+          </div>
+        </div>`);
+      }
+
+      // 5. Add to custom collection selector
+      const manualColls = (state.cinemaCollections || []).filter(c => c.kind === 'manual');
+      if (manualColls.length > 0) {
+        parts.push(`<div class="rp-cluster" style="gap:8px;">
+          <span class="rp-label">加入自定义合集:</span>
+          <select onchange="addCinemaDetailToCollection(this)" style="width:200px;">
+            <option value="">选择自定义合集...</option>
+            ${manualColls.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+          </select>
+        </div>`);
+      }
+
+      // 6. Seasons & Episodes Picker (Series)
+      const seasons = Array.isArray(d.seasons) ? d.seasons : [];
+      const episodes = Array.isArray(d.episodes) ? d.episodes : [];
+      if (seasons.length > 0 || episodes.length > 0) {
+        const sTabs = seasons.length > 0
+          ? `<div class="sub-season-strip">${seasons.map(s => {
+              const sn = Number(s.season_number || 0);
+              const label = sn === 0 ? '特别篇' : `第 ${sn} 季`;
+              return `<button type="button" class="sub-season-tab ${sn === state.cinemaDetailSeason ? 'active' : ''}" onclick="selectCinemaDetailSeason(${sn})">${esc(label)}${s.episode_count ? ` (${s.episode_count})` : ''}</button>`;
+            }).join('')}</div>`
+          : '';
+        const filteredEps = seasons.length > 0
+          ? episodes.filter(e => Number(e.season_number || 0) === state.cinemaDetailSeason)
+          : episodes;
+        const epCards = filteredEps.map(ep => {
+          const ews = ep.watch_state || {};
+          const edur = Number(ews.duration_ms || ep.runtime_ms || 0);
+          const epos = Number(ews.position_ms || 0);
+          const epct = edur > 0 ? Math.min(100, Math.round((epos / edur) * 100)) : 0;
+          const code = (Number(ep.season_number) === 0 && Number(ep.episode_number) > 0)
+            ? ('S00E' + String(ep.episode_number).padStart(2, '0'))
+            : formatEpisodeTag(ep.season_number, ep.episode_number, 0);
+          const stillUrl = cinemaArtworkUrl(ep.id, 'still', 'w500');
+          const [epPalA, epPalB] = posterPaletteFor(ep.title || code || item.title);
+          return `<div class="vc-ep-card">
+            <div class="vc-ep-top">
+              <div class="vc-ep-still" style="background:linear-gradient(135deg,${epPalA},${epPalB});">
+                <div class="vc-poster-fallback" style="padding:6px;font-size:11px;"><span class="vc-poster-fallback-text">${esc(code || 'EP')}</span></div>
+                <img src="${esc(stillUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />
+                ${epct > 0 ? `<div class="vc-prog-bar"><div class="vc-prog-fill" style="width:${epct}%;"></div></div>` : ''}
+              </div>
+              <div style="min-width:0;">
+                <div class="rp-cluster" style="gap:5px;">
+                  <strong class="rp-mono" style="font-size:12px;">${esc(code || 'EP')}</strong>
+                  ${ews.watched ? '<span class="rp-tag ok">已看</span>' : ''}
+                  ${ep.resolution ? `<span class="rp-tag">${esc(ep.resolution)}</span>` : ''}
+                </div>
+                <div class="rp-truncate" style="font-size:13px;font-weight:600;margin-top:2px;" title="${esc(ep.title)}">${esc(ep.title)}</div>
+                <div class="rp-label">${esc(cinemaFormatRuntime(ep.runtime_ms))}</div>
+              </div>
+            </div>
+            <div class="rp-cluster" style="gap:6px;">
+              <button class="rp-btn sm accent" onclick="openCinemaPlayer('${esc(ep.id)}')">▶ 播放</button>
+              <button class="rp-btn sm quiet" onclick="openCinemaDetail('${esc(ep.id)}','${esc(item.id)}')">详情 / 外链</button>
+            </div>
+          </div>`;
+        }).join('');
+        parts.push(`<div style="display:flex;flex-direction:column;gap:10px;">
+          <h3 class="rp-h3">分季与剧集列表</h3>
+          ${sTabs}
+          <div class="vc-ep-list">${epCards || '<div class="rp-empty" style="grid-column:1/-1;"><strong>本季暂无已入库剧集</strong></div>'}</div>
+        </div>`);
+      }
+
+      // 7. Related Items
+      const related = Array.isArray(d.related) ? d.related : [];
+      if (related.length > 0) {
+        parts.push(`<div style="display:flex;flex-direction:column;gap:10px;">
+          <h3 class="rp-h3">相关推荐</h3>
+          <div class="vc-poster-grid">${related.map(renderCinemaPosterCard).join('')}</div>
+        </div>`);
+      }
+
+      bodyEl.innerHTML = parts.join('');
+    }
+
+    async function selectCinemaDetailVersion(idx) {
+      state.cinemaDetailVersionIdx = idx;
+      renderCinemaDetail();
+      const d = state.cinemaDetail;
+      const files = Array.isArray(d?.item?.files) ? d.item.files : [];
+      const selFile = files[idx];
+      if (!d || !d.item || !selFile || !selFile.id) return;
+      const itemId = d.item.id;
+      const seq = nextReqSeq('cinemaDetailVersion');
+      try {
+        const q = new URLSearchParams({
+          profile_id: state.cinemaProfileId || 'default',
+          file_id: selFile.id
+        });
+        const info = await api(`/api/v1/media/items/${encodeURIComponent(itemId)}/playinfo?` + q.toString());
+        if (!isLatestReq('cinemaDetailVersion', seq)) return;
+        if (!state.cinemaDetail || !state.cinemaDetail.item || state.cinemaDetail.item.id !== itemId || state.cinemaDetailVersionIdx !== idx) return;
+        if (info && Array.isArray(info.external_players)) {
+          state.cinemaDetail.external_players = info.external_players;
+          renderCinemaDetail();
+        }
+      } catch (_) {}
+    }
+
+    function selectCinemaDetailSeason(seasonNum) {
+      state.cinemaDetailSeason = (seasonNum === undefined || seasonNum === null) ? 1 : Number(seasonNum);
+      renderCinemaDetail();
+    }
+
+    function playCinemaDetailPrimary() {
+      const d = state.cinemaDetail;
+      if (!d || !d.item) return;
+      const item = d.item;
+      if (item.item_type === 'series') {
+        const target = d.next_episode || (Array.isArray(d.episodes) && d.episodes[0]);
+        if (!target) return toast('该剧集暂无可播放的单集文件', 'warn');
+        closeModal('cinema-detail-modal');
+        openCinemaPlayer(target.id);
+        return;
+      }
+      const files = Array.isArray(item.files) ? item.files : [];
+      const selFile = files[state.cinemaDetailVersionIdx] || files[0];
+      closeModal('cinema-detail-modal');
+      openCinemaPlayer(item.id, selFile ? selFile.id : '');
+    }
+
+    async function toggleCinemaItemFlag(itemId, field) {
+      if (!itemId || !field) return false;
+      let cur = false;
+      if (state.cinemaDetail && state.cinemaDetail.item && state.cinemaDetail.item.id === itemId) {
+        cur = !!(state.cinemaDetail.item.watch_state && state.cinemaDetail.item.watch_state[field]);
+      } else {
+        const heroItem = state.cinemaHeroItems.find(x => x.id === itemId);
+        if (heroItem && heroItem.watch_state) cur = !!heroItem.watch_state[field];
+      }
+      const body = { profile_id: state.cinemaProfileId || 'default' };
+      body[field] = !cur;
+      try {
+        const nextState = await api(`/api/v1/media/items/${encodeURIComponent(itemId)}/state`, { method: 'POST', body });
+        const patch = nextState || { [field]: !cur };
+        if (state.cinemaDetail && state.cinemaDetail.item && state.cinemaDetail.item.id === itemId) {
+          state.cinemaDetail.item.watch_state = Object.assign(state.cinemaDetail.item.watch_state || {}, patch);
+          renderCinemaDetail();
+        }
+        const syncList = (arr) => {
+          if (!Array.isArray(arr)) return;
+          for (const it of arr) {
+            if (it && it.id === itemId) {
+              it.watch_state = Object.assign(it.watch_state || {}, patch);
+            }
+          }
+        };
+        syncList(state.cinemaHeroItems);
+        syncList(state.cinemaLibraryItems);
+        if (state.cinemaHub) {
+          syncList(state.cinemaHub.recently_added);
+          syncList(state.cinemaHub.top_rated);
+          syncList(state.cinemaHub.watchlist);
+          syncList(state.cinemaHub.continue_watching);
+          syncList(state.cinemaHub.next_up);
+        }
+        const msgMap = {
+          watched: !cur ? '已标记为已看' : '已取消已看标记',
+          favorited: !cur ? '已加入收藏' : '已取消收藏',
+          in_watchlist: !cur ? '已加入片单' : '已移出片单',
+          keep_forever: !cur ? '🛡️ 已锁定永不清理（磁盘守卫将跳过）' : '已解除永不清理锁定'
+        };
+        toast(msgMap[field] || '状态已更新');
+        if (state.activeTab === 'cinema') {
+          if (state.cinemaSub === 'home' && state.cinemaHeroItems.some(x => x.id === itemId)) {
+            renderCinemaHero();
+          }
+          if (state.cinemaSub === 'library' && state.cinemaLibraryItems.length > 0) {
+            const grid = document.getElementById('cinema-library-grid');
+            if (grid) grid.innerHTML = state.cinemaLibraryItems.map(renderCinemaPosterCard).join('');
+          }
+        }
+        return true;
+      } catch (e) {
+        reportErr('更新影片状态失败', e);
+        return false;
+      }
+    }
+
+    async function hydrateCinemaItem(itemId) {
+      if (!itemId) return;
+      try {
+        await api(`/api/v1/media/items/${encodeURIComponent(itemId)}/hydrate`, { method: 'POST' });
+        toast('元数据与海报已刷新');
+        await openCinemaDetail(itemId);
+      } catch (e) { reportErr('刷新元数据失败', e); }
+    }
+
+    async function copyCinemaDetailDirectURL() {
+      const d = state.cinemaDetail;
+      if (!d || !d.item) return;
+      try {
+        const files = Array.isArray(d.item.files) ? d.item.files : [];
+        const selFile = files[state.cinemaDetailVersionIdx] || files[0];
+        const q = new URLSearchParams({ profile_id: state.cinemaProfileId || 'default' });
+        if (selFile && selFile.id) q.set('file_id', selFile.id);
+        const info = await api(`/api/v1/media/items/${encodeURIComponent(d.item.id)}/playinfo?` + q.toString());
+        if (info && info.direct_play_url) {
+          const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : '';
+          const full = info.direct_play_url.startsWith('http') ? info.direct_play_url : (origin + info.direct_play_url);
+          copyCinemaText(full, '直连播放地址');
+        }
+      } catch (e) { reportErr('获取直连地址失败', e); }
+    }
+
+    async function downloadCinemaDetailM3U() {
+      const d = state.cinemaDetail;
+      if (!d || !d.item) return;
+      try {
+        const files = Array.isArray(d.item.files) ? d.item.files : [];
+        const selFile = files[state.cinemaDetailVersionIdx] || files[0];
+        const q = new URLSearchParams({ profile_id: state.cinemaProfileId || 'default' });
+        if (selFile && selFile.id) q.set('file_id', selFile.id);
+        const info = await api(`/api/v1/media/items/${encodeURIComponent(d.item.id)}/playinfo?` + q.toString());
+        if (info && info.m3u_url) {
+          if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(info.m3u_url, '_blank');
+          } else {
+            toast('M3U 地址: ' + info.m3u_url);
+          }
+        }
+      } catch (e) { reportErr('获取 M3U 播放列表失败', e); }
+    }
+
+    async function addCinemaDetailToCollection(selEl) {
+      const collId = selEl ? selEl.value : '';
+      if (!collId || !state.cinemaDetail || !state.cinemaDetail.item) return;
+      try {
+        await api(`/api/v1/media/collections/${encodeURIComponent(collId)}/items`, {
+          method: 'POST',
+          body: { item_id: state.cinemaDetail.item.id }
+        });
+        toast('已加入合集');
+        if (selEl) selEl.value = '';
+      } catch (e) { reportErr('加入合集失败', e); }
+    }
+
+    // =========================================================================
+    // Integrated Theatre Web Player (#cinema-player-modal)
+    // =========================================================================
+    function appendQueryParam(url, key, val) {
+      if (!url) return '';
+      const sep = url.includes('?') ? '&' : '?';
+      return `${url}${sep}${encodeURIComponent(key)}=${encodeURIComponent(String(val))}`;
+    }
+
+    function pickBrowserRemuxInfo(info, video, startSec = 0) {
+      if (!info || !info.can_remux) return { url: '', label: '', kind: '' };
+      const canNativeHLS = Boolean(video && typeof video.canPlayType === 'function' && video.canPlayType('application/vnd.apple.mpegurl'));
+      let baseUrl = '';
+      let label = '';
+      let kind = '';
+      if (!canNativeHLS && info.direct_remux_url) {
+        baseUrl = info.direct_remux_url;
+        label = '无损封装 (fMP4 Remux)';
+        kind = 'fmp4';
+      } else if (canNativeHLS && info.hls_remux_url) {
+        baseUrl = info.hls_remux_url;
+        label = 'HLS Remux';
+        kind = 'hls';
+      } else if (info.direct_remux_url) {
+        baseUrl = info.direct_remux_url;
+        label = '无损封装 (fMP4 Remux)';
+        kind = 'fmp4';
+      }
+      if (!baseUrl) return { url: '', label: '', kind: '' };
+      const pos = Math.max(0, Math.floor(Number(startSec || 0)));
+      const url = pos > 3 ? appendQueryParam(baseUrl, 'start', pos) : baseUrl;
+      return { url, label, kind };
+    }
+
+    function isWebVTTSubtitlePlayable(s) {
+      if (!s) return false;
+      const fmt = String(s.format || '').toLowerCase();
+      if (!['srt', 'ass', 'ssa', 'vtt', 'subrip'].includes(fmt)) return false;
+      const hasFFmpeg = Boolean(
+        (state.cinemaCapabilities && state.cinemaCapabilities.ffmpeg_available) ||
+        (state.cinemaCaps && state.cinemaCaps.ffmpeg_available)
+      );
+      return s.source === 'external' || hasFFmpeg;
+    }
+
+    async function openCinemaPlayer(itemId, fileId, forceMode, resumeSecOverride) {
+      if (!itemId) return;
+      try {
+        const q = new URLSearchParams({ profile_id: state.cinemaProfileId || 'default' });
+        if (fileId) q.set('file_id', fileId);
+        const info = await api(`/api/v1/media/items/${encodeURIComponent(itemId)}/playinfo?` + q.toString());
+        if (!info || !info.item) return toast('无法获取影片播放信息', 'err');
+
+        stopPlayerHeartbeat();
+        cancelPlayerNextCountdown();
+        state.playerInfo = info;
+        state.playerActive = true;
+        state.playerSubOffsetMs = 0;
+        state.playerActiveMarker = null;
+        state.playerNextCanceled = false;
+        state.playerLastReportedSec = -1;
+
+        // Resume position (supports override when switching versions mid-watch)
+        const ws = info.watch_state || {};
+        const resumeSec = (resumeSecOverride !== undefined && resumeSecOverride !== null && Number(resumeSecOverride) > 0)
+          ? Math.floor(Number(resumeSecOverride))
+          : ((!ws.watched && Number(ws.position_ms || 0) > 3000) ? Math.floor(Number(ws.position_ms) / 1000) : 0);
+
+        const video = document.getElementById('cinema-video');
+        const remuxChoice = pickBrowserRemuxInfo(info, video, resumeSec);
+        const wantRemux = forceMode === 'remux' && !!remuxChoice.url;
+        state.playerMode = wantRemux ? 'remux' : 'direct';
+
+        const epTag = formatEpisodeTag(info.item.season_number, info.item.episode_number, 0);
+        const displayTitle = info.item.series_title
+          ? `${info.item.series_title} ${epTag} · ${info.item.title}`
+          : (info.item.title || '正在播放');
+        document.getElementById('player-title').textContent = displayTitle;
+        const metaPill = document.getElementById('player-meta-pill');
+        if (metaPill) {
+          metaPill.className = state.playerMode === 'remux' ? 'rp-tag iris' : 'rp-tag ok';
+          metaPill.textContent = state.playerMode === 'remux'
+            ? (remuxChoice.kind === 'hls' ? 'HLS Remux' : 'fMP4 Remux')
+            : 'Direct Play';
+        }
+
+        // Version selector
+        const verSel = document.getElementById('player-version-select');
+        const files = Array.isArray(info.files) ? info.files : [];
+        if (verSel) {
+          if (files.length > 1) {
+            verSel.style.display = '';
+            verSel.innerHTML = files.map(f => `<option value="${esc(f.id)}" ${info.selected_file && f.id === info.selected_file.id ? 'selected' : ''}>${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '默认版'))}</option>`).join('');
+            verSel.value = info.selected_file ? info.selected_file.id : files[0].id;
+          } else {
+            verSel.style.display = 'none';
+            verSel.innerHTML = '';
+          }
+        }
+
+        // Subtitles dropdown (only auto-select WebVTT-playable tracks)
+        const subSel = document.getElementById('player-sub-select');
+        const subs = Array.isArray(info.subtitles) ? info.subtitles : [];
+        let defaultSubId = '';
+        let firstPlayableSubId = '';
+        if (subSel) {
+          const opts = ['<option value="">关闭字幕</option>'];
+          for (const s of subs) {
+            const playable = isWebVTTSubtitlePlayable(s);
+            const label = `${s.title || s.language || '未知语言'} [${(s.format || '').toUpperCase()}${s.source === 'embedded' ? ' · 内封' : ''}]${playable ? '' : ' (仅外部播放器支持)'}`;
+            opts.push(`<option value="${esc(s.id)}"${playable ? '' : ' disabled'}>${esc(label)}</option>`);
+            if (playable) {
+              if (!firstPlayableSubId) firstPlayableSubId = s.id;
+              if (!defaultSubId && (s.is_default || /zh|chi|chs|cht|cn|中文|简|繁/i.test(String(s.language || '') + String(s.title || '')))) {
+                defaultSubId = s.id;
+              }
+            }
+          }
+          if (!defaultSubId && firstPlayableSubId) defaultSubId = firstPlayableSubId;
+          subSel.innerHTML = opts.join('');
+          subSel.value = defaultSubId;
+        }
+        state.playerSubId = defaultSubId;
+        document.getElementById('player-sub-offset-val').textContent = '0 ms';
+        document.getElementById('player-sub-drawer').style.display = 'none';
+        document.getElementById('player-ext-drawer').style.display = 'none';
+        document.getElementById('player-skip-btn').style.display = 'none';
+        document.getElementById('player-next-card').style.display = 'none';
+        const markIntroBtn = document.getElementById('player-mark-intro-btn');
+        if (markIntroBtn) {
+          markIntroBtn.style.display = info.item.item_type === 'episode' ? 'inline-flex' : 'none';
+        }
+
+        renderPlayerExtLinks(info);
+        renderPlayerCompatBanner('');
+        applyPlayerSubStyle();
+
+        state.playerPendingSeekSec = state.playerMode === 'remux' ? 0 : resumeSec;
+
+        if (video) {
+          const srcUrl = state.playerMode === 'remux'
+            ? remuxChoice.url
+            : (info.direct_play_url || '');
+          video.src = srcUrl;
+          video.playbackRate = Number(document.getElementById('player-speed-select')?.value || 1) || 1;
+          if (typeof video.load === 'function') video.load();
+          if (state.playerPendingSeekSec > 0) {
+            video.currentTime = state.playerPendingSeekSec;
+          }
+          applyPlayerSubtitle();
+          if (typeof video.play === 'function') {
+            const pr = video.play();
+            if (pr && typeof pr.catch === 'function') pr.catch(() => {});
+          }
+        }
+
+        openModal('cinema-player-modal');
+        startPlayerHeartbeat();
+      } catch (e) {
+        reportErr('启动播放器失败', e);
+      }
+    }
+
+    function dismissPlayerCompatBanner() {
+      const banner = document.getElementById('player-compat-banner');
+      if (banner) {
+        banner.style.display = 'none';
+        banner.innerHTML = '';
+      }
+    }
+
+    function renderPlayerCompatBanner(reasonOverride) {
+      const banner = document.getElementById('player-compat-banner');
+      const info = state.playerInfo;
+      if (!banner || !info) return;
+      const shouldShow = !!reasonOverride || (state.playerMode === 'direct' && info.browser_direct_hint && info.browser_direct_hint !== 'direct');
+      if (!shouldShow) {
+        banner.style.display = 'none';
+        banner.innerHTML = '';
+        return;
+      }
+      const video = document.getElementById('cinema-video');
+      const remuxChoice = pickBrowserRemuxInfo(info, video, 0);
+      const canOfferRemux = Boolean(remuxChoice.url && state.playerMode !== 'remux');
+      const defaultMsg = canOfferRemux
+        ? '当前视频格式浏览器可能无法原生解码，建议切换无损封装 (Remux) 或使用外部原生播放器。'
+        : '当前视频封装或音轨浏览器无法直接解码，建议点击右侧外部原生播放器（Infuse / IINA / VLC）原盘硬解播放。';
+      const msg = reasonOverride || info.browser_direct_note || defaultMsg;
+      const remuxBtn = canOfferRemux
+        ? `<button class="rp-btn sm accent" onclick="switchPlayerToRemux()">切换${esc(remuxChoice.label)}</button>`
+        : '';
+      const quickExt = (Array.isArray(info.external_players) ? info.external_players : [])
+        .filter(p => ['infuse', 'iina', 'vlc', 'vidhub'].includes(p.id))
+        .slice(0, 3)
+        .map(p => `<a class="rp-btn sm vc-hud-btn" href="${esc(p.url)}">${esc(p.name)}</a>`).join('');
+      banner.style.display = 'flex';
+      banner.innerHTML = `<div style="flex:1;min-width:220px;"><strong>播放兼容提示：</strong>${esc(msg)}</div>
+        <div class="rp-cluster" style="gap:6px;">${remuxBtn}${quickExt}<button type="button" class="rp-btn sm quiet" onclick="dismissPlayerCompatBanner()" aria-label="关闭提示" title="关闭提示">×</button></div>`;
+    }
+
+    function switchPlayerToRemux() {
+      const info = state.playerInfo;
+      const video = document.getElementById('cinema-video');
+      const cur = video ? Math.max(0, Math.floor(Number(video.currentTime || 0))) : 0;
+      const remuxChoice = pickBrowserRemuxInfo(info, video, cur);
+      if (!remuxChoice.url) {
+        toast('当前浏览器不支持服务端 Remux 封装，请使用外部原生播放器播放', 'warn');
+        renderPlayerCompatBanner('当前浏览器不支持可用的服务端无损封装流，请使用 Infuse / IINA / VLC 等外部原生播放器播放。');
+        return;
+      }
+      state.playerMode = 'remux';
+      const metaPill = document.getElementById('player-meta-pill');
+      if (metaPill) {
+        metaPill.className = 'rp-tag iris';
+        metaPill.textContent = remuxChoice.kind === 'hls' ? 'HLS Remux' : 'fMP4 Remux';
+      }
+      if (video) {
+        state.playerPendingSeekSec = 0;
+        video.src = remuxChoice.url;
+        if (typeof video.load === 'function') video.load();
+        applyPlayerSubtitle();
+        if (typeof video.play === 'function') {
+          const p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      }
+      renderPlayerCompatBanner('');
+      toast(`已切换为 ${remuxChoice.label} 播放`);
+    }
+
+    async function switchPlayerVersion() {
+      const sel = document.getElementById('player-version-select');
+      const info = state.playerInfo;
+      if (!sel || !info || !info.item) return;
+      const video = document.getElementById('cinema-video');
+      const curSec = video ? Math.max(0, Math.floor(Number(video.currentTime || 0))) : 0;
+      await reportPlayerProgress('pause', true);
+      await openCinemaPlayer(info.item.id, sel.value, state.playerMode, curSec);
+    }
+
+    function changePlayerSpeed() {
+      const sel = document.getElementById('player-speed-select');
+      const v = document.getElementById('cinema-video');
+      if (sel && v) {
+        v.playbackRate = Number(sel.value || 1) || 1;
+      }
+    }
+
+    function togglePlayerSubDrawer() {
+      const d = document.getElementById('player-sub-drawer');
+      const ext = document.getElementById('player-ext-drawer');
+      if (ext) ext.style.display = 'none';
+      if (d) d.style.display = d.style.display === 'none' ? 'flex' : 'none';
+    }
+
+    function togglePlayerExtDrawer() {
+      const d = document.getElementById('player-ext-drawer');
+      const sub = document.getElementById('player-sub-drawer');
+      if (sub) sub.style.display = 'none';
+      if (d) d.style.display = d.style.display === 'none' ? 'flex' : 'none';
+    }
+
+    function applyPlayerSubtitle() {
+      const sel = document.getElementById('player-sub-select');
+      const video = document.getElementById('cinema-video');
+      const info = state.playerInfo;
+      const subId = sel ? sel.value : '';
+      if (subId !== state.playerSubId) {
+        state.playerSubOffsetMs = 0;
+        const offEl = document.getElementById('player-sub-offset-val');
+        if (offEl) offEl.textContent = '0 ms';
+      }
+      state.playerSubId = subId;
+      if (!video) return;
+      // Disable any previous textTracks before swapping
+      if (video.textTracks && video.textTracks.length > 0) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          try { video.textTracks[i].mode = 'disabled'; } catch (_) {}
+        }
+      }
+      // Remove existing <track> elements
+      if (typeof video.querySelectorAll === 'function') {
+        video.querySelectorAll('track').forEach(t => { if (typeof t.remove === 'function') t.remove(); });
+      }
+      if (!subId) {
+        state.playerActiveSubUrl = '';
+        if (video.dataset) video.dataset.subUrl = '';
+        return;
+      }
+      const sp = new URLSearchParams();
+      if (info && info.stream_token) sp.set('token', info.stream_token);
+      if (!info?.stream_token && state.apiKey) sp.set('apikey', state.apiKey);
+      if (state.playerSubOffsetMs !== 0) sp.set('offset_ms', String(state.playerSubOffsetMs));
+      const subUrl = `/api/v1/media/subtitles/${encodeURIComponent(subId)}.vtt` + (sp.toString() ? '?' + sp.toString() : '');
+      state.playerActiveSubUrl = subUrl;
+      if (video.dataset) video.dataset.subUrl = subUrl;
+
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = '字幕';
+      track.srclang = 'zh';
+      track.src = subUrl;
+      track.default = true;
+      if (typeof track.setAttribute === 'function') {
+        track.setAttribute('kind', 'subtitles');
+        track.setAttribute('src', subUrl);
+        track.setAttribute('default', '');
+      }
+      if (typeof video.appendChild === 'function') {
+        video.appendChild(track);
+      }
+      if (track.track) {
+        try { track.track.mode = 'showing'; } catch (_) {}
+      }
+      if (video.textTracks && video.textTracks.length > 0) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          try {
+            video.textTracks[i].mode = (i === video.textTracks.length - 1) ? 'showing' : 'disabled';
+          } catch (_) {}
+        }
+      }
+    }
+
+    function adjustPlayerSubOffset(deltaMs) {
+      if (deltaMs === 0) state.playerSubOffsetMs = 0;
+      else state.playerSubOffsetMs = Math.trunc(state.playerSubOffsetMs + Number(deltaMs || 0));
+      const valEl = document.getElementById('player-sub-offset-val');
+      if (valEl) {
+        valEl.textContent = state.playerSubOffsetMs > 0
+          ? `+${state.playerSubOffsetMs} ms`
+          : `${state.playerSubOffsetMs} ms`;
+      }
+      applyPlayerSubtitle();
+    }
+
+    function restorePlayerSubStylePrefs() {
+      try {
+        const savedSize = localStorage.getItem('velabox_sub_size');
+        const savedBg = localStorage.getItem('velabox_sub_bg');
+        const sizeEl = document.getElementById('player-sub-size');
+        const bgEl = document.getElementById('player-sub-bg');
+        if (savedSize && sizeEl) sizeEl.value = savedSize;
+        if (savedBg !== null && savedBg !== '' && bgEl) bgEl.value = savedBg;
+      } catch (_) {}
+    }
+
+    function applyPlayerSubStyle() {
+      const sizeEl = document.getElementById('player-sub-size');
+      const bgEl = document.getElementById('player-sub-bg');
+      const size = Number(sizeEl?.value || 1.15);
+      const bg = Number(bgEl?.value ?? 0.72);
+      try {
+        if (sizeEl && sizeEl.value) localStorage.setItem('velabox_sub_size', String(sizeEl.value));
+        if (bgEl && bgEl.value !== '') localStorage.setItem('velabox_sub_bg', String(bgEl.value));
+      } catch (_) {}
+      const styleEl = document.getElementById('cinema-cue-style');
+      if (styleEl) {
+        styleEl.textContent = `#cinema-video::cue { font-size: ${size}rem; background-color: rgba(0, 0, 0, ${bg}); color: #ffffff; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9); }`;
+      }
+    }
+
+    function renderPlayerExtLinks(info) {
+      const box = document.getElementById('player-ext-links');
+      if (!box || !info) return;
+      const list = Array.isArray(info.external_players) ? info.external_players : [];
+      const rows = list.map(p => `<a class="rp-btn sm vc-hud-btn" style="justify-content:space-between;" href="${esc(p.url)}"><span>${esc(p.name)}</span><span style="opacity:0.65;font-size:11px;">${esc(p.platform || '')}</span></a>`);
+      rows.push('<button class="rp-btn sm vc-hud-btn" onclick="copyPlayerDirectURL()">复制签名直链</button>');
+      rows.push('<button class="rp-btn sm vc-hud-btn" onclick="downloadPlayerM3U()">下载 .m3u 播放列表</button>');
+      if (list.some(p => p.id === 'mpv' && p.cli)) {
+        rows.push('<button class="rp-btn sm vc-hud-btn" onclick="copyPlayerMPVCli()">复制 MPV 命令行</button>');
+      }
+      box.innerHTML = rows.join('');
+    }
+
+    function copyPlayerDirectURL() {
+      const info = state.playerInfo;
+      if (!info || !info.direct_play_url) return;
+      const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : '';
+      const full = info.direct_play_url.startsWith('http') ? info.direct_play_url : (origin + info.direct_play_url);
+      copyCinemaText(full, '签名直连地址');
+    }
+
+    function downloadPlayerM3U() {
+      const info = state.playerInfo;
+      if (!info || !info.m3u_url) return;
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(info.m3u_url, '_blank');
+      }
+    }
+
+    function copyPlayerMPVCli() {
+      const info = state.playerInfo;
+      const mpv = info && Array.isArray(info.external_players) ? info.external_players.find(p => p.id === 'mpv') : null;
+      if (mpv && mpv.cli) copyCinemaText(mpv.cli, 'MPV 命令行');
+    }
+
+    function handlePlayerLoadedMetadata() {
+      const video = document.getElementById('cinema-video');
+      if (video && state.playerPendingSeekSec > 0) {
+        const target = state.playerPendingSeekSec;
+        state.playerPendingSeekSec = 0;
+        const dur = Number(video.duration || 0);
+        if (!dur || target < dur - 5) {
+          video.currentTime = target;
+        }
+      }
+      if (video && state.playerSubId) {
+        if (video.textTracks && video.textTracks.length > 0) {
+          let anyShowing = false;
+          for (let i = 0; i < video.textTracks.length; i++) {
+            if (video.textTracks[i].mode === 'showing') anyShowing = true;
+          }
+          if (!anyShowing) {
+            try { video.textTracks[video.textTracks.length - 1].mode = 'showing'; } catch (_) {}
+          }
+        } else if (!state.playerActiveSubUrl) {
+          applyPlayerSubtitle();
+        }
+      }
+    }
+
+    function handlePlayerTimeUpdate() {
+      const video = document.getElementById('cinema-video');
+      const info = state.playerInfo;
+      if (!video || !info || !state.playerActive) return;
+      const curMs = Math.round(Number(video.currentTime || 0) * 1000);
+      const durMs = Math.round(Number(video.duration || 0) * 1000);
+
+      // Auto-Next Episode prompt within last 30s (checked before skip button to prevent overlap)
+      if (info.next_episode && !state.playerNextCanceled && durMs > 60000 && (durMs - curMs) <= 30000 && !state.playerNextTimer) {
+        showPlayerNextCard();
+      }
+
+      // Skip Intro / Skip Credits check (hidden whenever Next Card is visible)
+      const markers = Array.isArray(info.markers) ? info.markers : [];
+      const activeM = markers.find(m => curMs >= Number(m.start_ms || 0) && curMs < Number(m.end_ms || 0) - 1000) || null;
+      state.playerActiveMarker = activeM;
+      const nextCard = document.getElementById('player-next-card');
+      const nextVisible = Boolean(nextCard && nextCard.style.display && nextCard.style.display !== 'none');
+      const skipBtn = document.getElementById('player-skip-btn');
+      if (skipBtn) {
+        if (activeM && !nextVisible) {
+          skipBtn.style.display = 'inline-flex';
+          skipBtn.textContent = activeM.kind === 'credits' ? '跳过片尾 →' : '跳过片头 →';
+        } else {
+          skipBtn.style.display = 'none';
+        }
+      }
+    }
+
+    function triggerPlayerSkip() {
+      const video = document.getElementById('cinema-video');
+      const m = state.playerActiveMarker;
+      if (!video || !m) return;
+      video.currentTime = Math.max(0, Number(m.end_ms || 0) / 1000);
+      document.getElementById('player-skip-btn').style.display = 'none';
+      state.playerActiveMarker = null;
+      reportPlayerProgress('seeked', true);
+    }
+
+    async function markPlayerIntroEnd() {
+      const video = document.getElementById('cinema-video');
+      const info = state.playerInfo;
+      if (!video || !info || !info.item) return;
+      const endMs = Math.round(Number(video.currentTime || 0) * 1000);
+      if (endMs < 5000) return toast('请先播放到片头结束位置后再标记', 'warn');
+      try {
+        await api(`/api/v1/media/items/${encodeURIComponent(info.item.id)}/markers`, {
+          method: 'POST',
+          body: { kind: 'intro', start_ms: 0, end_ms: endMs, apply_to_series: true }
+        });
+        info.markers = (Array.isArray(info.markers) ? info.markers : []).filter(m => m.kind !== 'intro');
+        info.markers.push({ item_id: info.item.id, kind: 'intro', start_ms: 0, end_ms: endMs, source: 'manual' });
+        toast(`已标记片头结束于 ${cinemaFormatClock(endMs / 1000)}，后续集数自动提示跳过`);
+      } catch (e) { reportErr('保存片头标记失败', e); }
+    }
+
+    function showPlayerNextCard(countdownSec) {
+      const info = state.playerInfo;
+      if (!info || !info.next_episode) return;
+      const card = document.getElementById('player-next-card');
+      const kickerEl = document.getElementById('player-next-kicker');
+      const titleEl = document.getElementById('player-next-title');
+      const skipBtn = document.getElementById('player-skip-btn');
+      if (skipBtn) skipBtn.style.display = 'none';
+      if (kickerEl) {
+        kickerEl.textContent = (typeof countdownSec === 'number' && countdownSec > 0)
+          ? `${countdownSec} 秒后自动播放下一集`
+          : '即将自动播放下一集';
+      }
+      const epTag = formatEpisodeTag(info.next_episode.season_number, info.next_episode.episode_number, 0);
+      if (titleEl) titleEl.textContent = `${epTag ? epTag + ' · ' : ''}${info.next_episode.title || '下一集'}`;
+      if (card) card.style.display = 'block';
+    }
+
+    function handlePlayerEnded() {
+      reportPlayerProgress('ended', true);
+      const info = state.playerInfo;
+      if (info && info.next_episode && !state.playerNextCanceled) {
+        state.playerNextCountdown = 8;
+        showPlayerNextCard(state.playerNextCountdown);
+        const tick = () => {
+          state.playerNextTimer = null;
+          if (!state.playerActive || state.playerNextCanceled) return;
+          state.playerNextCountdown--;
+          if (state.playerNextCountdown <= 0) {
+            playNextCinemaEpisode();
+          } else {
+            const kickerEl = document.getElementById('player-next-kicker');
+            if (kickerEl) kickerEl.textContent = `${state.playerNextCountdown} 秒后自动播放下一集`;
+            state.playerNextTimer = setTimeout(tick, 1000);
+          }
+        };
+        state.playerNextTimer = setTimeout(tick, 1000);
+      }
+    }
+
+    function playNextCinemaEpisode() {
+      const next = state.playerInfo && state.playerInfo.next_episode;
+      cancelPlayerNextCountdown();
+      if (next && next.id) {
+        openCinemaPlayer(next.id);
+      }
+    }
+
+    function cancelPlayerNextCountdown() {
+      state.playerNextCanceled = true;
+      if (state.playerNextTimer) {
+        clearTimeout(state.playerNextTimer);
+        state.playerNextTimer = null;
+      }
+      const card = document.getElementById('player-next-card');
+      if (card) card.style.display = 'none';
+    }
+
+    function handlePlayerError() {
+      if (!state.playerActive) return;
+      renderPlayerCompatBanner('浏览器解码该视频流失败（可能因容器封装、杜比视界或 DTS/TrueHD 音轨），请切换无损封装 (Remux) 或使用 Infuse / IINA / VLC 播放。');
+    }
+
+    function startPlayerHeartbeat() {
+      stopPlayerHeartbeat();
+      const beat = async () => {
+        state.playerHeartbeatTimer = null;
+        if (!state.playerActive) return;
+        const v = document.getElementById('cinema-video');
+        if (v && !v.paused) {
+          await reportPlayerProgress('heartbeat', false);
+        }
+        if (state.playerActive) {
+          state.playerHeartbeatTimer = setTimeout(beat, 5000);
+        }
+      };
+      state.playerHeartbeatTimer = setTimeout(beat, 5000);
+    }
+
+    function stopPlayerHeartbeat() {
+      if (state.playerHeartbeatTimer) {
+        clearTimeout(state.playerHeartbeatTimer);
+        state.playerHeartbeatTimer = null;
+      }
+    }
+
+    async function reportPlayerProgress(eventType, force, snapshot) {
+      const info = (snapshot && snapshot.info) || state.playerInfo;
+      const video = document.getElementById('cinema-video');
+      if (!info || !info.item) return;
+      const posSec = (snapshot && snapshot.pos !== undefined)
+        ? Math.max(0, Math.floor(Number(snapshot.pos || 0)))
+        : (video ? Math.max(0, Math.floor(Number(video.currentTime || 0))) : 0);
+      const durSec = (snapshot && snapshot.dur !== undefined)
+        ? Math.max(0, Math.floor(Number(snapshot.dur || 0)))
+        : Math.max(0, Math.floor(Number((video && video.duration) || 0) || Math.floor(Number(info.selected_file?.duration_ms || info.item.runtime_ms || 0) / 1000)));
+      if (!force && posSec === state.playerLastReportedSec) return;
+      state.playerLastReportedSec = posSec;
+      try {
+        const reqOpts = {
+          method: 'POST',
+          body: {
+            profile_id: state.cinemaProfileId || 'default',
+            item_id: info.item.id,
+            file_id: info.selected_file ? info.selected_file.id : '',
+            position_ms: posSec * 1000,
+            duration_ms: durSec * 1000,
+            event: eventType || 'heartbeat'
+          }
+        };
+        if (snapshot && snapshot.keepalive) reqOpts.keepalive = true;
+        await api('/api/v1/media/progress', reqOpts);
+      } catch (_) {}
+    }
+
+    function closeCinemaPlayer() {
+      return closeModal('cinema-player-modal');
+    }
+
+    async function teardownCinemaPlayer() {
+      if (!state.playerActive) return;
+      state.playerActive = false;
+      stopPlayerHeartbeat();
+      cancelPlayerNextCountdown();
+      const video = document.getElementById('cinema-video');
+      const info = state.playerInfo;
+      const pos = video ? Math.max(0, Math.floor(Number(video.currentTime || 0))) : 0;
+      const dur = Math.max(
+        0,
+        Math.floor(Number((video && video.duration) || 0) || Math.floor(Number(info?.selected_file?.duration_ms || info?.item?.runtime_ms || 0) / 1000))
+      );
+      if (video) {
+        if (typeof video.pause === 'function') video.pause();
+        video.src = '';
+        if (typeof video.removeAttribute === 'function') video.removeAttribute('src');
+        if (typeof video.load === 'function') video.load();
+      }
+      state.playerInfo = null;
+      if (info && info.item) {
+        await reportPlayerProgress('stop', true, { info, pos, dur });
+      }
+      const detailModal = document.getElementById('cinema-detail-modal');
+      if (detailModal && detailModal.classList.contains('open') && state.cinemaDetail && state.cinemaDetail.item) {
+        openCinemaDetail(state.cinemaDetail.item.id, state.cinemaDetailParentSeriesId);
+      }
+      if (state.activeTab === 'cinema') {
+        if (state.cinemaSub === 'home') loadCinemaHub();
+        else if (state.cinemaSub === 'library') loadCinemaLibrary(true);
+      }
+    }
+
+    function initCinemaVideoListeners() {
+      restorePlayerSubStylePrefs();
+      const video = document.getElementById('cinema-video');
+      if (video && typeof video.addEventListener === 'function') {
+        video.addEventListener('loadedmetadata', handlePlayerLoadedMetadata);
+        video.addEventListener('timeupdate', handlePlayerTimeUpdate);
+        video.addEventListener('pause', () => { if (state.playerActive) reportPlayerProgress('pause', true); });
+        video.addEventListener('seeked', () => { if (state.playerActive) reportPlayerProgress('seeked', true); });
+        video.addEventListener('ended', handlePlayerEnded);
+        video.addEventListener('error', handlePlayerError);
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', () => {
+          if (!state.playerActive || !state.playerInfo || !state.playerInfo.item) return;
+          const v = document.getElementById('cinema-video');
+          const info = state.playerInfo;
+          const pos = v ? Math.max(0, Math.floor(Number(v.currentTime || 0))) : 0;
+          const dur = Math.max(
+            0,
+            Math.floor(Number((v && v.duration) || 0) || Math.floor(Number(info.selected_file?.duration_ms || info.item.runtime_ms || 0) / 1000))
+          );
+          reportPlayerProgress('stop', true, { info, pos, dur, keepalive: true });
+        });
+      }
+    }
+
     // Boot
+    initCinemaVideoListeners();
     applyAppearance();
     syncConfigSaveBtn();
     requestAnimationFrame(() => { moveNavSlider(); syncAllSegmented(); });

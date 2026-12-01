@@ -130,6 +130,12 @@ func (s *Service) SetTorrentVerifier(v TorrentVerifier) {
 	}
 }
 
+// hasLibraryCatalog reports whether an external Emby server or the built-in VelaCinema local catalog
+// is enabled and wired for media existence and episode completeness checks.
+func (s *Service) hasLibraryCatalog(cfg *config.Config) bool {
+	return s != nil && s.emby != nil && cfg != nil && (cfg.Emby.Enabled || cfg.Media.Enabled)
+}
+
 func (s *Service) tryBeginSearch(id int64) bool {
 	if id <= 0 {
 		return true
@@ -499,9 +505,9 @@ func (s *Service) SyncDouban(ctx context.Context) (*DoubanSyncResult, error) {
 				detail.MediaType = model.MediaTypeMovie
 			}
 
-			// Check Emby completeness
+			// Check Emby / built-in VelaCinema library completeness
 			var embyMissing []int
-			if s.emby != nil && cfg.Emby.Enabled {
+			if s.hasLibraryCatalog(cfg) {
 				if isSeriesType(detail.MediaType) {
 					season := detail.Season
 					if season <= 0 {
@@ -704,8 +710,8 @@ func (s *Service) searchLoadedSubscriptionLocked(
 	hadMissingBeforeSync := len(sub.MissingEpisodes) > 0
 	resolvedAll := false
 
-	// 1. Check Emby first to refresh completion / missing episode status
-	if !skipEmbyCheck && s.emby != nil && cfg.Emby.Enabled {
+	// 1. Check Emby / built-in VelaCinema library first to refresh completion / missing episode status
+	if !skipEmbyCheck && s.hasLibraryCatalog(cfg) {
 		if isSeriesType(sub.MediaType) {
 			season := sub.Season
 			if season <= 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -22,33 +23,42 @@ import (
 	"velabox/internal/download"
 	"velabox/internal/emby"
 	"velabox/internal/embyaudit"
+	"velabox/internal/media"
 	"velabox/internal/mteam"
 	"velabox/internal/organizer"
 	"velabox/internal/qb"
 	"velabox/internal/scheduler"
 	"velabox/internal/server"
+	"velabox/internal/storage"
 	"velabox/internal/store"
 	"velabox/internal/subscribe"
+	"velabox/internal/transcode"
 	"velabox/internal/updater"
+	"velabox/internal/webdav"
 )
 
-var version = "v1.2.1"
+var version = "v1.3.0"
 
 type application struct {
-	cfgMgr       *config.Manager
-	store        *store.Store
-	mteamClient  *mteam.Client
-	qbClient     *qb.Client
-	downloadMgr  *download.Manager
-	brushEngine  *brush.Engine
-	doubanClient *douban.Client
-	embyClient   *emby.Client
-	aiAnalyzer   *ai.Analyzer
-	subSvc       *subscribe.Service
-	orgSvc       *organizer.Service
-	auditSvc     *embyaudit.Service
-	updaterMgr   *updater.Manager
-	httpServer   *server.Server
+	cfgMgr        *config.Manager
+	store         *store.Store
+	mteamClient   *mteam.Client
+	qbClient      *qb.Client
+	downloadMgr   *download.Manager
+	brushEngine   *brush.Engine
+	doubanClient  *douban.Client
+	embyClient    *emby.Client
+	aiAnalyzer    *ai.Analyzer
+	transcodeMgr  *transcode.Manager
+	mediaSvc      *media.Service
+	webdavHandler *webdav.Handler
+	spaceGuard    *storage.SpaceGuard
+	hybridLib     *hybridLibraryAdapter
+	subSvc        *subscribe.Service
+	orgSvc        *organizer.Service
+	auditSvc      *embyaudit.Service
+	updaterMgr    *updater.Manager
+	httpServer    *server.Server
 
 	schedMu sync.Mutex
 	sched   *scheduler.Scheduler
@@ -70,8 +80,10 @@ type application struct {
 	restartCancel    context.CancelFunc
 	restartRequested atomic.Bool
 
-	initialUpdateOnce  sync.Once
-	initialUpdateDelay time.Duration
+	initialUpdateOnce      sync.Once
+	initialUpdateDelay     time.Duration
+	initialSpaceGuardOnce  sync.Once
+	initialSpaceGuardDelay time.Duration
 
 	closeOnce sync.Once
 	bgCtx     context.Context
@@ -100,11 +112,15 @@ type schedulerFingerprintSpec struct {
 	SubSearchHours    int                `json:"sub_search_hours"`
 	EmbyEnabled       bool               `json:"emby_enabled"`
 	EmbySyncHours     int                `json:"emby_sync_hours"`
-	AutoRemoveEnabled  bool               `json:"auto_remove_enabled"`
-	AutoRemoveSec      int                `json:"auto_remove_sec"`
-	AutoUpdateEnabled  bool               `json:"auto_update_enabled"`
-	AutoUpdateHours    int                `json:"auto_update_hours"`
-	AutoUpdateApply    bool               `json:"auto_update_apply"`
+	AutoRemoveEnabled    bool               `json:"auto_remove_enabled"`
+	AutoRemoveSec        int                `json:"auto_remove_sec"`
+	AutoUpdateEnabled    bool               `json:"auto_update_enabled"`
+	AutoUpdateHours      int                `json:"auto_update_hours"`
+	AutoUpdateApply      bool               `json:"auto_update_apply"`
+	MediaEnabled         bool               `json:"media_enabled"`
+	MediaScanIntervalMin int                `json:"media_scan_interval_min"`
+	StorageGuardEnabled  bool               `json:"storage_guard_enabled"`
+	StorageGuardIntMin   int                `json:"storage_guard_interval_min"`
 }
 
 type qbCategoryFingerprintSpec struct {
@@ -131,11 +147,15 @@ func computeSchedulerFingerprint(cfg *config.Config) string {
 		SubSearchHours:    cfg.Subscribe.SearchIntervalHours,
 		EmbyEnabled:       cfg.Emby.Enabled,
 		EmbySyncHours:     cfg.Emby.SyncIntervalHours,
-		AutoRemoveEnabled: cfg.AutoRemove.Enabled,
-		AutoRemoveSec:     cfg.AutoRemove.IntervalSec,
-		AutoUpdateEnabled: cfg.AutoUpdate.Enabled,
-		AutoUpdateHours:   cfg.AutoUpdate.CheckIntervalHours,
-		AutoUpdateApply:   cfg.AutoUpdate.AutoApply,
+		AutoRemoveEnabled:    cfg.AutoRemove.Enabled,
+		AutoRemoveSec:        cfg.AutoRemove.IntervalSec,
+		AutoUpdateEnabled:    cfg.AutoUpdate.Enabled,
+		AutoUpdateHours:      cfg.AutoUpdate.CheckIntervalHours,
+		AutoUpdateApply:      cfg.AutoUpdate.AutoApply,
+		MediaEnabled:         cfg.Media.Enabled,
+		MediaScanIntervalMin: cfg.Media.ScanIntervalMinutes,
+		StorageGuardEnabled:  cfg.StorageGuard.Enabled,
+		StorageGuardIntMin:   cfg.StorageGuard.CheckIntervalMinutes,
 	}
 	if len(cfg.Organizer.SyncDirs) > 0 {
 		spec.OrgSyncDirs = make([]syncDirSchedSpec, len(cfg.Organizer.SyncDirs))
@@ -185,17 +205,58 @@ func buildApplication(cfgPath string) (*application, error) {
 	downloadMgr := download.NewManager(cfgMgr, st, qbClient)
 	brushEngine := brush.NewEngine(cfgMgr, st, mteamClient, &brushQBAdapter{
 		client:   qbClient,
+		cfgMgr:   cfgMgr,
 		onMutate: downloadMgr.InvalidateTorrentCache,
 	})
 	doubanClient := douban.NewClient(cfgMgr)
 	embyClient := emby.NewClient(cfgMgr)
 	aiAnalyzer := ai.NewAnalyzer(cfgMgr, st)
 
+	transcodeMgr := transcode.NewManager(cfgMgr)
+	mediaSvc := media.NewService(cfgMgr, st, aiAnalyzer.TMDB(), transcodeMgr)
+	if _, syncErr := mediaSvc.SyncConfiguredLibraries(); syncErr != nil {
+		log.Printf("[Boot] sync configured media libraries warning: %v", syncErr)
+	}
+	webdavHandler := webdav.NewHandler(
+		"/webdav",
+		func() (bool, string, string, bool, string, []webdav.Root) {
+			c := cfgMgr.ReadOnly()
+			return c.Media.Enabled && c.Media.WebDAVEnabled,
+				c.Media.WebDAVUsername,
+				c.Media.WebDAVPassword,
+				c.Media.WebDAVAllowAnonymous,
+				c.Server.APIKey,
+				mediaSvc.WebDAVRoots()
+		},
+		webdav.WithAuthConfigProvider(func() (bool, string, string, bool, string) {
+			c := cfgMgr.ReadOnly()
+			return c.Media.Enabled && c.Media.WebDAVEnabled,
+				c.Media.WebDAVUsername,
+				c.Media.WebDAVPassword,
+				c.Media.WebDAVAllowAnonymous,
+				c.Server.APIKey
+		}),
+		webdav.WithAllowedSymlinkRoots(func() ([]string, []string) {
+			return collectWebDAVSymlinkRoots(cfgMgr.ReadOnly())
+		}),
+		webdav.WithStreamHook(webdav.ActiveStreamHook{
+			OnStreamStart: mediaSvc.AcquireStream,
+			OnStreamEnd:   mediaSvc.ReleaseStream,
+		}),
+	)
+	spaceGuard := storage.NewSpaceGuard(cfgMgr, st, brushEngine, mediaSvc)
+	hybridLib := &hybridLibraryAdapter{
+		cfgMgr: cfgMgr,
+		st:     st,
+		emby:   embyClient,
+		media:  mediaSvc,
+	}
+
 	subSvc := subscribe.NewService(
 		cfgMgr,
 		st,
 		doubanClient,
-		embyClient,
+		hybridLib,
 		&subscribeMTeamAdapter{client: mteamClient},
 		&subscribeDownloaderAdapter{mgr: downloadMgr},
 	)
@@ -205,38 +266,47 @@ func buildApplication(cfgPath string) (*application, error) {
 		cfgMgr,
 		st,
 		aiAnalyzer,
-		embyClient,
+		hybridLib,
 		&organizerQBAdapter{qbClient: qbClient, cfgMgr: cfgMgr},
 	)
+	orgSvc.SetMediaIndexer(mediaSvc)
+	orgSvc.SetSpaceGuard(&organizerSpaceGuardAdapter{sg: spaceGuard, cfgMgr: cfgMgr})
 
 	auditSvc := embyaudit.NewService(
 		cfgMgr,
 		st,
-		embyClient,
+		hybridLib,
 		&subscribeMTeamAdapter{client: mteamClient},
 		subSvc,
 		&auditDownloaderAdapter{mgr: downloadMgr},
 		aiAnalyzer,
 	)
+	auditSvc.SetMediaIndexer(mediaSvc)
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	app := &application{
-		cfgMgr:             cfgMgr,
-		store:              st,
-		mteamClient:        mteamClient,
-		qbClient:           qbClient,
-		downloadMgr:        downloadMgr,
-		brushEngine:        brushEngine,
-		doubanClient:       doubanClient,
-		embyClient:         embyClient,
-		aiAnalyzer:         aiAnalyzer,
-		subSvc:             subSvc,
-		orgSvc:             orgSvc,
-		auditSvc:           auditSvc,
-		initialUpdateDelay: 15 * time.Second,
-		bgCtx:              bgCtx,
-		bgCancel:           bgCancel,
+		cfgMgr:                 cfgMgr,
+		store:                  st,
+		mteamClient:            mteamClient,
+		qbClient:               qbClient,
+		downloadMgr:            downloadMgr,
+		brushEngine:            brushEngine,
+		doubanClient:           doubanClient,
+		embyClient:             embyClient,
+		aiAnalyzer:             aiAnalyzer,
+		transcodeMgr:           transcodeMgr,
+		mediaSvc:               mediaSvc,
+		webdavHandler:          webdavHandler,
+		spaceGuard:             spaceGuard,
+		hybridLib:              hybridLib,
+		subSvc:                 subSvc,
+		orgSvc:                 orgSvc,
+		auditSvc:               auditSvc,
+		initialUpdateDelay:     15 * time.Second,
+		initialSpaceGuardDelay: 90 * time.Second,
+		bgCtx:                  bgCtx,
+		bgCancel:               bgCancel,
 	}
 
 	app.updaterMgr = updater.NewManager(
@@ -265,15 +335,18 @@ func buildApplication(cfgPath string) (*application, error) {
 			svc:     subSvc,
 			douban:  doubanClient,
 			st:      st,
-			emby:    embyClient,
+			emby:    hybridLib,
 			ai:      aiAnalyzer,
 			cfgMgr:  cfgMgr,
 			posters: newPosterCache(cfgMgr),
 		},
-		Emby:              &serverEmbyAdapter{client: embyClient, st: st},
+		Emby:              &serverEmbyAdapter{client: hybridLib, st: st},
 		EmbyAudit:         auditSvc,
 		Organizer:         &serverOrganizerAdapter{svc: orgSvc, st: st, downloadMgr: downloadMgr, cfgMgr: cfgMgr},
 		Updater:           app.updaterMgr,
+		Media:             &serverMediaAdapter{svc: mediaSvc, st: st},
+		WebDAV:            webdavHandler,
+		StorageGuard:      spaceGuard,
 		Version:           version,
 		DashboardCacheTTL: 3 * time.Second,
 		OnConfigUpdate: func(updated config.Config) {
@@ -282,6 +355,12 @@ func buildApplication(cfgPath string) (*application, error) {
 			}
 			if app.updaterMgr != nil {
 				app.updaterMgr.SyncFromConfig()
+			}
+			if app.mediaSvc != nil {
+				if _, syncErr := app.mediaSvc.SyncConfiguredLibraries(); syncErr != nil {
+					log.Printf("[App] sync configured media libraries warning: %v", syncErr)
+				}
+				app.mediaSvc.RefreshCapabilities()
 			}
 			if tz := strings.TrimSpace(updated.Server.TZ); tz != "" && os.Getenv("TZ") != tz {
 				_ = os.Setenv("TZ", tz)
@@ -309,6 +388,8 @@ func buildApplication(cfgPath string) (*application, error) {
 			}
 		},
 	})
+
+	mediaSvc.Start(app.bgCtx)
 
 	return app, nil
 }
@@ -461,6 +542,50 @@ func (a *application) scheduleDeferredInitialUpdateCheck(runCtx context.Context)
 	})
 }
 
+func (a *application) scheduleDeferredInitialSpaceGuardCheck(runCtx context.Context) {
+	a.initialSpaceGuardOnce.Do(func() {
+		if a.spaceGuard == nil {
+			return
+		}
+		delay := a.initialSpaceGuardDelay
+		if delay <= 0 {
+			delay = 90 * time.Second
+		}
+		a.reloadMu.Lock()
+		if a.reloadClosed {
+			a.reloadMu.Unlock()
+			return
+		}
+		a.bgWG.Add(1)
+		a.reloadMu.Unlock()
+
+		go func() {
+			defer a.bgWG.Done()
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-a.bgCtx.Done():
+				return
+			case <-runCtx.Done():
+				return
+			case <-timer.C:
+			}
+			if !a.cfgMgr.ReadOnly().StorageGuard.Enabled {
+				return
+			}
+			taskCtx, cancel := context.WithCancel(a.bgCtx)
+			stopWatch := context.AfterFunc(runCtx, cancel)
+			defer func() {
+				stopWatch()
+				cancel()
+			}()
+			if _, err := a.spaceGuard.RunCheck(taskCtx, "boot", false); err != nil && !errors.Is(err, storage.ErrAlreadyRunning) {
+				log.Printf("[StorageGuard] deferred startup check failed: %v", err)
+			}
+		}()
+	})
+}
+
 func (a *application) startScheduler(ctx context.Context) {
 	a.schedMu.Lock()
 	a.runCtx = ctx
@@ -563,6 +688,13 @@ func (a *application) reloadScheduler() {
 	// 3. M-Team Brush tasks & clean / free-deadline throttling
 	if cfg.MTeam.Enabled && cfg.Brush.Enabled {
 		sched.Register("mteam-brush-run", 1*time.Minute, false, func(ctx context.Context) error {
+			if a.spaceGuard != nil {
+				checkPath := resolveBrushCircuitCheckPath(a.cfgMgr.ReadOnly())
+				if checkPath != "" && a.spaceGuard.IsMountCircuitOpen(checkPath) {
+					log.Printf("[Brush] skipping brush run: storage space guard circuit breaker is open for %q", checkPath)
+					return nil
+				}
+			}
 			_, err := a.brushEngine.RunAllActive(ctx)
 			return err
 		})
@@ -588,12 +720,18 @@ func (a *application) reloadScheduler() {
 		})
 	}
 
-	// 6. Emby library metadata & folder structure sync
-	if cfg.Emby.Enabled && cfg.Emby.SyncIntervalHours > 0 {
-		sched.Register("emby-library-sync", time.Duration(cfg.Emby.SyncIntervalHours)*time.Hour, false, func(ctx context.Context) error {
-			_, err := a.embyClient.SyncLibrary(ctx, a.store)
-			return err
-		})
+	// 6. Emby library metadata & folder structure sync (mirrors built-in VelaCinema catalog when running Emby-free)
+	if cfg.Emby.Enabled || cfg.Media.Enabled {
+		syncHours := cfg.Emby.SyncIntervalHours
+		if syncHours <= 0 && cfg.Media.Enabled {
+			syncHours = 6
+		}
+		if syncHours > 0 {
+			sched.Register("emby-library-sync", time.Duration(syncHours)*time.Hour, false, func(ctx context.Context) error {
+				_, err := a.hybridLib.SyncLibrary(ctx, a.store)
+				return err
+			})
+		}
 	}
 
 	// 7. Scheduled directory sync to Emby (per enabled SyncDir with individual interval fallback)
@@ -649,6 +787,28 @@ func (a *application) reloadScheduler() {
 		})
 	}
 
+	// 11. Built-in VelaCinema periodic library scan
+	if cfg.Media.Enabled && cfg.Media.ScanIntervalMinutes > 0 && a.mediaSvc != nil {
+		sched.Register("media-library-scan", time.Duration(cfg.Media.ScanIntervalMinutes)*time.Minute, true, func(ctx context.Context) error {
+			_, err := a.mediaSvc.ScanAll(ctx, false)
+			if errors.Is(err, media.ErrScanAlreadyRunning) {
+				return nil
+			}
+			return err
+		})
+	}
+
+	// 12. Disk Space Guard periodic check (>96% auto-cleanup; runAtBoot=false so config reloads never trigger surprise cleanups)
+	if cfg.StorageGuard.Enabled && cfg.StorageGuard.CheckIntervalMinutes > 0 && a.spaceGuard != nil {
+		sched.Register("storage-space-guard", time.Duration(cfg.StorageGuard.CheckIntervalMinutes)*time.Minute, false, func(ctx context.Context) error {
+			_, err := a.spaceGuard.RunCheck(ctx, "auto", false)
+			if errors.Is(err, storage.ErrAlreadyRunning) {
+				return nil
+			}
+			return err
+		})
+	}
+
 	sched.Start(runCtx)
 	a.sched = sched
 	log.Printf("[Scheduler] started %d periodic jobs", len(sched.Jobs()))
@@ -661,9 +821,6 @@ func (a *application) close() {
 		a.reloadPending = false
 		a.reloadMu.Unlock()
 
-		if a.bgCancel != nil {
-			a.bgCancel()
-		}
 		if a.updaterMgr != nil {
 			a.updaterMgr.Shutdown()
 		}
@@ -677,7 +834,15 @@ func (a *application) close() {
 		}
 		a.schedMu.Unlock()
 
+		if a.bgCancel != nil {
+			a.bgCancel()
+		}
+
 		a.bgWG.Wait()
+
+		if a.mediaSvc != nil {
+			_ = a.mediaSvc.Close()
+		}
 
 		if a.store != nil {
 			_ = a.store.Close()
@@ -700,6 +865,7 @@ func run(cfgPath string) (restart bool, exePath string, err error) {
 	app.setRestartCancel(cancelRun)
 
 	app.startScheduler(ctx)
+	app.scheduleDeferredInitialSpaceGuardCheck(ctx)
 
 	cfg := app.cfgMgr.Get()
 	log.Printf("[Boot] VelaBox (%s) starting on %s:%d (config=%s, data=%s)",

@@ -217,23 +217,64 @@ type TMDBSeasonInfo struct {
 
 // TMDBTVDetails holds detailed season and airing metadata for a TV/Anime series from TMDB.
 type TMDBTVDetails struct {
-	TMDBID           string           `json:"tmdb_id"`
-	Name             string           `json:"name"`
-	OriginalName     string           `json:"original_name"`
-	FirstAirDate     string           `json:"first_air_date"`
-	PosterPath       string           `json:"poster_path,omitempty"`
-	Overview         string           `json:"overview,omitempty"`
-	Status           string           `json:"status"`
-	InProduction     bool             `json:"in_production"`
-	NumberOfSeasons  int              `json:"number_of_seasons"`
-	NumberOfEpisodes int              `json:"number_of_episodes"`
-	GenreIDs         []int            `json:"genre_ids"`
-	OriginCountry    []string         `json:"origin_country"`
-	OriginalLanguage string           `json:"original_language"`
-	LastAirSeason    int              `json:"last_air_season"`
-	LastAirEpisode   int              `json:"last_air_episode"`
-	LastAirDate      string           `json:"last_air_date"`
-	Seasons          []TMDBSeasonInfo `json:"seasons"`
+	TMDBID           string                  `json:"tmdb_id"`
+	Name             string                  `json:"name"`
+	OriginalName     string                  `json:"original_name"`
+	FirstAirDate     string                  `json:"first_air_date"`
+	PosterPath       string                  `json:"poster_path,omitempty"`
+	BackdropPath     string                  `json:"backdrop_path,omitempty"`
+	Overview         string                  `json:"overview,omitempty"`
+	Tagline          string                  `json:"tagline,omitempty"`
+	VoteAverage      float64                 `json:"vote_average,omitempty"`
+	Status           string                  `json:"status"`
+	InProduction     bool                    `json:"in_production"`
+	NumberOfSeasons  int                     `json:"number_of_seasons"`
+	NumberOfEpisodes int                     `json:"number_of_episodes"`
+	GenreIDs         []int                   `json:"genre_ids"`
+	GenreNames       []string                `json:"genre_names,omitempty"`
+	OriginCountry    []string                `json:"origin_country"`
+	OriginalLanguage string                  `json:"original_language"`
+	LastAirSeason    int                     `json:"last_air_season"`
+	LastAirEpisode   int                     `json:"last_air_episode"`
+	LastAirDate      string                  `json:"last_air_date"`
+	Seasons          []TMDBSeasonInfo        `json:"seasons"`
+	Cast             []model.MediaCastMember `json:"cast,omitempty"`
+}
+
+// TMDBMovieDetails holds rich movie metadata from TMDB /3/movie/{id}.
+type TMDBMovieDetails struct {
+	TMDBID           string                  `json:"tmdb_id"`
+	IMDBID           string                  `json:"imdb_id,omitempty"`
+	Title            string                  `json:"title"`
+	OriginalTitle    string                  `json:"original_title"`
+	ReleaseDate      string                  `json:"release_date"`
+	Runtime          int                     `json:"runtime,omitempty"` // minutes
+	PosterPath       string                  `json:"poster_path,omitempty"`
+	BackdropPath     string                  `json:"backdrop_path,omitempty"`
+	Overview         string                  `json:"overview,omitempty"`
+	Tagline          string                  `json:"tagline,omitempty"`
+	VoteAverage      float64                 `json:"vote_average,omitempty"`
+	Status           string                  `json:"status,omitempty"`
+	GenreIDs         []int                   `json:"genre_ids,omitempty"`
+	GenreNames       []string                `json:"genre_names,omitempty"`
+	OriginCountry    []string                `json:"origin_country,omitempty"`
+	OriginalLanguage string                  `json:"original_language,omitempty"`
+	CollectionID     string                  `json:"collection_id,omitempty"`
+	CollectionName   string                  `json:"collection_name,omitempty"`
+	CollectionPoster string                  `json:"collection_poster,omitempty"`
+	Cast             []model.MediaCastMember `json:"cast,omitempty"`
+}
+
+// TMDBEpisodeInfo holds single-episode metadata from TMDB /3/tv/{id}/season/{n}.
+type TMDBEpisodeInfo struct {
+	SeasonNumber  int     `json:"season_number"`
+	EpisodeNumber int     `json:"episode_number"`
+	Name          string  `json:"name"`
+	Overview      string  `json:"overview,omitempty"`
+	AirDate       string  `json:"air_date,omitempty"`
+	Runtime       int     `json:"runtime,omitempty"` // minutes
+	StillPath     string  `json:"still_path,omitempty"`
+	VoteAverage   float64 `json:"vote_average,omitempty"`
 }
 
 type tmdbSearchCacheEntry struct {
@@ -256,8 +297,10 @@ type TMDBClient struct {
 	cacheMu     sync.RWMutex
 	store       *store.Store
 	searchCache map[string]tmdbSearchCacheEntry
-	searchSF    singleflightGroup[*TMDBInfo]
-	tvDetailSF  singleflightGroup[*TMDBTVDetails]
+	searchSF      singleflightGroup[*TMDBInfo]
+	tvDetailSF    singleflightGroup[*TMDBTVDetails]
+	movieDetailSF singleflightGroup[*TMDBMovieDetails]
+	seasonEpSF    singleflightGroup[[]TMDBEpisodeInfo]
 }
 
 // NewTMDBClient creates an optional TMDB verification client.
@@ -317,11 +360,37 @@ func cloneTMDBTVDetails(in *TMDBTVDetails) *TMDBTVDetails {
 	if len(in.GenreIDs) > 0 {
 		cp.GenreIDs = append([]int(nil), in.GenreIDs...)
 	}
+	if len(in.GenreNames) > 0 {
+		cp.GenreNames = append([]string(nil), in.GenreNames...)
+	}
 	if len(in.OriginCountry) > 0 {
 		cp.OriginCountry = append([]string(nil), in.OriginCountry...)
 	}
 	if len(in.Seasons) > 0 {
 		cp.Seasons = append([]TMDBSeasonInfo(nil), in.Seasons...)
+	}
+	if len(in.Cast) > 0 {
+		cp.Cast = append([]model.MediaCastMember(nil), in.Cast...)
+	}
+	return &cp
+}
+
+func cloneTMDBMovieDetails(in *TMDBMovieDetails) *TMDBMovieDetails {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.GenreIDs) > 0 {
+		cp.GenreIDs = append([]int(nil), in.GenreIDs...)
+	}
+	if len(in.GenreNames) > 0 {
+		cp.GenreNames = append([]string(nil), in.GenreNames...)
+	}
+	if len(in.OriginCountry) > 0 {
+		cp.OriginCountry = append([]string(nil), in.OriginCountry...)
+	}
+	if len(in.Cast) > 0 {
+		cp.Cast = append([]model.MediaCastMember(nil), in.Cast...)
 	}
 	return &cp
 }
@@ -697,13 +766,22 @@ func (c *TMDBClient) doSearch(ctx context.Context, hc *http.Client, baseURL, sea
 	return parsed.Results, nil
 }
 
+type tmdbCastRaw struct {
+	Name        string `json:"name"`
+	Character   string `json:"character"`
+	ProfilePath string `json:"profile_path"`
+}
+
 type tmdbTVDetailsResp struct {
 	ID               int      `json:"id"`
 	Name             string   `json:"name"`
 	OriginalName     string   `json:"original_name"`
 	FirstAirDate     string   `json:"first_air_date"`
 	PosterPath       string   `json:"poster_path"`
+	BackdropPath     string   `json:"backdrop_path"`
 	Overview         string   `json:"overview"`
+	Tagline          string   `json:"tagline"`
+	VoteAverage      float64  `json:"vote_average"`
 	Status           string   `json:"status"`
 	InProduction     bool     `json:"in_production"`
 	NumberOfSeasons  int      `json:"number_of_seasons"`
@@ -720,11 +798,47 @@ type tmdbTVDetailsResp struct {
 		AirDate       string `json:"air_date"`
 	} `json:"last_episode_to_air"`
 	Seasons []TMDBSeasonInfo `json:"seasons"`
+	Credits *struct {
+		Cast []tmdbCastRaw `json:"cast"`
+	} `json:"credits"`
 }
 
-// GetTVDetails fetches full season/episode counts and airing status from TMDB /3/tv/{id}.
+func extractTopCast(raw []tmdbCastRaw, limit int) []model.MediaCastMember {
+	if len(raw) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(raw) > limit {
+		raw = raw[:limit]
+	}
+	out := make([]model.MediaCastMember, 0, len(raw))
+	for _, c := range raw {
+		name := strings.TrimSpace(c.Name)
+		if name == "" {
+			continue
+		}
+		out = append(out, model.MediaCastMember{
+			Name:        name,
+			Character:   strings.TrimSpace(c.Character),
+			ProfilePath: strings.TrimSpace(c.ProfilePath),
+		})
+	}
+	return out
+}
+
+// GetTVDetails fetches full season/episode counts and airing status from TMDB /3/tv/{id},
+// backed by a 24h SQLite kv_cache (scoped by domain, language, and tmdbID) when a Store is attached.
 // Returns (nil, nil) if TMDB API key is not configured or tmdbID is invalid.
 func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDetails, error) {
+	return c.getTVDetails(ctx, tmdbID, false)
+}
+
+// GetTVDetailsFresh bypasses the SQLite kv_cache read to fetch live TV details from TMDB
+// and updates the 24h kv_cache entry on success.
+func (c *TMDBClient) GetTVDetailsFresh(ctx context.Context, tmdbID string) (*TMDBTVDetails, error) {
+	return c.getTVDetails(ctx, tmdbID, true)
+}
+
+func (c *TMDBClient) getTVDetails(ctx context.Context, tmdbID string, bypassCache bool) (*TMDBTVDetails, error) {
 	if c == nil || c.cfgMgr == nil {
 		return nil, nil
 	}
@@ -754,11 +868,37 @@ func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDe
 		lang = "zh-CN"
 	}
 
+	cacheKey := "tmdb:tv_detail:v1:" + strings.ToLower(baseURL) + ":" + strings.ToLower(lang) + ":" + tmdbID
+	if !bypassCache {
+		if st := c.getStore(); st != nil {
+			if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
+				var d TMDBTVDetails
+				if json.Unmarshal([]byte(cached), &d) == nil && d.TMDBID != "" {
+					return cloneTMDBTVDetails(&d), nil
+				}
+			}
+		}
+	}
+
 	sfKey := strings.ToLower(baseURL) + "|" + strings.ToLower(lang) + "|" + tmdbID
+	if bypassCache {
+		sfKey = "fresh|" + sfKey
+	}
 	details, err := c.tvDetailSF.Do(ctx, sfKey, func(callCtx context.Context) (*TMDBTVDetails, error) {
+		if !bypassCache {
+			if st := c.getStore(); st != nil {
+				if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
+					var d TMDBTVDetails
+					if json.Unmarshal([]byte(cached), &d) == nil && d.TMDBID != "" {
+						return &d, nil
+					}
+				}
+			}
+		}
 		q := url.Values{}
 		q.Set("api_key", apiKey)
 		q.Set("language", lang)
+		q.Set("append_to_response", "credits")
 
 		reqURL := fmt.Sprintf("%s/3/tv/%s?%s", baseURL, url.PathEscape(tmdbID), q.Encode())
 		var parsed tmdbTVDetailsResp
@@ -770,10 +910,18 @@ func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDe
 			return nil, nil
 		}
 		genreIDs := make([]int, 0, len(parsed.Genres))
+		genreNames := make([]string, 0, len(parsed.Genres))
 		for _, g := range parsed.Genres {
 			if g.ID > 0 {
 				genreIDs = append(genreIDs, g.ID)
 			}
+			if name := strings.TrimSpace(g.Name); name != "" {
+				genreNames = append(genreNames, name)
+			}
+		}
+		var cast []model.MediaCastMember
+		if parsed.Credits != nil {
+			cast = extractTopCast(parsed.Credits.Cast, 12)
 		}
 		d := &TMDBTVDetails{
 			TMDBID:           strconv.Itoa(parsed.ID),
@@ -781,15 +929,20 @@ func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDe
 			OriginalName:     strings.TrimSpace(parsed.OriginalName),
 			FirstAirDate:     strings.TrimSpace(parsed.FirstAirDate),
 			PosterPath:       strings.TrimSpace(parsed.PosterPath),
+			BackdropPath:     strings.TrimSpace(parsed.BackdropPath),
 			Overview:         strings.TrimSpace(parsed.Overview),
+			Tagline:          strings.TrimSpace(parsed.Tagline),
+			VoteAverage:      parsed.VoteAverage,
 			Status:           strings.TrimSpace(parsed.Status),
 			InProduction:     parsed.InProduction,
 			NumberOfSeasons:  parsed.NumberOfSeasons,
 			NumberOfEpisodes: parsed.NumberOfEpisodes,
 			GenreIDs:         genreIDs,
+			GenreNames:       genreNames,
 			OriginCountry:    append([]string(nil), parsed.OriginCountry...),
 			OriginalLanguage: strings.ToLower(strings.TrimSpace(parsed.OriginalLanguage)),
 			Seasons:          append([]TMDBSeasonInfo(nil), parsed.Seasons...),
+			Cast:             cast,
 		}
 		if d.TMDBID == "0" || d.TMDBID == "" {
 			d.TMDBID = tmdbID
@@ -799,12 +952,226 @@ func (c *TMDBClient) GetTVDetails(ctx context.Context, tmdbID string) (*TMDBTVDe
 			d.LastAirEpisode = parsed.LastEpisodeToAir.EpisodeNumber
 			d.LastAirDate = strings.TrimSpace(parsed.LastEpisodeToAir.AirDate)
 		}
+		if st := c.getStore(); st != nil {
+			if b, mErr := json.Marshal(d); mErr == nil {
+				_ = st.CacheSet(cacheKey, string(b), 24*time.Hour)
+			}
+		}
 		return d, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return cloneTMDBTVDetails(details), nil
+}
+
+type tmdbMovieDetailsResp struct {
+	ID               int      `json:"id"`
+	IMDBID           string   `json:"imdb_id"`
+	Title            string   `json:"title"`
+	OriginalTitle    string   `json:"original_title"`
+	ReleaseDate      string   `json:"release_date"`
+	Runtime          int      `json:"runtime"`
+	PosterPath       string   `json:"poster_path"`
+	BackdropPath     string   `json:"backdrop_path"`
+	Overview         string   `json:"overview"`
+	Tagline          string   `json:"tagline"`
+	VoteAverage      float64  `json:"vote_average"`
+	Status           string   `json:"status"`
+	OriginCountry    []string `json:"origin_country"`
+	OriginalLanguage string   `json:"original_language"`
+	Genres           []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	} `json:"genres"`
+	BelongsToCollection *struct {
+		ID         int    `json:"id"`
+		Name       string `json:"name"`
+		PosterPath string `json:"poster_path"`
+	} `json:"belongs_to_collection"`
+	Credits *struct {
+		Cast []tmdbCastRaw `json:"cast"`
+	} `json:"credits"`
+}
+
+// GetMovieDetails fetches full movie metadata, cast, and collection info from TMDB /3/movie/{id}.
+func (c *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID string) (*TMDBMovieDetails, error) {
+	if c == nil || c.cfgMgr == nil {
+		return nil, nil
+	}
+	cfg := c.cfgMgr.ReadOnly().TMDB
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, nil
+	}
+	tmdbID = strings.TrimSpace(tmdbID)
+	if tmdbID == "" {
+		return nil, nil
+	}
+	if _, err := strconv.Atoi(tmdbID); err != nil {
+		return nil, nil
+	}
+	domain := strings.TrimSpace(cfg.Domain)
+	if domain == "" {
+		domain = "api.tmdb.org"
+	}
+	baseURL := strings.TrimRight(domain, "/")
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "https://" + baseURL
+	}
+	lang := strings.TrimSpace(cfg.Language)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+
+	cacheKey := "tmdb:movie_detail:v1:" + strings.ToLower(lang) + ":" + tmdbID
+	if st := c.getStore(); st != nil {
+		if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
+			var d TMDBMovieDetails
+			if json.Unmarshal([]byte(cached), &d) == nil && d.TMDBID != "" {
+				return cloneTMDBMovieDetails(&d), nil
+			}
+		}
+	}
+
+	sfKey := strings.ToLower(baseURL) + "|" + strings.ToLower(lang) + "|" + tmdbID
+	details, err := c.movieDetailSF.Do(ctx, sfKey, func(callCtx context.Context) (*TMDBMovieDetails, error) {
+		q := url.Values{}
+		q.Set("api_key", apiKey)
+		q.Set("language", lang)
+		q.Set("append_to_response", "credits")
+		reqURL := fmt.Sprintf("%s/3/movie/%s?%s", baseURL, url.PathEscape(tmdbID), q.Encode())
+		var parsed tmdbMovieDetailsResp
+		statusCode, err := c.doTMDBGetJSON(callCtx, c.clientFor(cfg), reqURL, apiKey, "movie detail", true, &parsed)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		genreIDs := make([]int, 0, len(parsed.Genres))
+		genreNames := make([]string, 0, len(parsed.Genres))
+		for _, g := range parsed.Genres {
+			if g.ID > 0 {
+				genreIDs = append(genreIDs, g.ID)
+			}
+			if name := strings.TrimSpace(g.Name); name != "" {
+				genreNames = append(genreNames, name)
+			}
+		}
+		var cast []model.MediaCastMember
+		if parsed.Credits != nil {
+			cast = extractTopCast(parsed.Credits.Cast, 12)
+		}
+		d := &TMDBMovieDetails{
+			TMDBID:           strconv.Itoa(parsed.ID),
+			IMDBID:           strings.TrimSpace(parsed.IMDBID),
+			Title:            strings.TrimSpace(parsed.Title),
+			OriginalTitle:    strings.TrimSpace(parsed.OriginalTitle),
+			ReleaseDate:      strings.TrimSpace(parsed.ReleaseDate),
+			Runtime:          parsed.Runtime,
+			PosterPath:       strings.TrimSpace(parsed.PosterPath),
+			BackdropPath:     strings.TrimSpace(parsed.BackdropPath),
+			Overview:         strings.TrimSpace(parsed.Overview),
+			Tagline:          strings.TrimSpace(parsed.Tagline),
+			VoteAverage:      parsed.VoteAverage,
+			Status:           strings.TrimSpace(parsed.Status),
+			GenreIDs:         genreIDs,
+			GenreNames:       genreNames,
+			OriginCountry:    append([]string(nil), parsed.OriginCountry...),
+			OriginalLanguage: strings.ToLower(strings.TrimSpace(parsed.OriginalLanguage)),
+			Cast:             cast,
+		}
+		if d.TMDBID == "0" || d.TMDBID == "" {
+			d.TMDBID = tmdbID
+		}
+		if parsed.BelongsToCollection != nil && parsed.BelongsToCollection.ID > 0 {
+			d.CollectionID = strconv.Itoa(parsed.BelongsToCollection.ID)
+			d.CollectionName = strings.TrimSpace(parsed.BelongsToCollection.Name)
+			d.CollectionPoster = strings.TrimSpace(parsed.BelongsToCollection.PosterPath)
+		}
+		if st := c.getStore(); st != nil {
+			if b, mErr := json.Marshal(d); mErr == nil {
+				_ = st.CacheSet(cacheKey, string(b), 72*time.Hour)
+			}
+		}
+		return d, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneTMDBMovieDetails(details), nil
+}
+
+type tmdbSeasonEpisodesResp struct {
+	Episodes []TMDBEpisodeInfo `json:"episodes"`
+}
+
+// GetTVSeasonEpisodes fetches episode metadata and stills from TMDB /3/tv/{id}/season/{n}.
+func (c *TMDBClient) GetTVSeasonEpisodes(ctx context.Context, tmdbID string, seasonNumber int) ([]TMDBEpisodeInfo, error) {
+	if c == nil || c.cfgMgr == nil || seasonNumber < 0 {
+		return nil, nil
+	}
+	cfg := c.cfgMgr.ReadOnly().TMDB
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if apiKey == "" {
+		return nil, nil
+	}
+	tmdbID = strings.TrimSpace(tmdbID)
+	if tmdbID == "" {
+		return nil, nil
+	}
+	if _, err := strconv.Atoi(tmdbID); err != nil {
+		return nil, nil
+	}
+	domain := strings.TrimSpace(cfg.Domain)
+	if domain == "" {
+		domain = "api.tmdb.org"
+	}
+	baseURL := strings.TrimRight(domain, "/")
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		baseURL = "https://" + baseURL
+	}
+	lang := strings.TrimSpace(cfg.Language)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+
+	cacheKey := fmt.Sprintf("tmdb:tv_season:v1:%s:%s:%d", strings.ToLower(lang), tmdbID, seasonNumber)
+	if st := c.getStore(); st != nil {
+		if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
+			var eps []TMDBEpisodeInfo
+			if json.Unmarshal([]byte(cached), &eps) == nil {
+				return eps, nil
+			}
+		}
+	}
+
+	sfKey := fmt.Sprintf("%s|%s|%s|%d", strings.ToLower(baseURL), strings.ToLower(lang), tmdbID, seasonNumber)
+	eps, err := c.seasonEpSF.Do(ctx, sfKey, func(callCtx context.Context) ([]TMDBEpisodeInfo, error) {
+		q := url.Values{}
+		q.Set("api_key", apiKey)
+		q.Set("language", lang)
+		reqURL := fmt.Sprintf("%s/3/tv/%s/season/%d?%s", baseURL, url.PathEscape(tmdbID), seasonNumber, q.Encode())
+		var parsed tmdbSeasonEpisodesResp
+		statusCode, err := c.doTMDBGetJSON(callCtx, c.clientFor(cfg), reqURL, apiKey, "tv season", true, &parsed)
+		if err != nil {
+			return nil, err
+		}
+		if statusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		if st := c.getStore(); st != nil {
+			if b, mErr := json.Marshal(parsed.Episodes); mErr == nil {
+				_ = st.CacheSet(cacheKey, string(b), 48*time.Hour)
+			}
+		}
+		return parsed.Episodes, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append([]TMDBEpisodeInfo(nil), eps...), nil
 }
 
 var reTMDBAPIKeyQuery = regexp.MustCompile(`(?i)([?&]api_key=)[^&\s"']+`)

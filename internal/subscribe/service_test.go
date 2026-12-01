@@ -1130,6 +1130,7 @@ func TestService_EmbyDisabledSkipsEmbyCalls(t *testing.T) {
 	cfgMgr, st := newTestEnv(t)
 	cfg := cfgMgr.Get()
 	cfg.Emby.Enabled = false
+	cfg.Media.Enabled = false
 	cfg.Douban.Enabled = true
 	cfg.Douban.Users = []string{"u1"}
 	cfg.Douban.Types = []string{"wish"}
@@ -2060,5 +2061,127 @@ func TestSearchSubscription_AITorrentVerifierBlocksMismatchAndAllowsMatch(t *tes
 	}
 	if len(dl.submitted) != 1 || dl.submitted[0].Torrent.ID != "t-good" {
 		t.Fatalf("expected only t-good submitted (skipping t-bad-highseed), got %+v", dl.submitted)
+	}
+}
+
+func TestService_EmbyDisabledMediaEnabledQueriesLocalCatalog(t *testing.T) {
+	cfgMgr, st := newTestEnv(t)
+	cfg := cfgMgr.Get()
+	cfg.Emby.Enabled = false
+	cfg.Media.Enabled = true
+	cfg.Douban.Enabled = true
+	cfg.Douban.Users = []string{"u1"}
+	cfg.Douban.Types = []string{"wish"}
+	cfg.Douban.SyncMode = "rss"
+	cfg.Douban.AutoSubscribe = true
+	cfg.Douban.AutoSearch = false
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("Update config failed: %v", err)
+	}
+
+	db := &mockDouban{
+		rssByUser: map[string][]model.DoubanItem{
+			"u1": {
+				{DoubanID: "9001", Title: "流浪地球2", UserID: "u1", InterestType: "wish"},
+				{DoubanID: "9002", Title: "漫长的季节", UserID: "u1", InterestType: "wish"},
+				{DoubanID: "9003", Title: "庆余年", UserID: "u1", InterestType: "wish"},
+			},
+		},
+		details: map[string]*model.DoubanItem{
+			"9001": {DoubanID: "9001", Title: "流浪地球2", Year: "2023", MediaType: model.MediaTypeMovie},
+			"9002": {DoubanID: "9002", Title: "漫长的季节", Year: "2023", MediaType: model.MediaTypeTV, Season: 1, EpisodesCount: 12},
+			"9003": {DoubanID: "9003", Title: "庆余年", Year: "2019", MediaType: model.MediaTypeTV, Season: 1, EpisodesCount: 10},
+		},
+	}
+	localCatalog := &mockEmby{
+		existingMovies: map[string]bool{
+			"流浪地球2|2023": true,
+			"奥本海默|2023":  true,
+		},
+		missingByKey: map[string][]int{
+			"漫长的季节|S1": {},           // Complete in built-in VelaCinema catalog
+			"庆余年|S1":   {8, 9, 10},   // Partial in built-in VelaCinema catalog
+		},
+	}
+	mt := &mockMTeam{
+		resultsByKW: map[string][]model.MTeamTorrent{
+			"奥本海默": {
+				{ID: "opp-1", Title: "Oppenheimer.2023.2160p.WEB-DL", SmallDescr: "奥本海默", Seeders: 120, Free: true},
+			},
+			"庆余年": {
+				{ID: "qyn-e08", Title: "Joy.of.Life.S01E08.2019.1080p.WEB-DL", SmallDescr: "庆余年 第08集", Seeders: 40, Free: true},
+				{ID: "qyn-e01", Title: "Joy.of.Life.S01E01.2019.1080p.WEB-DL", SmallDescr: "庆余年 第01集", Seeders: 80, Free: true},
+			},
+		},
+	}
+	dl := &mockDownloader{}
+	svc := NewService(cfgMgr, st, db, localCatalog, mt, dl)
+
+	// 1. SyncDouban must query local catalog when emby.enabled=false && media.enabled=true:
+	//    - skip existing movie (流浪地球2) and complete series (漫长的季节)
+	//    - subscribe partial series (庆余年) with MissingEpisodes=[8, 9, 10]
+	syncRes, err := svc.SyncDouban(context.Background())
+	if err != nil {
+		t.Fatalf("SyncDouban failed: %v", err)
+	}
+	if syncRes.SkippedEmby != 2 || syncRes.Subscribed != 1 {
+		t.Fatalf("expected SkippedEmby=2 Subscribed=1 in Emby-free mode, got %+v", syncRes)
+	}
+	subs, err := svc.List("active")
+	if err != nil || len(subs) != 1 || subs[0].Title != "庆余年" {
+		t.Fatalf("expected only 庆余年 subscribed, got subs=%+v err=%v", subs, err)
+	}
+	if len(subs[0].MissingEpisodes) != 3 || subs[0].MissingEpisodes[0] != 8 || subs[0].MissingEpisodes[2] != 10 {
+		t.Fatalf("expected MissingEpisodes=[8 9 10] from local catalog, got %v", subs[0].MissingEpisodes)
+	}
+
+	// 2. PreviewSearchSubscription must query local catalog in Emby-free mode for both movies and series.
+	movieSubID, err := svc.AddOrUpdate(&model.Subscription{
+		Title:     "奥本海默",
+		Year:      "2023",
+		MediaType: model.MediaTypeMovie,
+		State:     "active",
+	})
+	if err != nil {
+		t.Fatalf("add movie sub: %v", err)
+	}
+	moviePreview, err := svc.PreviewSearchSubscription(context.Background(), movieSubID, PreviewSearchOptions{})
+	if err != nil {
+		t.Fatalf("PreviewSearchSubscription movie failed: %v", err)
+	}
+	if !moviePreview.EmbyAlreadyComplete {
+		t.Fatalf("expected EmbyAlreadyComplete=true for movie existing in local catalog, got %+v", moviePreview)
+	}
+	seriesPreview, err := svc.PreviewSearchSubscription(context.Background(), subs[0].ID, PreviewSearchOptions{})
+	if err != nil {
+		t.Fatalf("PreviewSearchSubscription series failed: %v", err)
+	}
+	if seriesPreview.EmbyAlreadyComplete {
+		t.Fatalf("expected EmbyAlreadyComplete=false for partial series, got %+v", seriesPreview)
+	}
+	if len(seriesPreview.MissingEpisodes) != 3 || seriesPreview.MissingEpisodes[0] != 8 || seriesPreview.MissingEpisodes[2] != 10 {
+		t.Fatalf("expected preview MissingEpisodes=[8 9 10], got %v", seriesPreview.MissingEpisodes)
+	}
+
+	// 3. SearchSubscription must query local catalog to complete existing movie without downloading
+	//    and only download missing episode E08 (ignoring already-owned E01) for partial series.
+	movieSearchRes, err := svc.SearchSubscription(context.Background(), movieSubID)
+	if err != nil {
+		t.Fatalf("SearchSubscription movie failed: %v", err)
+	}
+	if movieSearchRes.Status != "completed" || movieSearchRes.Downloaded != 0 {
+		t.Fatalf("expected existing movie completed via local catalog without download, got %+v", movieSearchRes)
+	}
+
+	seriesSearchRes, err := svc.SearchSubscription(context.Background(), subs[0].ID)
+	if err != nil {
+		t.Fatalf("SearchSubscription series failed: %v", err)
+	}
+	if seriesSearchRes.Downloaded != 1 || len(dl.submitted) != 1 || dl.submitted[0].Torrent.ID != "qyn-e08" {
+		t.Fatalf("expected only missing episode qyn-e08 downloaded, got res=%+v submitted=%+v", seriesSearchRes, dl.submitted)
+	}
+	if localCatalog.existsCalls.Load() < 3 || localCatalog.missingCalls.Load() < 4 {
+		t.Fatalf("expected local catalog queried across SyncDouban/Preview/Search, got exists=%d missing=%d",
+			localCatalog.existsCalls.Load(), localCatalog.missingCalls.Load())
 	}
 }

@@ -28,7 +28,15 @@ import (
 
 type brushQBAdapter struct {
 	client   *qb.Client
+	cfgMgr   *config.Manager
 	onMutate func()
+}
+
+func (a *brushQBAdapter) MapPath(qbPath string) (string, error) {
+	if a.cfgMgr == nil {
+		return qbPath, nil
+	}
+	return qb.MapToContainerPath(qbPath, a.cfgMgr.ReadOnly().QBittorrent.PathMappings)
 }
 
 func (a *brushQBAdapter) notifyMutate() {
@@ -435,11 +443,18 @@ func (a *serverDownloadAdapter) RunAutoRemove(ctx context.Context) (any, error) 
 	return a.mgr.RunAutoRemove(ctx)
 }
 
+type subscribeEmbyProvider interface {
+	TestConnection(ctx context.Context) (string, error)
+	ExistsMovie(ctx context.Context, title, year, tmdbID string) (bool, error)
+	MissingEpisodes(ctx context.Context, title, year, tmdbID string, season, totalEpisodes int) ([]int, error)
+	FetchPrimaryImage(ctx context.Context, itemID string) ([]byte, string, error)
+}
+
 type serverSubscribeAdapter struct {
 	svc     *subscribe.Service
 	douban  *douban.Client
 	st      *store.Store
-	emby    *emby.Client
+	emby    subscribeEmbyProvider
 	ai      *ai.Analyzer
 	cfgMgr  *config.Manager
 	posters *posterCache
@@ -508,8 +523,16 @@ func (a *serverSubscribeAdapter) ResubscribeFromHistory(id int64) (*model.Subscr
 	return a.svc.ResubscribeFromHistory(id)
 }
 
+type embyBackend interface {
+	TestConnection(ctx context.Context) (string, error)
+	GetCounts(ctx context.Context) (*model.EmbyCounts, error)
+	GetLibraries(ctx context.Context) ([]model.EmbyLibrary, error)
+	SyncLibrary(ctx context.Context, st *store.Store) ([]model.EmbyItem, error)
+	RefreshLibrary(ctx context.Context) error
+}
+
 type serverEmbyAdapter struct {
-	client *emby.Client
+	client embyBackend
 	st     *store.Store
 }
 
@@ -640,6 +663,7 @@ func (a *auditDownloaderAdapter) SubmitDirect(ctx context.Context, req embyaudit
 var (
 	_ embyaudit.DirectDownloader            = (*auditDownloaderAdapter)(nil)
 	_ embyaudit.EmbyProvider                = (*emby.Client)(nil)
+	_ subscribeEmbyProvider                 = (*emby.Client)(nil)
 	_ embyaudit.MTeamProvider               = (*subscribeMTeamAdapter)(nil)
 	_ embyaudit.SubscribeProvider           = (*subscribe.Service)(nil)
 	_ server.EmbyAuditService                = (*embyaudit.Service)(nil)

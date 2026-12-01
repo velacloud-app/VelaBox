@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	stdpath "path"
 	"path/filepath"
@@ -22,8 +23,20 @@ import (
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/qb"
+	"velabox/internal/storage"
 	"velabox/internal/store"
 )
+
+// MediaIndexer notifies the built-in VelaCinema media server immediately when a file is organized.
+type MediaIndexer interface {
+	IndexOrganizedFile(ctx context.Context, rec model.OrganizeRecord, analysis model.AIAnalysisResult) error
+}
+
+// SpaceGuardChecker optionally runs a pre-organize disk check / reports if a mount is circuit-broken (>96%).
+type SpaceGuardChecker interface {
+	EnsureSpaceBeforeOrganize(ctx context.Context, targetPaths ...string) error
+	IsMountCircuitOpen(path string) bool
+}
 
 // QBProvider abstracts qBittorrent operations needed by the organizer.
 type QBProvider interface {
@@ -47,11 +60,165 @@ type Service struct {
 	ai              *ai.Analyzer
 	emby            EmbyProvider
 	qb              QBProvider
+	hooksMu         sync.RWMutex
+	mediaIndexer    MediaIndexer
+	spaceGuard      SpaceGuardChecker
 	nowFunc         func() time.Time
 	aiOrgMu         sync.Mutex
 	syncDownloadsMu sync.Mutex
 	syncDirsMu      sync.Mutex
 	activeRuns      atomic.Int32
+}
+
+// SetMediaIndexer registers an optional VelaCinema media indexer invoked immediately after
+// a successful non-dry-run file transfer.
+func (s *Service) SetMediaIndexer(idx MediaIndexer) {
+	if s == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.mediaIndexer = idx
+	s.hooksMu.Unlock()
+}
+
+// SetSpaceGuard registers an optional disk space guard checked before organizing and before
+// block-allocating file transfers.
+func (s *Service) SetSpaceGuard(sg SpaceGuardChecker) {
+	if s == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.spaceGuard = sg
+	s.hooksMu.Unlock()
+}
+
+func (s *Service) getMediaIndexer() MediaIndexer {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	idx := s.mediaIndexer
+	s.hooksMu.RUnlock()
+	return idx
+}
+
+func (s *Service) getSpaceGuard() SpaceGuardChecker {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	sg := s.spaceGuard
+	s.hooksMu.RUnlock()
+	return sg
+}
+
+func (s *Service) notifyMediaIndexed(ctx context.Context, rec model.OrganizeRecord, analysis model.AIAnalysisResult) {
+	idx := s.getMediaIndexer()
+	if idx == nil {
+		return
+	}
+	if err := idx.IndexOrganizedFile(ctx, rec, analysis); err != nil {
+		log.Printf("[Organizer] warn: media index hook failed for %s: %v", rec.TargetPath, err)
+	}
+}
+
+func (s *Service) ensureSpaceBeforeOrganize(ctx context.Context, orgCfg config.OrganizerConfig, extraPaths ...string) {
+	sg := s.getSpaceGuard()
+	if sg == nil {
+		return
+	}
+	candidates := make([]string, 0, 4+len(extraPaths))
+	seen := make(map[string]struct{}, 4+len(extraPaths))
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, dup := seen[p]; dup {
+			return
+		}
+		seen[p] = struct{}{}
+		candidates = append(candidates, p)
+	}
+	addPath(orgCfg.MoviePath)
+	addPath(orgCfg.TVPath)
+	addPath(orgCfg.AnimePath)
+	addPath(orgCfg.EducationPath)
+	for _, p := range extraPaths {
+		addPath(p)
+	}
+	if err := sg.EnsureSpaceBeforeOrganize(ctx, candidates...); err != nil {
+		log.Printf("[Organizer] warn: pre-organize space guard check failed: %v", err)
+	}
+}
+
+func (s *Service) shouldSkipForCircuitOpen(srcPath, targetPath, mode string, protectSource bool) bool {
+	sg := s.getSpaceGuard()
+	if sg == nil {
+		return false
+	}
+	if !transferAllocatesNewBlocks(srcPath, targetPath, mode, protectSource) {
+		return false
+	}
+	return sg.IsMountCircuitOpen(targetPath)
+}
+
+func transferAllocatesNewBlocks(srcPath, targetPath, mode string, protectSource bool) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		m = "hardlink"
+	}
+	if protectSource && m == "move" {
+		m = "hardlink"
+	}
+	switch m {
+	case "copy":
+		return true
+	case "softlink":
+		return false
+	case "move", "hardlink":
+		return isCrossDeviceTransfer(srcPath, targetPath)
+	default:
+		return false
+	}
+}
+
+// pathDeviceIDFunc resolves the backing filesystem device ID for path (walking up to the
+// closest existing ancestor directory). Overridable in unit tests to simulate cross-device transfers.
+var pathDeviceIDFunc = defaultPathDeviceID
+
+func defaultPathDeviceID(path string) (uint64, bool) {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		return 0, false
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = filepath.Clean(abs)
+	}
+	cur := clean
+	for cur != "" && cur != "." {
+		if u, err := storage.StatFS(cur); err == nil && u.DeviceID != 0 {
+			return u.DeviceID, true
+		}
+		if _, dev, _, _, _, err := storage.FileLinkInfo(cur); err == nil && dev != 0 {
+			return dev, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return 0, false
+}
+
+func isCrossDeviceTransfer(srcPath, targetPath string) bool {
+	srcDev, srcOK := pathDeviceIDFunc(srcPath)
+	dstDev, dstOK := pathDeviceIDFunc(targetPath)
+	if !srcOK || !dstOK {
+		return false
+	}
+	return srcDev != dstDev
 }
 
 // ActiveRuns returns the number of currently executing organize operations (qB sync, dir sync, or AI organize).
@@ -100,6 +267,7 @@ const (
 	subscribedEpisodicMinSizeCap = 10 * 1024 * 1024 // 10 MiB cap for explicitly subscribed TV/Anime episodes
 	shortEpisodePackMinSizeCap   = 256 * 1024       // 256 KiB cap for multi-episode short-drama / mini-anime packs
 	multiEpisodePackThreshold    = 5                // minimum episodic video files in a dir/task to qualify as an episodic pack
+	circuitOpenErrMsg            = "目标磁盘空间已超过安全阈值且熔断保护开启，请先释放空间"
 )
 
 var (
@@ -492,6 +660,10 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 		return summary, nil
 	}
 
+	if !dryRun {
+		s.ensureSpaceBeforeOrganize(ctx, cfg.Organizer)
+	}
+
 	var orgCtx *organizeContext
 	ensureContext := func() *organizeContext {
 		if orgCtx == nil {
@@ -769,6 +941,19 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 				continue
 			}
 
+			if s.shouldSkipForCircuitOpen(srcFile, targetPath, cfg.Organizer.TransferMode, true) {
+				rec := buildOrganizeRecord(summary.RunID, "qb", task.Hash, srcFile, targetPath, cfg.Organizer.TransferMode, analysis, secCat, "failed", circuitOpenErrMsg, fileSize)
+				recBuf.add(summary, rec, true)
+				failState := nextFileFailureState(prevFail, hasPrevFail, srcFile, "qb", task.Hash, "failed", circuitOpenErrMsg, false, runNow)
+				failBuf.record(failState, true)
+				taskRetryableFailures++
+				summary.Failed++
+				if firstErrMsg == "" {
+					firstErrMsg = circuitOpenErrMsg
+				}
+				continue
+			}
+
 			// ALWAYS protect seeding sources for qBittorrent downloads!
 			actualMode, status, tErr := TransferFile(srcFile, targetPath, cfg.Organizer.TransferMode, true)
 			if tErr != nil {
@@ -810,6 +995,7 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			}
 			if status == "success" {
 				summary.Organized++
+				s.notifyMediaIndexed(ctx, rec, analysis)
 				refreshTargets = append(refreshTargets, refreshTarget{
 					itemID:    matchedEmbyID,
 					mediaType: analysis.MediaType,
@@ -960,6 +1146,16 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 		return summary, nil
 	}
 
+	if !dryRun {
+		var extraTargets []string
+		for _, sd := range dirs {
+			if td := strings.TrimSpace(sd.TargetDir); td != "" {
+				extraTargets = append(extraTargets, td)
+			}
+		}
+		s.ensureSpaceBeforeOrganize(ctx, cfg.Organizer, extraTargets...)
+	}
+
 	var orgCtx *organizeContext
 	ensureContext := func() *organizeContext {
 		if orgCtx == nil {
@@ -1101,6 +1297,16 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 				return nil
 			}
 
+			if s.shouldSkipForCircuitOpen(path, targetPath, mode, protectSource) {
+				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, mode, analysis, secCat, "failed", circuitOpenErrMsg, fi.Size())
+				recBuf.add(summary, rec, true)
+				failState := nextFileFailureState(prevFail, hasPrevFail, path, "dir_sync", "", "failed", circuitOpenErrMsg, false, runNow)
+				failBuf.record(failState, true)
+				failCache.set(failState)
+				summary.Failed++
+				return nil
+			}
+
 			actualMode, status, tErr := TransferFile(path, targetPath, mode, protectSource)
 			if tErr != nil {
 				rec := buildOrganizeRecord(summary.RunID, "dir_sync", "", path, targetPath, mode, analysis, secCat, "failed", tErr.Error(), fi.Size())
@@ -1135,6 +1341,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			}
 			if status == "success" {
 				summary.Organized++
+				s.notifyMediaIndexed(ctx, rec, analysis)
 				refreshTargets = append(refreshTargets, refreshTarget{
 					itemID:    matchedEmbyID,
 					mediaType: analysis.MediaType,
@@ -1205,6 +1412,10 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 
 	auditBase := filepath.Join(cfg.Server.DataDir, "backups", "ai-organize")
 
+	if !dryRun {
+		s.ensureSpaceBeforeOrganize(ctx, cfg.Organizer)
+	}
+
 	// Mandatory Step 1: Consistent SQLite backup BEFORE touching any files when !dryRun.
 	if !dryRun {
 		retain := cfg.Organizer.BackupRetainCount
@@ -1224,7 +1435,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 			return orgCtx
 		}
 		orgCtx = s.loadContext(cfg, false)
-		if len(orgCtx.embyItems) == 0 && s.emby != nil && cfg.Emby.Enabled {
+		if len(orgCtx.embyItems) == 0 && s.canSyncCatalog(cfg) {
 			var syncStore *store.Store
 			if !dryRun {
 				syncStore = s.st
@@ -1359,6 +1570,13 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 			return nil
 		}
 
+		if s.shouldSkipForCircuitOpen(path, dstPath, transferMode, true) {
+			rec := buildOrganizeRecord(runID, "ai_calibrate", "", path, dstPath, transferMode, analysis, secCat, "failed", circuitOpenErrMsg, fi.Size())
+			recBuf.add(summary, rec, true)
+			summary.Failed++
+			return nil
+		}
+
 		// Protect source while publishing to the new target path; old copies are quarantined only after verification.
 		actualMode, status, tErr := TransferFile(path, dstPath, transferMode, true)
 		if tErr != nil {
@@ -1398,6 +1616,9 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		if status == "success" || (status == "skipped" && actualMode == "exists") {
 			orgCache.add(path)
 			failBuf.clear(path, true)
+		}
+		if status == "success" {
+			s.notifyMediaIndexed(ctx, rec, analysis)
 		}
 		if status == "success" || qPath != "" {
 			summary.Organized++
@@ -1446,6 +1667,20 @@ func (s *Service) getConfig() *config.Config {
 	return s.cfgMgr.ReadOnly()
 }
 
+// canSyncCatalog reports whether the organizer should lazily seed an empty catalog via s.emby.SyncLibrary.
+// When external Emby is disabled, local catalog seeding is enabled whenever built-in VelaCinema is both configured
+// (cfg.Media.Enabled) and wired (s.getMediaIndexer() != nil), avoiding unintended calls to external Emby clients
+// in Emby-disabled configurations without VelaCinema.
+func (s *Service) canSyncCatalog(cfg *config.Config) bool {
+	if s == nil || s.emby == nil || cfg == nil {
+		return false
+	}
+	if cfg.Emby.Enabled {
+		return true
+	}
+	return cfg.Media.Enabled && s.getMediaIndexer() != nil
+}
+
 func (s *Service) loadContext(cfg *config.Config, forPreview bool) *organizeContext {
 	if cfg == nil {
 		cfg = s.getConfig()
@@ -1458,6 +1693,11 @@ func (s *Service) loadContext(cfg *config.Config, forPreview bool) *organizeCont
 		return ctx
 	}
 	rawItems, _ := s.st.ListEmbyItemSummaries()
+	if cfg.Media.Enabled && (!cfg.Emby.Enabled || len(rawItems) == 0) {
+		if localItems, err := s.st.ListAllMediaItemsForCatalog(); err == nil && len(localItems) > 0 {
+			rawItems = localItems
+		}
+	}
 	filter := newExcludedPathFilter(cfg.Organizer.UnknownPath, cfg.Organizer.QuarantineDir)
 	embyItems := make([]model.EmbyItem, 0, len(rawItems))
 	for _, it := range rawItems {

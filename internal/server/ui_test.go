@@ -111,11 +111,13 @@ func TestUIDOMIDIntegrity(t *testing.T) {
 
 	// Verify all dynamically composed pane IDs exist.
 	dynamicIDs := []string{
-		"tab-dashboard", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-ai", "tab-config",
+		"tab-dashboard", "tab-cinema", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-ai", "tab-config",
+		"cinema-pane-home", "cinema-pane-library", "cinema-pane-collections", "cinema-pane-connect",
 		"mt-pane-search", "mt-pane-tasks", "mt-pane-torrents",
 		"sub-pane-list", "sub-pane-unavailable", "sub-pane-history", "sub-pane-douban",
 		"emby-sub-unrecognized", "emby-sub-missing", "ai-sub-subcheck", "emby-sub-education", "emby-sub-records",
-		"cfg-panel-server", "cfg-panel-update", "cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
+		"cfg-panel-server", "cfg-panel-update", "cfg-panel-media", "cfg-panel-storage",
+		"cfg-panel-mteam", "cfg-panel-qb", "cfg-panel-douban",
 		"cfg-panel-emby", "cfg-panel-ai", "cfg-panel-brush", "cfg-panel-json",
 	}
 	for _, id := range dynamicIDs {
@@ -2275,6 +2277,676 @@ const state = vm.runInContext('state', ctx);
   });
   assert.strictEqual(elements['upd-runtime-mode'].textContent, 'Docker 容器', 'Docker mode displayed');
   assert(elements['upd-release-box'].innerHTML.includes('docker compose pull'), 'Docker guidance displayed');
+
+  // =========================================================================
+  // VelaCinema Media Center, Theatre Player, WebDAV Connect & >96% Disk Guard
+  // =========================================================================
+
+  // 22. Switching to cinema tab loads /api/v1/media/hub and renders Hero, Continue Watching, Next Up, Recently Added, and Collections.
+  resetLogs();
+  state.cinemaSub = 'home';
+  state.cinemaProfiles = [];
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/media/profiles')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: [
+            { id: 'default', name: '家庭默认', is_kids: false },
+            { id: 'kids-1', name: '宝宝动画', is_kids: true }
+          ]
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/hub')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            profile: { id: 'default', name: '家庭默认', is_kids: false },
+            stats: { movie_count: 18, series_count: 6, episode_count: 144, video_count: 3, total_bytes: 1099511627776 },
+            capabilities: { ffmpeg_available: true, ffprobe_available: true, webdav_enabled: true, webdav_path: '/webdav/', webdav_auth_mode: 'credentials', webdav_username: 'family', hw_accels: ['vaapi'], active_streams: 1, active_transcodes: 0 },
+            scan_status: { running: false },
+            hero: [
+              { id: 'mov-1', item_type: 'movie', title: '沙丘2', year: '2024', rating: 8.6, resolution: '4K', hdr_type: 'HDR10', genres: ['科幻', '冒险'], overview: '保罗·厄崔迪与弗雷曼人联手复仇。' },
+              { id: 'mov-2', item_type: 'movie', title: '星际穿越', year: '2014', rating: 9.4, resolution: '4K', genres: ['科幻'], overview: '穿越虫洞寻找人类新家园。' }
+            ],
+            continue_watching: [
+              { id: 'ep-101', item_type: 'episode', series_title: '三体', title: '第一集', season_number: 1, episode_number: 1, resolution: '4K', runtime_ms: 3600000, watch_state: { position_ms: 1800000, duration_ms: 3600000 } }
+            ],
+            next_up: [
+              { id: 'ep-102', item_type: 'episode', series_title: '三体', title: '第二集', season_number: 1, episode_number: 2, resolution: '4K' }
+            ],
+            recently_added: [
+              { id: 'mov-1', item_type: 'movie', title: '沙丘2', year: '2024', rating: 8.6, resolution: '4K', hdr_type: 'HDR10', version_count: 2, watch_state: { keep_forever: true } }
+            ],
+            top_rated: [
+              { id: 'mov-2', item_type: 'movie', title: '星际穿越', year: '2014', rating: 9.4, resolution: '4K' }
+            ],
+            watchlist: [
+              { id: 'mov-1', item_type: 'movie', title: '沙丘2', year: '2024', watch_state: { in_watchlist: true } }
+            ],
+            collections: [
+              { id: 'smart:4k', name: '4K 超清影院', kind: 'smart', item_count: 12, overview: '自动汇聚全部 4K 超清影视' },
+              { id: 'set-dune', name: '沙丘系列', kind: 'tmdb_set', item_count: 2, overview: 'TMDB 官方系列合集' }
+            ]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  ctx.switchTab('cinema');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/media/hub')), 'switchTab(cinema) fetches /api/v1/media/hub');
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('沙丘2'), 'Hero Spotlight renders title');
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('/api/v1/media/artwork/mov-1/backdrop?size=w1280'), 'Hero Spotlight renders backdrop URL');
+  ctx.cinemaHeroStep(1);
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('星际穿越'), 'cinemaHeroStep(1) advances Hero Spotlight');
+  assert.strictEqual(elements['cinema-continue-section'].style.display, 'flex', 'Continue Watching section visible');
+  assert(elements['cinema-continue-row'].innerHTML.includes('三体') && elements['cinema-continue-row'].innerHTML.includes('S01E01'), 'Continue Watching renders series & episode code');
+  assert.strictEqual(elements['cinema-nextup-section'].style.display, 'flex', 'Next Up section visible');
+  assert(elements['cinema-nextup-row'].innerHTML.includes('S01E02'), 'Next Up renders next episode');
+  assert(elements['cinema-recent-grid'].innerHTML.includes('沙丘2') && elements['cinema-recent-grid'].innerHTML.includes('🛡️'), 'Recently Added renders poster and keep_forever lock badge');
+  assert(elements['cinema-collections-grid'].innerHTML.includes('4K 超清影院') && elements['cinema-collections-grid'].innerHTML.includes('沙丘系列'), 'Collections rendered from hub');
+  assert.strictEqual(elements['cinema-cap-pill'].textContent, 'FFmpeg Remux 就绪', 'Capability pill reflects ffmpeg_available');
+  assert.strictEqual(elements['nav-cinema-cnt'].textContent, '27', 'Sidebar cinema badge shows total items');
+
+  // 23. Switching to library subtab paginates /api/v1/media/items with filters.
+  resetLogs();
+  elements['cinema-filter-type'].value = 'movie';
+  elements['cinema-filter-res'].value = '4K';
+  elements['cinema-filter-watch'].value = 'locked';
+  elements['cinema-filter-sort'].value = 'rating_desc';
+  elements['cinema-search-input'].value = '沙丘';
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/media/libraries')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [{ id: 'lib-mov', name: '电影库', media_type: 'movie', item_count: 18 }] }) };
+    }
+    if (url.startsWith('/api/v1/media/items?')) {
+      const u = new URL('http://localhost' + url);
+      const p = Number(u.searchParams.get('page') || 1);
+      assert.strictEqual(u.searchParams.get('item_type'), 'movie', 'library passes item_type filter');
+      assert.strictEqual(u.searchParams.get('resolution'), '4K', 'library passes resolution filter');
+      assert.strictEqual(u.searchParams.get('watch_filter'), 'locked', 'library passes watch_filter');
+      assert.strictEqual(u.searchParams.get('sort'), 'rating_desc', 'library passes sort');
+      assert.strictEqual(u.searchParams.get('q'), '沙丘', 'library passes search query');
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ id: 'mov-p' + p, item_type: 'movie', title: '沙丘 第' + p + '页', year: '2024', resolution: '4K' }],
+            total: 48, page: p, page_size: 24, total_pages: 2
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  ctx.switchCinemaSub('library');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert(elements['cinema-lib-pills'].innerHTML.includes('电影库'), 'Library pills rendered');
+  assert(elements['cinema-library-grid'].innerHTML.includes('沙丘 第1页'), 'Library page 1 items rendered');
+  assert(elements['cinema-items-pager'].innerHTML.includes('第 1 / 2 页'), 'Library pager rendered');
+  ctx.goPagerPage('cinemaItems', 2);
+  await new Promise(r => setImmediate(r));
+  assert(elements['cinema-library-grid'].innerHTML.includes('沙丘 第2页'), 'Library pager advanced to page 2');
+
+  // 24. Detail modal -> keep_forever lock flag -> Theatre Player -> Subtitle offset reload -> Progress flush on close.
+  resetLogs();
+  let stateTogglePayload = null;
+  let progressPayloads = [];
+  const appendedTracks = [];
+  elements['cinema-video'].appendChild = (node) => { appendedTracks.push(node); return node; };
+  elements['cinema-video'].querySelectorAll = () => [];
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/media/items/mov-1?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: {
+              id: 'mov-1', item_type: 'movie', title: '沙丘2', original_title: 'Dune: Part Two', year: '2024', rating: 8.6,
+              runtime_ms: 9960000, resolution: '4K', hdr_type: 'HDR10', genres: ['科幻'],
+              overview: '史诗级续作', cast: [{ name: 'Timothée Chalamet', character: 'Paul Atreides' }],
+              watch_state: { watched: false, favorited: false, in_watchlist: false, keep_forever: false },
+              files: [
+                { id: 'f-4k', path: '/media/movies/Dune.2.2024.2160p.mkv', size: 25000000000, version_label: '4K HDR Remux', container: 'mkv', video_codec: 'hevc', width: 3840, height: 2160, hdr_type: 'HDR10', audio_codec: 'truehd', audio_channels: 8 }
+              ],
+              subtitles: [{ id: 'sub-zh', format: 'srt', language: 'zh', title: '简体中文', source: 'external', is_default: true }]
+            },
+            external_players: [
+              { id: 'infuse', name: 'Infuse', url: 'infuse://x-callback-url/play?url=http%3A%2F%2Flocalhost%3A3000%2Fstream', platform: 'Apple' },
+              { id: 'iina', name: 'IINA', url: 'iina://weblink?url=http%3A%2F%2Flocalhost%3A3000%2Fstream', platform: 'macOS' },
+              { id: 'vlc', name: 'VLC', url: 'vlc://http://localhost:3000/stream', platform: 'All' }
+            ]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/media/items/mov-1/state' && opts && opts.method === 'POST') {
+      stateTogglePayload = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: Object.assign({ watched: false, favorited: false, in_watchlist: false }, stateTogglePayload) }) };
+    }
+    if (url.startsWith('/api/v1/media/items/mov-1/playinfo')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'mov-1', item_type: 'movie', title: '沙丘2', runtime_ms: 9960000 },
+            selected_file: { id: 'f-4k', path: '/media/movies/Dune.2.2024.2160p.mkv', duration_ms: 9960000 },
+            files: [{ id: 'f-4k', version_label: '4K HDR Remux' }],
+            subtitles: [{ id: 'sub-zh', format: 'srt', language: 'zh', title: '简体中文', source: 'external', is_default: true }],
+            markers: [{ item_id: 'mov-1', kind: 'intro', start_ms: 10000, end_ms: 95000, source: 'chapter' }],
+            watch_state: { position_ms: 120000, duration_ms: 9960000, watched: false },
+            direct_play_url: '/api/v1/media/stream/f-4k?token=tok123',
+            direct_remux_url: '/api/v1/media/remux/f-4k.mp4?token=tok123',
+            hls_remux_url: '/api/v1/media/hls/f-4k/index.m3u8?token=tok123',
+            m3u_url: '/api/v1/media/items/mov-1/playlist.m3u?token=tok123',
+            stream_token: 'tok123',
+            browser_direct_hint: 'remux_recommended',
+            browser_direct_note: '检测到 MKV 封装容器与 TRUEHD 音轨，建议使用 HLS Remux 或外部播放器',
+            can_remux: true,
+            external_players: [
+              { id: 'infuse', name: 'Infuse', url: 'infuse://x-callback-url/play?url=x', platform: 'Apple' },
+              { id: 'iina', name: 'IINA', url: 'iina://weblink?url=x', platform: 'macOS' }
+            ]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/media/progress' && opts && opts.method === 'POST') {
+      progressPayloads.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.openCinemaDetail('mov-1');
+  assert(elements['cinema-detail-modal'].classList.contains('open'), 'Detail modal opened');
+  assert(elements['cinema-detail-body'].innerHTML.includes('Timothée Chalamet'), 'Detail renders cast');
+  assert(elements['cinema-detail-body'].innerHTML.includes('infuse://x-callback-url/play'), 'Detail renders external player deep links');
+  await ctx.toggleCinemaItemFlag('mov-1', 'keep_forever');
+  assert.strictEqual(stateTogglePayload.keep_forever, true, 'keep_forever lock flag posted to /state');
+  assert(elements['cinema-detail-body'].innerHTML.includes('已锁定永不清理'), 'Detail UI reflects keep_forever lock');
+
+  await ctx.openCinemaPlayer('mov-1');
+  assert(elements['cinema-player-modal'].classList.contains('open'), 'Theatre player modal opened');
+  assert.strictEqual(elements['cinema-video'].src, '/api/v1/media/stream/f-4k?token=tok123', 'Video src set to Direct Play URL');
+  assert.strictEqual(elements['player-compat-banner'].style.display, 'flex', 'Compatibility banner shown for remux_recommended');
+  assert(elements['player-compat-banner'].innerHTML.includes('switchPlayerToRemux()'), 'Compatibility banner offers 1-click Remux');
+  assert(elements['player-compat-banner'].innerHTML.includes('dismissPlayerCompatBanner()'), 'Compatibility banner offers dismiss × button');
+  assert.strictEqual(elements['player-mark-intro-btn'].style.display, 'none', 'Mark intro button hidden for movies');
+  assert(appendedTracks.length >= 1 && appendedTracks[appendedTracks.length - 1].src.includes('/api/v1/media/subtitles/sub-zh.vtt'), 'Default WebVTT subtitle loaded');
+
+  // Adjust subtitle offset and verify reloaded track has ?offset_ms=...
+  ctx.adjustPlayerSubOffset(500);
+  assert.strictEqual(elements['player-sub-offset-val'].textContent, '+500 ms', 'Subtitle offset label updated');
+  assert(appendedTracks[appendedTracks.length - 1].src.includes('offset_ms=500'), 'WebVTT track reloaded with offset_ms=500');
+  ctx.adjustPlayerSubOffset(-100);
+  assert(appendedTracks[appendedTracks.length - 1].src.includes('offset_ms=400'), 'WebVTT track reloaded with cumulative offset_ms=400');
+
+  // Dynamic cue style update
+  elements['player-sub-size'].value = '1.45';
+  elements['player-sub-bg'].value = '0.92';
+  ctx.applyPlayerSubStyle();
+  assert(elements['cinema-cue-style'].textContent.includes('1.45rem') && elements['cinema-cue-style'].textContent.includes('0.92'), '::cue style updated dynamically');
+
+  // Skip intro marker triggers & seeks past intro
+  elements['cinema-video'].currentTime = 30;
+  elements['cinema-video'].duration = 9960;
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-skip-btn'].style.display, 'inline-flex', 'Skip intro button appears inside intro window');
+  ctx.triggerPlayerSkip();
+  assert.strictEqual(elements['cinema-video'].currentTime, 95, 'triggerPlayerSkip seeks to intro end');
+
+  // Closing player flushes playback progress with event=stop
+  ctx.closeCinemaPlayer();
+  await new Promise(r => setImmediate(r));
+  assert(!elements['cinema-player-modal'].classList.contains('open'), 'Player modal closed');
+  assert(progressPayloads.some(p => p.item_id === 'mov-1' && p.event === 'stop' && p.position_ms === 95000), 'closeCinemaPlayer flushes watch progress');
+
+  // 25. Dashboard renders Disk Space Guard (>96% critical + circuit breaker) and Dry-Run preview.
+  resetLogs();
+  let cleanupReqBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/dashboard') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            uptime_sec: 900,
+            modules: { media: true, storage_guard: true, brush: true },
+            media: { enabled: true, stats: { movie_count: 18, series_count: 6, video_count: 3 } },
+            storage_guard: {
+              enabled: true,
+              running: false,
+              trigger_percent: 96,
+              target_percent: 90,
+              warn_percent: 90,
+              any_circuit_open: true,
+              total_freed_all_time: 107374182400,
+              mounts: [
+                { mount_point: '/mnt/user', managed_paths: ['/media/movies', '/downloads'], total_bytes: 10000000000000, used_bytes: 9740000000000, free_bytes: 260000000000, used_percent: 97.4, warn_percent: 90, trigger_percent: 96, target_percent: 90, status: 'critical', circuit_open: true },
+                { mount_point: '/mnt/cache', managed_paths: ['/config'], total_bytes: 1000000000000, used_bytes: 720000000000, free_bytes: 280000000000, used_percent: 72.0, warn_percent: 90, trigger_percent: 96, target_percent: 90, status: 'ok', circuit_open: false }
+              ],
+              last_report: {
+                id: 'rep-1', trigger: 'auto', dry_run: false, total_freed_bytes: 53687091200, deleted_count: 4, skipped_count: 2, summary: '已释放 50.00 GB 空间'
+              }
+            }
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/storage/cleanup' && opts && opts.method === 'POST') {
+      cleanupReqBody = JSON.parse(opts.body);
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            id: 'dry-1', trigger: 'dry_run', dry_run: true,
+            total_freed_bytes: 32212254720, deleted_count: 0, would_delete_count: 2, skipped_count: 1, error_count: 0,
+            summary: '演练完成：预计可释放 30.00 GB',
+            items: [
+              { tier: 2, category: 'brush', path: '/downloads/brush/pack.mkv', title: 'Brush Pack', size_bytes: 32212254720, reclaimable_bytes: 32212254720, action: 'would_delete' },
+              { tier: 4, category: 'watched', path: '/media/movies/Dune.2.mkv', title: '沙丘2', size_bytes: 25000000000, reclaimable_bytes: 0, action: 'skipped_protected', reason: 'keep_forever' }
+            ]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadDashboard();
+  assert(elements['storage-status-pill'].innerHTML.includes('熔断保护中'), 'Storage Guard pill shows circuit-breaker status');
+  assert.strictEqual(elements['storage-threshold-pill'].textContent, '>96% 自动释放至 90%', 'Storage Guard threshold badge rendered');
+  assert(elements['storage-mounts-list'].innerHTML.includes('97.4%'), 'Critical >96% mount percentage rendered');
+  assert(elements['storage-mounts-list'].innerHTML.includes('vc-sg-mount crit'), 'Critical mount styled with crit class');
+  assert(elements['storage-mounts-list'].innerHTML.includes('data-pct="96%"'), 'Mount bar includes 96% threshold marker');
+  assert(elements['storage-logs-list'].innerHTML.includes('已释放 50.00 GB 空间'), 'Last cleanup report rendered in logs list');
+
+  await ctx.runStorageCleanup(true);
+  assert.deepStrictEqual(cleanupReqBody, { dry_run: true, force: true }, 'Dry-Run posts {dry_run:true, force:true} to /api/v1/storage/cleanup');
+  assert.strictEqual(elements['storage-dryrun-box'].style.display, 'flex', 'Dry-Run preview box visible');
+  assert(elements['storage-dryrun-box'].innerHTML.includes('命中 2 项'), 'Dry-Run preview uses would_delete_count instead of deleted_count=0');
+  assert(elements['storage-dryrun-box'].innerHTML.includes('Brush Pack') && elements['storage-dryrun-box'].innerHTML.includes('跳过(锁定/收藏保护)'), 'Dry-Run preview lists reclaimable and protected items');
+  assert(fetchCalls.some(c => c.url.startsWith('/api/v1/storage/logs')), 'Dry-Run refreshes storage logs');
+
+  // Verify 2-decimal precision near threshold (96.04% -> 96.04%, not 96.0%), global dry_run pill, and >30 item truncation notice
+  ctx.renderStorageGuard({
+    enabled: true, dry_run: true, trigger_percent: 96, target_percent: 90, warn_percent: 90,
+    mounts: [{ mount_point: '/mnt/disk1', total_bytes: 1000, used_bytes: 960, free_bytes: 40, used_percent: 96.04, trigger_percent: 96, warn_percent: 90, status: 'critical' }]
+  });
+  assert.strictEqual(elements['storage-dryrun-mode-pill'].style.display, 'inline-flex', 'Global dry_run indicator visible when storage_guard.dry_run=true');
+  assert(elements['storage-mounts-list'].innerHTML.includes('96.04%'), 'Preserves 2 decimals when used_percent=96.04 > 96');
+  const manyCleanupItems = Array.from({ length: 35 }, (_, i) => ({ tier: 2, category: 'brush', path: '/dl/' + i + '.mkv', title: 'Item ' + i, size_bytes: 100, reclaimable_bytes: 100, action: 'would_delete' }));
+  ctx.renderStorageDryRunBox({ dry_run: true, total_freed_bytes: 3500, deleted_count: 0, would_delete_count: 35, skipped_count: 0, items: manyCleanupItems });
+  assert(elements['storage-dryrun-box'].innerHTML.includes('仅展示前 30 项，共 35 项'), 'Shows truncation notice when items.length > 30');
+
+  // 26. System Config loads & saves media and storage_guard fields while preserving untouched custom_libraries.
+  resetLogs();
+  state.configObj = {
+    server: { host: '0.0.0.0', port: 3000 },
+    media: {
+      enabled: true, scan_interval_minutes: 45, write_nfo: true, artwork_cache_max_mb: 2048,
+      webdav_enabled: true, webdav_username: 'family', webdav_password: '***', webdav_allow_anonymous: false,
+      ffmpeg_path: '/usr/bin/ffmpeg', ffprobe_path: '/usr/bin/ffprobe', enable_transcode: true,
+      max_transcode_sessions: 3, watched_threshold_pct: 85,
+      custom_libraries: [{ id: 'custom-1', name: '纪录片', media_type: 'movie', paths: ['/media/docs'], enabled: true }]
+    },
+    storage_guard: {
+      enabled: true, check_interval_minutes: 15, trigger_percent: 96, target_percent: 88, warn_percent: 90,
+      dry_run: false, clean_caches: true, clean_quarantine: true, quarantine_retain_days: 5,
+      clean_brush_torrents: true, clean_duplicate_versions: true, clean_watched_media: true,
+      clean_old_unwatched_media: false, min_watched_age_days: 10, min_unwatched_age_days: 45,
+      protect_favorites: true, watch_paths: ['/media/movies', '/downloads']
+    }
+  };
+  ctx.fillConfigForm(state.configObj);
+  assert.strictEqual(String(elements['cfg-media-scan-min'].value), '45', 'cfg-media-scan-min filled');
+  assert.strictEqual(elements['cfg-media-webdav-user'].value, 'family', 'cfg-media-webdav-user filled');
+  assert.strictEqual(String(elements['cfg-sg-trigger'].value), '96', 'cfg-sg-trigger filled');
+  assert.strictEqual(elements['cfg-sg-paths'].value, '/media/movies\n/downloads', 'cfg-sg-paths filled');
+
+  elements['cfg-media-scan-min'].value = '30.9';
+  elements['cfg-media-webdav-anon'].checked = true;
+  elements['cfg-sg-trigger'].value = '95.5';
+  elements['cfg-sg-unwatched'].checked = true;
+  elements['cfg-sg-paths'].value = '/media/movies, /media/tv\n/downloads';
+  let savedConfigPayload = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/config' && opts && opts.method === 'PUT') {
+      savedConfigPayload = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: savedConfigPayload }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  state.cfgPanel = 'media';
+  await ctx.saveConfig();
+  assert(savedConfigPayload && savedConfigPayload.media, 'saveConfig includes media block');
+  assert.strictEqual(savedConfigPayload.media.scan_interval_minutes, 30, 'media.scan_interval_minutes truncated to int');
+  assert.strictEqual(savedConfigPayload.media.webdav_allow_anonymous, true, 'media.webdav_allow_anonymous saved');
+  assert.strictEqual(savedConfigPayload.media.custom_libraries.length, 1, 'media.custom_libraries preserved untouched');
+  assert.strictEqual(savedConfigPayload.storage_guard.trigger_percent, 95.5, 'storage_guard.trigger_percent float saved');
+  assert.strictEqual(savedConfigPayload.storage_guard.clean_old_unwatched_media, true, 'storage_guard.clean_old_unwatched_media saved');
+  assert.deepStrictEqual(savedConfigPayload.storage_guard.watch_paths, ['/media/movies', '/media/tv', '/downloads'], 'storage_guard.watch_paths parsed from comma/newline');
+
+  // 27. Multi-client Connect tab populates WebDAV URL, webdav_auth_mode guidance, and streaming diagnostics.
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/media/capabilities') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: { ffmpeg_available: false, ffprobe_available: false, webdav_enabled: true, webdav_path: '/webdav/', webdav_auth_mode: 'credentials', webdav_username: 'family', hw_accels: [], active_streams: 2, active_transcodes: 0 }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  ctx.switchCinemaSub('connect');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(elements['cinema-webdav-url'].value, 'http://localhost:3000/webdav/', 'Connect tab sets WebDAV URL with /webdav/');
+  assert.strictEqual(elements['cinema-webdav-auth-pill'].style.display, 'inline-flex', 'WebDAV auth mode pill visible');
+  assert(elements['cinema-webdav-auth-pill'].textContent.includes('账号密码鉴权') && elements['cinema-webdav-auth-pill'].textContent.includes('family'), 'WebDAV auth pill displays credentials + username');
+  assert(elements['cinema-webdav-hint'].textContent.includes('Infuse / VidHub / Kodi') && elements['cinema-webdav-hint'].textContent.includes('family'), 'WebDAV hint gives credential guidance');
+  assert(elements['cinema-diag-body'].innerHTML.includes('sendfile') && elements['cinema-diag-body'].innerHTML.includes('未检测到'), 'Connect tab renders diagnostics & FFmpeg tip');
+  // Verify remaining webdav_auth_mode states: api_key, anonymous, locked
+  ctx.renderCinemaConnect({ webdav_enabled: true, webdav_path: '/webdav/', webdav_auth_mode: 'api_key', webdav_username: 'velabox' });
+  assert(elements['cinema-webdav-auth-pill'].textContent.includes('API Key') && elements['cinema-webdav-hint'].textContent.includes('server.api_key'), 'WebDAV api_key auth mode guidance');
+  ctx.renderCinemaConnect({ webdav_enabled: true, webdav_path: '/webdav/', webdav_auth_mode: 'anonymous' });
+  assert(elements['cinema-webdav-auth-pill'].textContent.includes('匿名') && elements['cinema-webdav-hint'].textContent.includes('留空'), 'WebDAV anonymous auth mode guidance');
+  ctx.renderCinemaConnect({ webdav_enabled: true, webdav_path: '/webdav/', webdav_auth_mode: 'locked' });
+  assert(elements['cinema-webdav-auth-pill'].textContent.includes('已锁定') && elements['cinema-webdav-hint'].textContent.includes('安全锁定'), 'WebDAV locked auth mode guidance');
+
+  // 28. Artwork Auth (cinemaArtworkUrl & proxyPosterSrc & subtitle apikey fallback).
+  state.apiKey = 'test-key';
+  assert.strictEqual(ctx.cinemaArtworkUrl('mov-1', 'poster', 'w342'), '/api/v1/media/artwork/mov-1/poster?size=w342&apikey=test-key', 'cinemaArtworkUrl appends size and apikey');
+  assert.strictEqual(ctx.cinemaArtworkUrl('mov-1', 'backdrop', ''), '/api/v1/media/artwork/mov-1/backdrop?apikey=test-key', 'cinemaArtworkUrl appends apikey without size');
+  assert.strictEqual(ctx.proxyPosterSrc('https://img.example/a.jpg'), '/api/v1/poster?url=https%3A%2F%2Fimg.example%2Fa.jpg&apikey=test-key', 'proxyPosterSrc uses &apikey= without double ?');
+  state.playerInfo = { item: { id: 'mov-1' }, stream_token: '' };
+  state.playerSubId = 'sub-1';
+  elements['player-sub-select'].value = 'sub-1';
+  ctx.applyPlayerSubtitle();
+  assert(state.playerActiveSubUrl.includes('apikey=test-key'), 'applyPlayerSubtitle falls back to apikey when stream_token missing');
+  state.apiKey = '';
+  state.playerInfo = null;
+
+  // 29. triggerMediaScan sends { async: true, hydrate: ... } and seamlessly attaches to polling on HTTP 409.
+  resetLogs();
+  activeTimers.clear();
+  state.activeTab = 'cinema';
+  state.cinemaScanPollTimer = null;
+  let scanBodySent = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/media/scan' && opts && opts.method === 'POST') {
+      scanBodySent = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { running: true, phase: 'scanning', scanned_files: 12 } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.triggerMediaScan(true);
+  assert.deepStrictEqual(scanBodySent, { async: true, hydrate: true, force: true }, 'triggerMediaScan(true) sends async=true, hydrate=true, force=true');
+  assert(state.cinemaScanPollTimer !== null, 'triggerMediaScan starts scan poll');
+  ctx.stopCinemaScanPoll();
+
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/media/scan') {
+      return { ok: false, status: 409, text: async () => JSON.stringify({ code: 409, message: 'media scan already running' }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.triggerMediaScan(false);
+  assert(state.cinemaScanPollTimer !== null, 'HTTP 409 on triggerMediaScan attaches seamlessly to scan poll');
+  assert(!toasts.some(x => x.cls.includes('err')), 'HTTP 409 does not emit error toast');
+  ctx.stopCinemaScanPoll();
+
+  // 30. Season 0 Specials tab click, Detail version switch (subtitle filter + playinfo external_players), Related items & Episode Back button.
+  resetLogs();
+  let versionPlayinfoUrl = '';
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/media/items/ser-sp?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ser-sp', item_type: 'series', title: '测试剧集', year: '2025' },
+            seasons: [
+              { id: 's-0', item_type: 'season', season_number: 0, title: '特别篇', episode_count: 1 },
+              { id: 's-1', item_type: 'season', season_number: 1, title: '第 1 季', episode_count: 1 }
+            ],
+            episodes: [
+              { id: 'ep-s0e1', item_type: 'episode', series_id: 'ser-sp', season_number: 0, episode_number: 1, title: 'OVA 特别篇' },
+              { id: 'ep-s1e1', item_type: 'episode', series_id: 'ser-sp', season_number: 1, episode_number: 1, title: '正片第一集' }
+            ],
+            related: [
+              { id: 'mov-rel-1', item_type: 'movie', title: '关联推荐电影', year: '2024', rating: 8.2 }
+            ]
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/items/ep-s0e1?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-s0e1', item_type: 'episode', series_id: 'ser-sp', series_title: '测试剧集', season_number: 0, episode_number: 1, title: 'OVA 特别篇', files: [] }
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/items/mov-mv?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: {
+              id: 'mov-mv', item_type: 'movie', title: '多版本测试',
+              files: [
+                { id: 'f-4k', version_label: '4K Remux', size: 20000000000 },
+                { id: 'f-1080', version_label: '1080p WEB-DL', size: 5000000000 }
+              ],
+              subtitles: [
+                { id: 'sub-4k', file_id: 'f-4k', format: 'srt', title: '4K专有字幕', source: 'external' },
+                { id: 'sub-1080', file_id: 'f-1080', format: 'ass', title: '1080专有字幕', source: 'external' }
+              ]
+            },
+            external_players: [{ id: 'infuse', name: 'Infuse', url: 'infuse://f-4k' }]
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/items/mov-mv/playinfo?')) {
+      versionPlayinfoUrl = url;
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            external_players: [{ id: 'infuse', name: 'Infuse', url: 'infuse://f-1080-updated' }]
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.openCinemaDetail('ser-sp');
+  assert(elements['cinema-detail-body'].innerHTML.includes('相关推荐') && elements['cinema-detail-body'].innerHTML.includes('关联推荐电影'), 'Detail renders related items section');
+  ctx.selectCinemaDetailSeason(0);
+  assert.strictEqual(state.cinemaDetailSeason, 0, 'selectCinemaDetailSeason(0) selects Season 0 Specials (not fallback 1)');
+  assert(elements['cinema-detail-body'].innerHTML.includes('OVA 特别篇') && elements['cinema-detail-body'].innerHTML.includes('S00E01'), 'Season 0 Specials episode rendered');
+  assert(!elements['cinema-detail-body'].innerHTML.includes('正片第一集'), 'Season 1 episode excluded when Season 0 selected');
+  await ctx.openCinemaDetail('ep-s0e1', 'ser-sp');
+  assert(elements['cinema-detail-body'].innerHTML.includes('← 返回剧集'), 'Episode detail renders Back to Series button');
+
+  await ctx.openCinemaDetail('mov-mv');
+  assert(elements['cinema-detail-body'].innerHTML.includes('4K专有字幕') && !elements['cinema-detail-body'].innerHTML.includes('1080专有字幕'), 'Initial version filters subtitles for f-4k');
+  await ctx.selectCinemaDetailVersion(1);
+  assert(versionPlayinfoUrl.includes('file_id=f-1080'), 'selectCinemaDetailVersion refreshes playinfo with file_id=f-1080');
+  assert(elements['cinema-detail-body'].innerHTML.includes('1080专有字幕') && !elements['cinema-detail-body'].innerHTML.includes('4K专有字幕'), 'Version switch filters subtitles for f-1080');
+  assert(elements['cinema-detail-body'].innerHTML.includes('infuse://f-1080-updated'), 'Version switch updates external_players deep links');
+  ctx.closeModal('cinema-detail-modal');
+
+  // 31. Embedded/bitmap subtitle exclusion from auto-select, cross-browser Remux, and teardownCinemaPlayer awaiting progress flush before Hub refresh.
+  resetLogs();
+  state.activeTab = 'cinema';
+  state.cinemaSub = 'home';
+  state.cinemaCapabilities = { ffmpeg_available: false };
+  elements['cinema-video'].canPlayType = () => ''; // Simulate Chrome (no native HLS)
+  let resolveProgressFlush = null;
+  let hubFetchedDuringTeardown = false;
+  let progressResolved = false;
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/media/items/ep-sub/playinfo')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-sub', item_type: 'episode', title: '测试集', season_number: 1, episode_number: 2, runtime_ms: 2400000 },
+            selected_file: { id: 'f-ep', duration_ms: 2400000 },
+            files: [{ id: 'f-ep', version_label: '1080p' }],
+            subtitles: [
+              { id: 'sub-emb', format: 'ass', language: 'zh', title: '内封中字', source: 'embedded', is_default: true },
+              { id: 'sub-pgs', format: 'sup', language: 'zh', title: '图形字幕', source: 'external', is_default: true }
+            ],
+            next_episode: { id: 'ep-next', season_number: 1, episode_number: 3, title: '第三集' },
+            direct_play_url: '/api/v1/media/stream/f-ep?token=t1',
+            direct_remux_url: '/api/v1/media/remux/f-ep.mp4?token=t1',
+            hls_remux_url: '/api/v1/media/hls/f-ep/index.m3u8?token=t1',
+            stream_token: 't1',
+            browser_direct_hint: 'remux_recommended',
+            can_remux: true,
+            external_players: [{ id: 'iina', name: 'IINA', url: 'iina://x' }]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/media/progress' && opts && opts.method === 'POST') {
+      await new Promise(r => { resolveProgressFlush = r; });
+      progressResolved = true;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    if (url.startsWith('/api/v1/media/hub')) {
+      hubFetchedDuringTeardown = true;
+      assert.strictEqual(progressResolved, true, 'teardownCinemaPlayer must await progress flush BEFORE refreshing Cinema Hub');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { stats: { movie_count: 1 }, hero: [], recently_added: [] } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.openCinemaPlayer('ep-sub');
+  assert.strictEqual(state.playerSubId, '', 'Embedded/bitmap subtitles excluded from auto-select when ffmpeg unavailable');
+  assert(elements['player-sub-select'].innerHTML.includes('disabled') && elements['player-sub-select'].innerHTML.includes('(仅外部播放器支持)'), 'Unplayable subtitles disabled with external player hint');
+  assert.strictEqual(elements['player-mark-intro-btn'].style.display, 'inline-flex', 'Mark intro button shown on episodes');
+
+  // Cross-browser Remux: Chrome prefers direct_remux_url with ?start=...; Safari prefers hls_remux_url; hides Remux button when neither playable
+  elements['cinema-video'].currentTime = 45;
+  ctx.switchPlayerToRemux();
+  assert(elements['cinema-video'].src.includes('/api/v1/media/remux/f-ep.mp4?token=t1&start=45'), 'Chrome remux selects direct_remux_url with start=45');
+  elements['cinema-video'].canPlayType = (m) => m === 'application/vnd.apple.mpegurl' ? 'maybe' : '';
+  ctx.switchPlayerToRemux();
+  assert(elements['cinema-video'].src.includes('/api/v1/media/hls/f-ep/index.m3u8?token=t1&start=45'), 'Safari remux selects hls_remux_url with start=45');
+  elements['cinema-video'].canPlayType = () => '';
+  state.playerMode = 'direct';
+  state.playerInfo.direct_remux_url = '';
+  ctx.renderPlayerCompatBanner('');
+  assert(!elements['player-compat-banner'].innerHTML.includes('switchPlayerToRemux()'), 'Hides Remux button when browser cannot play available remux stream');
+  assert(elements['player-compat-banner'].innerHTML.includes('IINA'), 'Guides directly to external player when remux unplayable');
+
+  // Next-up card hides skip button and shows live countdown seconds in #player-next-kicker
+  state.playerInfo.markers = [{ item_id: 'ep-sub', kind: 'credits', start_ms: 2370000, end_ms: 2400000 }];
+  elements['cinema-video'].currentTime = 2380;
+  elements['cinema-video'].duration = 2400;
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Next card shown in final 30s');
+  assert.strictEqual(elements['player-skip-btn'].style.display, 'none', 'Skip button hidden whenever Next card is visible');
+  activeTimers.clear();
+  ctx.handlePlayerEnded();
+  assert.strictEqual(elements['player-next-kicker'].textContent, '8 秒后自动播放下一集', 'Live countdown starts at 8s in #player-next-kicker');
+  const nextTick = activeTimers.get(state.playerNextTimer);
+  assert(nextTick, 'Next-episode countdown timer scheduled');
+  activeTimers.delete(state.playerNextTimer);
+  nextTick.fn();
+  assert.strictEqual(elements['player-next-kicker'].textContent, '7 秒后自动播放下一集', 'Live countdown decrements to 7s in #player-next-kicker');
+  ctx.cancelPlayerNextCountdown();
+
+  // Switching subtitle track resets playerSubOffsetMs to 0
+  state.playerSubId = 'sub-a';
+  state.playerSubOffsetMs = 500;
+  elements['player-sub-select'].value = 'sub-b';
+  ctx.applyPlayerSubtitle();
+  assert.strictEqual(state.playerSubOffsetMs, 0, 'Switching subtitle track resets playerSubOffsetMs to 0');
+  assert.strictEqual(elements['player-sub-offset-val'].textContent, '0 ms', 'Subtitle offset UI resets to 0 ms on track switch');
+  assert.strictEqual(localStorage.getItem('velabox_sub_size'), '1.45', 'Subtitle font size persisted to localStorage');
+
+  // Verify teardownCinemaPlayer awaits progress flush before Hub reload
+  resolveProgressFlush = null;
+  progressResolved = false;
+  hubFetchedDuringTeardown = false;
+  const closeP = ctx.closeCinemaPlayer();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(hubFetchedDuringTeardown, false, 'Hub must NOT be fetched before progress flush resolves');
+  assert(typeof resolveProgressFlush === 'function', 'Progress flush request issued on teardown');
+  resolveProgressFlush();
+  await closeP;
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(hubFetchedDuringTeardown, true, 'Hub fetched after progress flush resolved');
+  delete elements['cinema-video'].canPlayType;
+
+  // 32. Dashboard Emby-free builtin mode (d.emby.mode === 'builtin') renders VelaCinema cleanly instead of alarming 离线/未连接.
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/dashboard') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            uptime_sec: 1200,
+            modules: { media: true, emby: false },
+            emby: { mode: 'builtin', enabled: false, connected: false },
+            media: { enabled: true, stats: { movie_count: 12, series_count: 4, episode_count: 48, video_count: 2 } }
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadDashboard();
+  assert.strictEqual(elements['stat-emby'].textContent, '12 影 · 4 剧', 'Builtin mode renders built-in media counts in #stat-emby');
+  assert(elements['stat-emby-meta'].textContent.includes('VelaCinema (内置媒体中心)'), 'Builtin mode labels #stat-emby-meta as VelaCinema (内置媒体中心)');
+  assert.strictEqual(elements['dock-emby'].textContent, '内置模式', 'Builtin mode renders 内置模式 in #dock-emby instead of 离线');
+
+  // 33. Empty library onboarding card, disabled notice, and toggleCinemaHeroWatchlist rollback on API error.
+  ctx.renderCinemaHub({ stats: { movie_count: 0, series_count: 0, video_count: 0 }, hero: [], continue_watching: [], next_up: [], recently_added: [], top_rated: [], watchlist: [] });
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('扫描媒体库') && elements['cinema-hero-wrap'].innerHTML.includes('扫描并刮削 (TMDB)') && elements['cinema-hero-wrap'].innerHTML.includes('配置媒体目录'), 'Empty library renders single welcoming onboarding card with CTAs');
+  assert.strictEqual(elements['cinema-recent-section'].style.display, 'none', 'Empty library hides empty recent section');
+  assert.strictEqual(elements['cinema-toprated-section'].style.display, 'none', 'Empty library hides empty top-rated section');
+  assert.strictEqual(elements['cinema-watchlist-section'].style.display, 'none', 'Empty library hides empty watchlist section');
+
+  ctx.renderCinemaHub({ enabled: false, stats: {} });
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('已停用') && elements['cinema-hero-wrap'].innerHTML.includes('openMediaSettings()'), 'Disabled media center shows clear disabled notice');
+
+  resetLogs();
+  state.cinemaHeroItems = [{ id: 'mov-fail', item_type: 'movie', title: '测试片', watch_state: { in_watchlist: false } }];
+  state.cinemaHeroIdx = 0;
+  fetchHandler = async () => ({ ok: false, status: 500, text: async () => JSON.stringify({ code: 500, message: 'db locked' }) });
+  await ctx.toggleCinemaHeroWatchlist();
+  assert.strictEqual(state.cinemaHeroItems[0].watch_state.in_watchlist, false, 'toggleCinemaHeroWatchlist does NOT optimistically flip on API error');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

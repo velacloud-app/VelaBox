@@ -28,6 +28,7 @@ type fakeEmby struct {
 	appliedTags  map[string][]string
 	refreshCalls int
 	syncCalls    int
+	extraCalls   int
 	syncErr      error
 }
 
@@ -49,6 +50,7 @@ func (f *fakeEmby) SyncLibrary(ctx context.Context, st *store.Store) ([]model.Em
 func (f *fakeEmby) FetchLibraryExtraVideos(ctx context.Context) ([]model.EmbyItem, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.extraCalls++
 	return append([]model.EmbyItem(nil), f.extraVideos...), nil
 }
 
@@ -1801,5 +1803,211 @@ func TestAuditSubscriptions_ReadOnlyMTeamAndPersistence(t *testing.T) {
 	loaded, err := svc2.GetLatestSubscriptionAudit()
 	if err != nil || loaded == nil || loaded.TotalChecked != 1 || loaded.MismatchCount != 1 {
 		t.Fatalf("expected persisted subscription audit report from SQLite KV, got %+v err=%v", loaded, err)
+	}
+}
+
+type fakeAuditMediaIndexer struct {
+	mu    sync.Mutex
+	calls []struct {
+		rec      model.OrganizeRecord
+		analysis model.AIAnalysisResult
+	}
+}
+
+func (f *fakeAuditMediaIndexer) IndexOrganizedFile(_ context.Context, rec model.OrganizeRecord, analysis model.AIAnalysisResult) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, struct {
+		rec      model.OrganizeRecord
+		analysis model.AIAnalysisResult
+	}{rec: rec, analysis: analysis})
+	return nil
+}
+
+func (f *fakeAuditMediaIndexer) snapshot() []struct {
+	rec      model.OrganizeRecord
+	analysis model.AIAnalysisResult
+} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]struct {
+		rec      model.OrganizeRecord
+		analysis model.AIAnalysisResult
+	}, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
+
+func TestEmbyFreeMode_SyncLocalCatalogAndMediaIndexer(t *testing.T) {
+	dir := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("new config mgr: %v", err)
+	}
+	movieDir := filepath.Join(dir, "media", "movies")
+	tvDir := filepath.Join(dir, "media", "tv")
+	animeDir := filepath.Join(dir, "media", "anime")
+	eduDir := filepath.Join(dir, "media", "education")
+	unknownDir := filepath.Join(dir, "media", "unknown")
+	for _, p := range []string{movieDir, tvDir, animeDir, eduDir, unknownDir} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+	}
+
+	cfg := cfgMgr.Get()
+	cfg.Server.DataDir = dir
+	cfg.Emby.Enabled = false
+	cfg.Emby.AutoRefresh = false
+	cfg.Media.Enabled = true
+	cfg.Organizer.MoviePath = movieDir
+	cfg.Organizer.TVPath = tvDir
+	cfg.Organizer.AnimePath = animeDir
+	cfg.Organizer.EducationPath = eduDir
+	cfg.Organizer.UnknownPath = unknownDir
+	cfg.Organizer.TransferMode = "hardlink"
+	cfg.Organizer.EnableSecondaryCategory = true
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("update config: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(dir, "audit.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	eduSrc := filepath.Join(dir, "raw_edu", "奥数思维 第1课.mp4")
+	if err := os.MkdirAll(filepath.Dir(eduSrc), 0o755); err != nil {
+		t.Fatalf("mkdir raw_edu: %v", err)
+	}
+	if err := os.WriteFile(eduSrc, []byte("education-video-payload"), 0o644); err != nil {
+		t.Fatalf("write eduSrc: %v", err)
+	}
+	unrecSrc := filepath.Join(unknownDir, "Inception.2010.1080p.BluRay.mkv")
+	if err := os.WriteFile(unrecSrc, []byte("inception-video-payload"), 0o644); err != nil {
+		t.Fatalf("write unrecSrc: %v", err)
+	}
+
+	localCatalog := &fakeEmby{
+		items: []model.EmbyItem{
+			{
+				ID:       "local-series-1",
+				Name:     "庆余年",
+				ItemType: "Series",
+				Year:     "2019",
+				Path:     filepath.Join(tvDir, "国产剧", "庆余年 (2019)"),
+				Episodes: []string{"S01E01", "S01E02"},
+			},
+		},
+		extraVideos: []model.EmbyItem{
+			{
+				ID:          "local-edu-1",
+				Name:        "奥数思维 第1课",
+				ItemType:    "Video",
+				Path:        eduSrc,
+				LibraryName: "教育",
+			},
+		},
+	}
+	indexer := &fakeAuditMediaIndexer{}
+	svc := NewService(cfgMgr, st, localCatalog, nil, nil, nil, nil)
+	svc.SetMediaIndexer(indexer)
+
+	// 1. AnalyzeLibrary with emby.enabled=false && media.enabled=true MUST sync local catalog & extra videos.
+	report, err := svc.AnalyzeLibrary(context.Background(), AnalyzeOptions{
+		SyncEmby: true,
+		UseAI:    false,
+	})
+	if err != nil {
+		t.Fatalf("AnalyzeLibrary emby-free failed: %v", err)
+	}
+	if !report.SyncedFromEmby || localCatalog.syncCalls != 1 || localCatalog.extraCalls != 1 {
+		t.Fatalf("expected local catalog syncCalls=1 extraCalls=1 SyncedFromEmby=true, got synced=%v sync=%d extra=%d",
+			report.SyncedFromEmby, localCatalog.syncCalls, localCatalog.extraCalls)
+	}
+	if report.Summary.TotalItems != 2 || len(report.EducationGroups) == 0 {
+		t.Fatalf("expected 2 synced items including education video, got summary=%+v eduGroups=%+v",
+			report.Summary, report.EducationGroups)
+	}
+
+	// 2. OrganizeEducationResources must NOT index/refresh on dry-run, and MUST invoke MediaIndexer + RefreshLibrary on real run.
+	dryEduRes, err := svc.OrganizeEducationResources(context.Background(), OrganizeEducationRequest{DryRun: true})
+	if err != nil || dryEduRes.Organized != 1 || dryEduRes.EmbyRefreshed {
+		t.Fatalf("dry-run OrganizeEducationResources unexpected: res=%+v err=%v", dryEduRes, err)
+	}
+	if got := len(indexer.snapshot()); got != 0 {
+		t.Fatalf("expected 0 indexer calls during dry-run education organize, got %d", got)
+	}
+
+	eduRes, err := svc.OrganizeEducationResources(context.Background(), OrganizeEducationRequest{DryRun: false})
+	if err != nil || eduRes.Organized != 1 || eduRes.Failed != 0 || !eduRes.EmbyRefreshed {
+		t.Fatalf("OrganizeEducationResources emby-free unexpected: res=%+v err=%v", eduRes, err)
+	}
+	callsAfterEdu := indexer.snapshot()
+	if len(callsAfterEdu) != 1 || callsAfterEdu[0].rec.SourceType != "education_organize" || callsAfterEdu[0].rec.Status != "success" || callsAfterEdu[0].analysis.MediaType != model.MediaTypeOther {
+		t.Fatalf("expected 1 MediaIndexer call after education organize, got %+v", callsAfterEdu)
+	}
+	if localCatalog.refreshCalls != 1 {
+		t.Fatalf("expected RefreshLibrary called once after education organize in media-enabled mode, got %d", localCatalog.refreshCalls)
+	}
+
+	// 3. OrganizeUnrecognizedItems must invoke MediaIndexer + RefreshLibrary in emby-free mode.
+	unrecReport := &model.EmbyAuditReport{
+		ID:         "audit-unrec-emby-free",
+		StartedAt:  time.Now(),
+		FinishedAt: time.Now(),
+		UnrecognizedItems: []model.EmbyUnrecognizedItem{
+			{
+				EmbyItemID:     "local-unrec-1",
+				RawTitle:       "Inception.2010.1080p.BluRay",
+				SourcePath:     unrecSrc,
+				Recognized:     true,
+				SuggestedTitle: "Inception",
+				Year:           "2010",
+				MediaType:      model.MediaTypeMovie,
+				NeedsMove:      true,
+			},
+		},
+	}
+	if err := st.SaveEmbyAuditReport(unrecReport); err != nil {
+		t.Fatalf("SaveEmbyAuditReport: %v", err)
+	}
+
+	dryUnrecRes, err := svc.OrganizeUnrecognizedItems(context.Background(), OrganizeUnrecognizedRequest{DryRun: true})
+	if err != nil || dryUnrecRes.Organized != 1 || dryUnrecRes.EmbyRefreshed {
+		t.Fatalf("dry-run OrganizeUnrecognizedItems unexpected: res=%+v err=%v", dryUnrecRes, err)
+	}
+	if got := len(indexer.snapshot()); got != 1 {
+		t.Fatalf("expected no extra indexer calls during dry-run unrecognized organize, got %d", got)
+	}
+
+	unrecRes, err := svc.OrganizeUnrecognizedItems(context.Background(), OrganizeUnrecognizedRequest{DryRun: false})
+	if err != nil || unrecRes.Organized != 1 || unrecRes.Failed != 0 || !unrecRes.EmbyRefreshed {
+		t.Fatalf("OrganizeUnrecognizedItems emby-free unexpected: res=%+v err=%v", unrecRes, err)
+	}
+	callsAfterUnrec := indexer.snapshot()
+	if len(callsAfterUnrec) != 2 || callsAfterUnrec[1].rec.SourceType != "emby_unrecognized" || callsAfterUnrec[1].rec.Status != "success" || callsAfterUnrec[1].analysis.Title != "Inception" {
+		t.Fatalf("expected second MediaIndexer call for unrecognized organize, got %+v", callsAfterUnrec)
+	}
+	if localCatalog.refreshCalls != 2 {
+		t.Fatalf("expected RefreshLibrary called twice (edu + unrecognized), got %d", localCatalog.refreshCalls)
+	}
+
+	// 4. When BOTH emby.enabled=false AND media.enabled=false, AnalyzeLibrary must NOT call SyncLibrary or FetchLibraryExtraVideos.
+	cfg2 := cfgMgr.Get()
+	cfg2.Emby.Enabled = false
+	cfg2.Media.Enabled = false
+	if err := cfgMgr.Update(cfg2); err != nil {
+		t.Fatalf("disable both emby & media: %v", err)
+	}
+	prevSync, prevExtra := localCatalog.syncCalls, localCatalog.extraCalls
+	repOff, err := svc.AnalyzeLibrary(context.Background(), AnalyzeOptions{SyncEmby: true, UseAI: false})
+	if err != nil {
+		t.Fatalf("AnalyzeLibrary both disabled: %v", err)
+	}
+	if repOff.SyncedFromEmby || localCatalog.syncCalls != prevSync || localCatalog.extraCalls != prevExtra {
+		t.Fatalf("expected 0 catalog sync/extra calls when both Emby & Media disabled, got synced=%v sync=%d->%d extra=%d->%d",
+			repOff.SyncedFromEmby, prevSync, localCatalog.syncCalls, prevExtra, localCatalog.extraCalls)
 	}
 }

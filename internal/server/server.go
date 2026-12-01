@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -170,6 +171,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
+	reqCtx, reqCancel := context.WithCancel(context.Background())
+	defer reqCancel()
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           s.handler,
@@ -177,6 +181,9 @@ func (s *Server) Start(ctx context.Context) error {
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		BaseContext: func(net.Listener) context.Context {
+			return reqCtx
+		},
 	}
 
 	errCh := make(chan error, 1)
@@ -194,11 +201,19 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	case <-ctx.Done():
 		slog.Info("http server shutting down")
+		graceTimer := time.AfterFunc(3*time.Second, reqCancel)
+		defer graceTimer.Stop()
+
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("shutdown http server: %w", err)
+			slog.Warn("http server graceful shutdown timed out; force closing remaining connections", "err", err)
+			reqCancel()
+			_ = srv.Close()
+			<-errCh
+			return nil
 		}
+		reqCancel()
 		return <-errCh
 	}
 }
@@ -300,6 +315,12 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/organizer/ignore", s.handleOrganizerIgnore)
 	mux.HandleFunc("GET /api/v1/organizer/records", s.handleOrganizerRecords)
 
+	// Built-in VelaCinema Media Server & WebDAV
+	s.registerMediaRoutes(mux)
+
+	// Disk Space Guard (>96% Auto-Cleanup)
+	s.registerStorageRoutes(mux)
+
 	// JSON 404 for unknown API paths
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "api endpoint not found")
@@ -323,6 +344,15 @@ func (tw *statusTrackResponseWriter) WriteHeader(code int) {
 func (tw *statusTrackResponseWriter) Write(p []byte) (int, error) {
 	tw.committed = true
 	return tw.ResponseWriter.Write(p)
+}
+
+// ReadFrom preserves Linux sendfile(2) zero-copy when streaming files through http.ServeContent.
+func (tw *statusTrackResponseWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := tw.ResponseWriter.(io.ReaderFrom); ok {
+		tw.committed = true
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(struct{ io.Writer }{tw}, r)
 }
 
 func (tw *statusTrackResponseWriter) Flush() {
@@ -355,9 +385,26 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func shouldBypassGzip(r *http.Request) bool {
+	if r.Header.Get("Range") != "" {
+		return true
+	}
+	p := r.URL.Path
+	if p == "/webdav" || strings.HasPrefix(p, "/webdav/") {
+		// Bypass gzip on file downloads (GET/HEAD) to preserve sendfile zero-copy and Range,
+		// while permitting gzip on large PROPFIND XML responses when the client requests it.
+		return r.Method != "PROPFIND"
+	}
+	return strings.HasPrefix(p, "/api/v1/media/stream/") ||
+		strings.HasPrefix(p, "/api/v1/media/remux/") ||
+		strings.HasPrefix(p, "/api/v1/media/hls/") ||
+		strings.HasPrefix(p, "/api/v1/media/subtitles/") ||
+		strings.HasPrefix(p, "/api/v1/media/artwork/")
+}
+
 func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodHead || !acceptsGzip(r) {
+		if r.Method == http.MethodHead || !acceptsGzip(r) || shouldBypassGzip(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -617,7 +664,8 @@ func addVaryHeader(h http.Header, val string) {
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/healthz" || (path != "/api" && !strings.HasPrefix(path, "/api/")) {
+		if path == "/healthz" || path == "/webdav" || strings.HasPrefix(path, "/webdav/") ||
+			(path != "/api" && !strings.HasPrefix(path, "/api/")) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -627,13 +675,26 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		allowQuery := path == "/api/v1/mteam/large-packs/rss" || (r.Method == http.MethodGet && isPosterAuthQueryPath(path))
+		isMediaTokenRoute := isMediaBinaryOrCallbackPath(r)
+		allowQuery := path == "/api/v1/mteam/large-packs/rss" ||
+			(r.Method == http.MethodGet && isPosterAuthQueryPath(path)) ||
+			isMediaTokenRoute
 		candidates := extractAPIKeyCandidates(r, allowQuery)
-		if !matchesAnyAPIKey(candidates, apiKey) {
-			writeError(w, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
+		if matchesAnyAPIKey(candidates, apiKey) {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if isMediaTokenRoute {
+			switch s.verifyMediaRouteToken(r) {
+			case mediaAuthOK:
+				next.ServeHTTP(w, r)
+				return
+			case mediaAuthForbidden:
+				writeError(w, http.StatusForbidden, "forbidden: token does not authorize requested media resource")
+				return
+			}
+		}
+		writeError(w, http.StatusUnauthorized, "unauthorized: invalid or missing API key")
 	})
 }
 
@@ -851,14 +912,16 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 	cfg := s.getConfigRO()
 
 	modules := map[string]bool{
-		"mteam":     s.deps.MTeam != nil && cfg.MTeam.Enabled,
-		"brush":     s.deps.Brush != nil && cfg.Brush.Enabled,
-		"qb":        s.deps.Download != nil && cfg.QBittorrent.Enabled,
-		"douban":    s.deps.Subscribe != nil && cfg.Douban.Enabled,
-		"subscribe": s.deps.Subscribe != nil,
-		"emby":      s.deps.Emby != nil && cfg.Emby.Enabled,
-		"organizer": s.deps.Organizer != nil,
-		"ai":        cfg.AI.Enabled,
+		"mteam":         s.deps.MTeam != nil && cfg.MTeam.Enabled,
+		"brush":         s.deps.Brush != nil && cfg.Brush.Enabled,
+		"qb":            s.deps.Download != nil && cfg.QBittorrent.Enabled,
+		"douban":        s.deps.Subscribe != nil && cfg.Douban.Enabled,
+		"subscribe":     s.deps.Subscribe != nil,
+		"media":         s.deps.Media != nil && cfg.Media.Enabled,
+		"storage_guard": s.deps.StorageGuard != nil && cfg.StorageGuard.Enabled,
+		"emby":          s.deps.Emby != nil && cfg.Emby.Enabled,
+		"organizer":     s.deps.Organizer != nil,
+		"ai":            cfg.AI.Enabled,
 	}
 
 	out := map[string]any{
@@ -869,12 +932,15 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 	}
 
 	var (
-		wg           sync.WaitGroup
-		qbSummary    map[string]any
-		embySummary  map[string]any
-		brushSummary map[string]any
-		subSummary   map[string]any
-		orgSummary   map[string]any
+		wg             sync.WaitGroup
+		qbSummary      map[string]any
+		embySummary    map[string]any
+		brushSummary   map[string]any
+		subSummary     map[string]any
+		orgSummary     map[string]any
+		mediaSummary   map[string]any
+		mediaStats     model.MediaStats
+		storageSummary *model.StorageGuardStatus
 	)
 
 	if s.deps.Download != nil {
@@ -933,55 +999,47 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 		}
 	}
 
-	if s.deps.Emby != nil {
-		if !cfg.Emby.Enabled {
-			embySummary = map[string]any{
-				"configured": true,
-				"enabled":    false,
-				"connected":  false,
-			}
-		} else {
-			wg.Add(1)
+	if s.deps.Emby != nil && cfg.Emby.Enabled {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			embyCtx, embyCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer embyCancel()
+
+			var (
+				embyWG    sync.WaitGroup
+				counts    *model.EmbyCounts
+				countsErr error
+				libs      []model.EmbyLibrary
+				libsErr   error
+			)
+			embyWG.Add(2)
 			go func() {
-				defer wg.Done()
-				embyCtx, embyCancel := context.WithTimeout(ctx, 4*time.Second)
-				defer embyCancel()
-
-				var (
-					embyWG    sync.WaitGroup
-					counts    *model.EmbyCounts
-					countsErr error
-					libs      []model.EmbyLibrary
-					libsErr   error
-				)
-				embyWG.Add(2)
-				go func() {
-					defer embyWG.Done()
-					counts, countsErr = s.deps.Emby.GetCounts(embyCtx)
-					if countsErr != nil {
-						embyCancel()
-					}
-				}()
-				go func() {
-					defer embyWG.Done()
-					libs, libsErr = s.deps.Emby.GetLibraries(embyCtx)
-				}()
-				embyWG.Wait()
-
-				summary := map[string]any{"configured": true, "enabled": true}
+				defer embyWG.Done()
+				counts, countsErr = s.deps.Emby.GetCounts(embyCtx)
 				if countsErr != nil {
-					summary["connected"] = false
-					summary["error"] = countsErr.Error()
-				} else {
-					summary["connected"] = true
-					summary["counts"] = counts
-					if libsErr == nil {
-						summary["library_count"] = len(libs)
-					}
+					embyCancel()
 				}
-				embySummary = summary
 			}()
-		}
+			go func() {
+				defer embyWG.Done()
+				libs, libsErr = s.deps.Emby.GetLibraries(embyCtx)
+			}()
+			embyWG.Wait()
+
+			summary := map[string]any{"configured": true, "enabled": true}
+			if countsErr != nil {
+				summary["connected"] = false
+				summary["error"] = countsErr.Error()
+			} else {
+				summary["connected"] = true
+				summary["counts"] = counts
+				if libsErr == nil {
+					summary["library_count"] = len(libs)
+				}
+			}
+			embySummary = summary
+		}()
 	}
 
 	if s.deps.Brush != nil {
@@ -1097,7 +1155,67 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 		}()
 	}
 
+	if s.deps.Media != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			caps := s.deps.Media.Capabilities()
+			summary := map[string]any{
+				"configured":        true,
+				"enabled":           cfg.Media.Enabled,
+				"webdav_enabled":    cfg.Media.WebDAVEnabled && caps.WebDAVEnabled,
+				"ffmpeg_available":  caps.FFmpegAvailable,
+				"active_streams":    caps.ActiveStreams,
+				"active_transcodes": caps.ActiveTranscodes,
+			}
+			if st, err := s.deps.Media.GetStats("default"); err == nil {
+				mediaStats = st
+				summary["stats"] = st
+				summary["movie_count"] = st.MovieCount
+				summary["series_count"] = st.SeriesCount
+				summary["episode_count"] = st.EpisodeCount
+				summary["video_count"] = st.VideoCount
+				summary["file_count"] = st.FileCount
+				summary["total_bytes"] = st.TotalBytes
+			}
+			mediaSummary = summary
+		}()
+	}
+
+	if s.deps.StorageGuard != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sgCtx, sgCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer sgCancel()
+			st := s.deps.StorageGuard.Status(sgCtx)
+			storageSummary = &st
+		}()
+	}
+
 	wg.Wait()
+	if embySummary == nil && !cfg.Emby.Enabled {
+		if cfg.Media.Enabled && s.deps.Media != nil {
+			embySummary = map[string]any{
+				"configured":  true,
+				"enabled":     true,
+				"mode":        "builtin",
+				"connected":   true,
+				"server_name": "VelaCinema (内置媒体中心)",
+				"counts": model.EmbyCounts{
+					MovieCount:   mediaStats.MovieCount,
+					SeriesCount:  mediaStats.SeriesCount,
+					EpisodeCount: mediaStats.EpisodeCount,
+				},
+			}
+		} else if s.deps.Emby != nil {
+			embySummary = map[string]any{
+				"configured": true,
+				"enabled":    false,
+				"connected":  false,
+			}
+		}
+	}
 	if qbSummary != nil {
 		out["qb"] = qbSummary
 	}
@@ -1112,6 +1230,12 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 	}
 	if orgSummary != nil {
 		out["organizer"] = orgSummary
+	}
+	if mediaSummary != nil {
+		out["media"] = mediaSummary
+	}
+	if storageSummary != nil {
+		out["storage_guard"] = *storageSummary
 	}
 
 	return out
@@ -1151,9 +1275,23 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return badReqErr
 		}
 		cfg.AutoUpdate.FeedURL = existing.AutoUpdate.FeedURL
+		ffmpegUnchanged := strings.TrimSpace(cfg.Media.FFmpegPath) == strings.TrimSpace(existing.Media.FFmpegPath)
+		ffprobeUnchanged := strings.TrimSpace(cfg.Media.FFprobePath) == strings.TrimSpace(existing.Media.FFprobePath)
+		if ffmpegUnchanged {
+			cfg.Media.FFmpegPath = ""
+		}
+		if ffprobeUnchanged {
+			cfg.Media.FFprobePath = ""
+		}
 		if vErr := validateConfigUpdate(cfg); vErr != nil {
 			badReqErr = vErr
 			return badReqErr
+		}
+		if ffmpegUnchanged {
+			cfg.Media.FFmpegPath = existing.Media.FFmpegPath
+		}
+		if ffprobeUnchanged {
+			cfg.Media.FFprobePath = existing.Media.FFprobePath
 		}
 		return nil
 	})
@@ -1228,7 +1366,65 @@ func validateConfigUpdate(cfg *config.Config) error {
 		}
 		cfg.AutoUpdate.SkippedVersion = v.String()
 	}
+	if cfg.Media.WatchedThresholdPct != 0 && (cfg.Media.WatchedThresholdPct < 50 || cfg.Media.WatchedThresholdPct > 99) {
+		return fmt.Errorf("invalid media.watched_threshold_pct %d: must be between 50 and 99", cfg.Media.WatchedThresholdPct)
+	}
+	if cfg.Media.MaxTranscodeSessions != 0 && (cfg.Media.MaxTranscodeSessions < 1 || cfg.Media.MaxTranscodeSessions > 8) {
+		return fmt.Errorf("invalid media.max_transcode_sessions %d: must be between 1 and 8", cfg.Media.MaxTranscodeSessions)
+	}
+	if cleanFFmpeg, err := validateExecutableBinaryPath("media.ffmpeg_path", cfg.Media.FFmpegPath, "ffmpeg"); err != nil {
+		return err
+	} else {
+		cfg.Media.FFmpegPath = cleanFFmpeg
+	}
+	if cleanFFprobe, err := validateExecutableBinaryPath("media.ffprobe_path", cfg.Media.FFprobePath, "ffprobe"); err != nil {
+		return err
+	} else {
+		cfg.Media.FFprobePath = cleanFFprobe
+	}
+	if cfg.StorageGuard.TriggerPercent != 0 && (cfg.StorageGuard.TriggerPercent < 50 || cfg.StorageGuard.TriggerPercent > 99.5) {
+		return fmt.Errorf("invalid storage_guard.trigger_percent %.1f: must be between 50 and 99.5", cfg.StorageGuard.TriggerPercent)
+	}
+	if cfg.StorageGuard.TargetPercent != 0 {
+		trigger := cfg.StorageGuard.TriggerPercent
+		if trigger == 0 {
+			trigger = 96
+		}
+		if cfg.StorageGuard.TargetPercent < 0 || cfg.StorageGuard.TargetPercent >= trigger {
+			return fmt.Errorf("invalid storage_guard.target_percent %.1f: must be between 0 and trigger_percent (%.1f)", cfg.StorageGuard.TargetPercent, trigger)
+		}
+	}
 	return nil
+}
+
+func validateExecutableBinaryPath(field, raw, expectedBase string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", nil
+	}
+	if strings.Contains(p, "..") || strings.ContainsAny(p, "\x00\r\n;|&$`<>\"'()[]{}\\*?~! \t") {
+		return "", fmt.Errorf("invalid %s %q: contains forbidden path or shell characters", field, raw)
+	}
+	base := strings.ToLower(filepath.Base(p))
+	if base != expectedBase && base != expectedBase+".exe" {
+		return "", fmt.Errorf("invalid %s %q: executable basename must be %q", field, raw, expectedBase)
+	}
+	if !strings.Contains(p, "/") {
+		if strings.ToLower(p) != expectedBase && strings.ToLower(p) != expectedBase+".exe" {
+			return "", fmt.Errorf("invalid %s %q: executable basename must be %q", field, raw, expectedBase)
+		}
+		return p, nil
+	}
+	if !strings.HasPrefix(p, "/") || !filepath.IsAbs(p) {
+		return "", fmt.Errorf("invalid %s %q: relative paths are not allowed", field, raw)
+	}
+	clean := filepath.Clean(p)
+	switch filepath.Dir(clean) {
+	case "/usr/bin", "/usr/local/bin", "/bin", "/opt/homebrew/bin":
+		return clean, nil
+	default:
+		return "", fmt.Errorf("invalid %s %q: absolute path must reside under /usr/bin, /usr/local/bin, /bin, or /opt/homebrew/bin", field, raw)
+	}
 }
 
 func maskSecret(v string) string {
@@ -1246,6 +1442,7 @@ func maskConfigSecrets(cfg config.Config) config.Config {
 	cfg.Emby.APIKey = maskSecret(cfg.Emby.APIKey)
 	cfg.AI.APIKey = maskSecret(cfg.AI.APIKey)
 	cfg.TMDB.APIKey = maskSecret(cfg.TMDB.APIKey)
+	cfg.Media.WebDAVPassword = maskSecret(cfg.Media.WebDAVPassword)
 	return cfg
 }
 
@@ -1263,6 +1460,7 @@ func restoreMaskedSecrets(next *config.Config, existing config.Config) {
 	restoreSecret(&next.Emby.APIKey, existing.Emby.APIKey)
 	restoreSecret(&next.AI.APIKey, existing.AI.APIKey)
 	restoreSecret(&next.TMDB.APIKey, existing.TMDB.APIKey)
+	restoreSecret(&next.Media.WebDAVPassword, existing.Media.WebDAVPassword)
 }
 
 // --- M-Team ---
@@ -3139,7 +3337,7 @@ func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 		req.Async = true
 	}
 	opts := embyaudit.AnalyzeOptions{
-		SyncEmby:       cfg.Emby.Enabled,
+		SyncEmby:       cfg.Emby.Enabled || cfg.Media.Enabled,
 		CheckMTeam:     cfg.MTeam.Enabled,
 		MaxMTeamChecks: req.MaxMTeamChecks,
 		UseAI:          cfg.AI.Enabled,

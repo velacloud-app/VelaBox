@@ -23,8 +23,10 @@ type Config struct {
 	Organizer   OrganizerConfig   `yaml:"organizer" json:"organizer"`
 	Brush       BrushConfig       `yaml:"brush" json:"brush"`
 	Subscribe   SubscribeConfig   `yaml:"subscribe" json:"subscribe"`
-	AutoRemove  AutoRemoveConfig  `yaml:"auto_remove" json:"auto_remove"`
-	AutoUpdate  AutoUpdateConfig  `yaml:"auto_update" json:"auto_update"`
+	AutoRemove   AutoRemoveConfig   `yaml:"auto_remove" json:"auto_remove"`
+	AutoUpdate   AutoUpdateConfig   `yaml:"auto_update" json:"auto_update"`
+	Media        MediaConfig        `yaml:"media" json:"media"`
+	StorageGuard StorageGuardConfig `yaml:"storage_guard" json:"storage_guard"`
 }
 
 type ServerConfig struct {
@@ -215,6 +217,52 @@ type AutoUpdateConfig struct {
 	SkippedVersion     string `yaml:"skipped_version,omitempty" json:"skipped_version,omitempty"`
 }
 
+type MediaLibraryConfig struct {
+	ID        string   `yaml:"id" json:"id"`
+	Name      string   `yaml:"name" json:"name"`
+	MediaType string   `yaml:"media_type" json:"media_type"` // movie, tv, anime, education, mixed
+	Paths     []string `yaml:"paths" json:"paths"`
+	Enabled   bool     `yaml:"enabled" json:"enabled"`
+}
+
+type MediaConfig struct {
+	Enabled              bool                 `yaml:"enabled" json:"enabled"`
+	ScanIntervalMinutes  int                  `yaml:"scan_interval_minutes" json:"scan_interval_minutes"`
+	WriteNFO             bool                 `yaml:"write_nfo" json:"write_nfo"`
+	ArtworkCacheMaxMB    int                  `yaml:"artwork_cache_max_mb" json:"artwork_cache_max_mb"`
+	WebDAVEnabled        bool                 `yaml:"webdav_enabled" json:"webdav_enabled"`
+	WebDAVUsername       string               `yaml:"webdav_username" json:"webdav_username"`
+	WebDAVPassword       string               `yaml:"webdav_password" json:"webdav_password"`
+	WebDAVAllowAnonymous bool                 `yaml:"webdav_allow_anonymous" json:"webdav_allow_anonymous"`
+	FFmpegPath           string               `yaml:"ffmpeg_path" json:"ffmpeg_path"`
+	FFprobePath          string               `yaml:"ffprobe_path" json:"ffprobe_path"`
+	EnableTranscode      bool                 `yaml:"enable_transcode" json:"enable_transcode"`
+	MaxTranscodeSessions int                  `yaml:"max_transcode_sessions" json:"max_transcode_sessions"`
+	TranscodeCacheMaxMB  int                  `yaml:"transcode_cache_max_mb" json:"transcode_cache_max_mb"`
+	WatchedThresholdPct  int                  `yaml:"watched_threshold_pct" json:"watched_threshold_pct"`
+	CustomLibraries      []MediaLibraryConfig `yaml:"custom_libraries" json:"custom_libraries"`
+}
+
+type StorageGuardConfig struct {
+	Enabled                bool     `yaml:"enabled" json:"enabled"`
+	CheckIntervalMinutes   int      `yaml:"check_interval_minutes" json:"check_interval_minutes"`
+	TriggerPercent         float64  `yaml:"trigger_percent" json:"trigger_percent"`
+	TargetPercent          float64  `yaml:"target_percent" json:"target_percent"`
+	WarnPercent            float64  `yaml:"warn_percent" json:"warn_percent"`
+	WatchPaths             []string `yaml:"watch_paths" json:"watch_paths"`
+	DryRun                 bool     `yaml:"dry_run" json:"dry_run"`
+	CleanCaches            bool     `yaml:"clean_caches" json:"clean_caches"`
+	CleanQuarantine        bool     `yaml:"clean_quarantine" json:"clean_quarantine"`
+	QuarantineRetainDays   int      `yaml:"quarantine_retain_days" json:"quarantine_retain_days"`
+	CleanBrushTorrents     bool     `yaml:"clean_brush_torrents" json:"clean_brush_torrents"`
+	CleanDuplicateVersions bool     `yaml:"clean_duplicate_versions" json:"clean_duplicate_versions"`
+	CleanWatchedMedia      bool     `yaml:"clean_watched_media" json:"clean_watched_media"`
+	CleanOldUnwatchedMedia bool     `yaml:"clean_old_unwatched_media" json:"clean_old_unwatched_media"`
+	MinWatchedAgeDays      int      `yaml:"min_watched_age_days" json:"min_watched_age_days"`
+	MinUnwatchedAgeDays    int      `yaml:"min_unwatched_age_days" json:"min_unwatched_age_days"`
+	ProtectFavorites       bool     `yaml:"protect_favorites" json:"protect_favorites"`
+}
+
 type envSecretState struct {
 	fromEnv bool
 	envVal  string
@@ -348,6 +396,36 @@ func Default() *Config {
 			AutoApply:          false,
 			Channel:            "stable",
 			FeedURL:            "",
+		},
+		Media: MediaConfig{
+			Enabled:              true,
+			ScanIntervalMinutes:  60,
+			WriteNFO:             true,
+			ArtworkCacheMaxMB:    1024,
+			WebDAVEnabled:        true,
+			WebDAVAllowAnonymous: false,
+			EnableTranscode:      true,
+			MaxTranscodeSessions: 2,
+			TranscodeCacheMaxMB:  4096,
+			WatchedThresholdPct:  90,
+		},
+		StorageGuard: StorageGuardConfig{
+			Enabled:                true,
+			CheckIntervalMinutes:   10,
+			TriggerPercent:         96,
+			TargetPercent:          90,
+			WarnPercent:            90,
+			DryRun:                 false,
+			CleanCaches:            true,
+			CleanQuarantine:        true,
+			QuarantineRetainDays:   7,
+			CleanBrushTorrents:     true,
+			CleanDuplicateVersions: true,
+			CleanWatchedMedia:      true,
+			CleanOldUnwatchedMedia: false,
+			MinWatchedAgeDays:      7,
+			MinUnwatchedAgeDays:    30,
+			ProtectFavorites:       true,
 		},
 	}
 }
@@ -528,6 +606,54 @@ func normalizeConfig(cfg *Config) {
 	}
 	cfg.AutoUpdate.FeedURL = strings.TrimSpace(cfg.AutoUpdate.FeedURL)
 	cfg.AutoUpdate.SkippedVersion = strings.TrimSpace(cfg.AutoUpdate.SkippedVersion)
+
+	if cfg.Media.ScanIntervalMinutes <= 0 {
+		cfg.Media.ScanIntervalMinutes = 60
+	} else if cfg.Media.ScanIntervalMinutes < 5 {
+		cfg.Media.ScanIntervalMinutes = 5
+	}
+	if cfg.Media.ArtworkCacheMaxMB <= 0 {
+		cfg.Media.ArtworkCacheMaxMB = 1024
+	}
+	if cfg.Media.MaxTranscodeSessions <= 0 {
+		cfg.Media.MaxTranscodeSessions = 2
+	} else if cfg.Media.MaxTranscodeSessions > 8 {
+		cfg.Media.MaxTranscodeSessions = 8
+	}
+	if cfg.Media.TranscodeCacheMaxMB <= 0 {
+		cfg.Media.TranscodeCacheMaxMB = 4096
+	}
+	if cfg.Media.WatchedThresholdPct < 50 || cfg.Media.WatchedThresholdPct > 99 {
+		cfg.Media.WatchedThresholdPct = 90
+	}
+	cfg.Media.FFmpegPath = strings.TrimSpace(cfg.Media.FFmpegPath)
+	cfg.Media.FFprobePath = strings.TrimSpace(cfg.Media.FFprobePath)
+	cfg.Media.WebDAVUsername = strings.TrimSpace(cfg.Media.WebDAVUsername)
+
+	if cfg.StorageGuard.CheckIntervalMinutes <= 0 {
+		cfg.StorageGuard.CheckIntervalMinutes = 10
+	}
+	if cfg.StorageGuard.TriggerPercent <= 0 || cfg.StorageGuard.TriggerPercent > 99.5 {
+		cfg.StorageGuard.TriggerPercent = 96
+	}
+	if cfg.StorageGuard.TargetPercent <= 0 || cfg.StorageGuard.TargetPercent >= cfg.StorageGuard.TriggerPercent {
+		cfg.StorageGuard.TargetPercent = cfg.StorageGuard.TriggerPercent - 6
+		if cfg.StorageGuard.TargetPercent < 50 {
+			cfg.StorageGuard.TargetPercent = 50
+		}
+	}
+	if cfg.StorageGuard.WarnPercent <= 0 || cfg.StorageGuard.WarnPercent > cfg.StorageGuard.TriggerPercent {
+		cfg.StorageGuard.WarnPercent = cfg.StorageGuard.TargetPercent
+	}
+	if cfg.StorageGuard.QuarantineRetainDays < 0 {
+		cfg.StorageGuard.QuarantineRetainDays = 7
+	}
+	if cfg.StorageGuard.MinWatchedAgeDays < 0 {
+		cfg.StorageGuard.MinWatchedAgeDays = 7
+	}
+	if cfg.StorageGuard.MinUnwatchedAgeDays < 1 {
+		cfg.StorageGuard.MinUnwatchedAgeDays = 30
+	}
 }
 
 func cloneStringSlice(in []string) []string {
@@ -568,6 +694,15 @@ func cloneConfig(c Config) Config {
 		}
 		c.AutoRemove.Rules = rules
 	}
+	if c.Media.CustomLibraries != nil {
+		libs := make([]MediaLibraryConfig, len(c.Media.CustomLibraries))
+		for i, l := range c.Media.CustomLibraries {
+			l.Paths = cloneStringSlice(l.Paths)
+			libs[i] = l
+		}
+		c.Media.CustomLibraries = libs
+	}
+	c.StorageGuard.WatchPaths = cloneStringSlice(c.StorageGuard.WatchPaths)
 	return c
 }
 

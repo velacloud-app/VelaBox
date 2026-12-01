@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"velabox/internal/config"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
 	"velabox/internal/organizer"
+	"velabox/internal/store"
 	"velabox/internal/subscribe"
 	"velabox/internal/updater"
 )
@@ -237,6 +239,65 @@ type UpdaterCancelService interface {
 	CancelApply() (updater.Snapshot, bool)
 }
 
+// MediaService defines built-in VelaCinema media server operations exposed to the HTTP API.
+type MediaService interface {
+	GetHub(ctx context.Context, profileID string) (*model.MediaHubResponse, error)
+	Capabilities() model.MediaCapabilities
+	ListLibraries() ([]model.MediaLibrary, error)
+	QueryItems(q store.MediaItemQuery) ([]model.MediaItem, int, error)
+	GetDetail(ctx context.Context, itemID, profileID, baseURL string) (*model.MediaDetailResponse, error)
+	BuildPlayInfo(ctx context.Context, itemID, fileID, profileID, baseURL string) (*model.MediaPlayInfo, error)
+	SetWatchFlags(profileID, itemID string, watched, favorited, inWatchlist, keepForever *bool) (*model.MediaWatchState, error)
+	SaveMarker(itemID, kind string, startMS, endMS int64, applyToSeries bool) ([]model.MediaMarker, error)
+	HydrateItem(ctx context.Context, itemID string) (*model.MediaItem, error)
+	RecordProgress(profileID, itemID, fileID string, positionMS, durationMS int64, event string) (*model.MediaWatchState, error)
+	ScanAll(ctx context.Context, hydrate bool) (model.MediaScanStatus, error)
+	StartScanAsync(hydrate bool) (model.MediaScanStatus, error)
+	GetScanStatus() model.MediaScanStatus
+	ListProfiles() ([]model.MediaProfile, error)
+	SaveProfile(p *model.MediaProfile) error
+	DeleteProfile(id string) error
+	ListCollections(profileID string) ([]model.MediaCollection, error)
+	GetCollection(id, profileID string) (*model.MediaCollection, error)
+	SaveCollection(c *model.MediaCollection, itemIDs []string) (*model.MediaCollection, error)
+	DeleteCollection(id string) error
+	GetStats(profileID string) (model.MediaStats, error)
+	VerifyStreamToken(token, fileID string) (string, bool)
+	VerifyScopeToken(token, scope, id string) bool
+	ServeDirectStream(w http.ResponseWriter, r *http.Request, fileID string)
+	ServeHLSPlaylist(w http.ResponseWriter, r *http.Request, fileID string, audioIndex int, token string)
+	ServeHLSSegment(w http.ResponseWriter, r *http.Request, sessionID, filename string)
+	ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID string, offsetMS int64)
+	ServeSubtitleRaw(w http.ResponseWriter, r *http.Request, subID string)
+	ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, kind, size string)
+	ServeM3UPlaylist(w http.ResponseWriter, r *http.Request, itemID, fileID, baseURL, profileID string)
+}
+
+// MediaSubtitleStreamTokenVerifier is an optional MediaService extension allowing subtitle
+// endpoints to accept a file-bound stream token issued for the subtitle's owning media file.
+type MediaSubtitleStreamTokenVerifier interface {
+	VerifySubtitleStreamToken(token, subID string) bool
+}
+
+// MediaSecurityService is an optional MediaService extension providing ownership verification,
+// live fMP4 remux streaming, force-rescan options, non-destructive collection updates, and token signing.
+type MediaSecurityService interface {
+	SessionBelongsToFile(sessionID, fileID string) bool
+	FileBelongsToItem(fileID, itemID string) bool
+	ServeRemuxStream(w http.ResponseWriter, r *http.Request, fileID string, audioIndex int, startSec float64)
+	ScanAllWithOptions(ctx context.Context, hydrate, force bool) (model.MediaScanStatus, error)
+	StartScanAsyncWithOptions(hydrate, force bool) (model.MediaScanStatus, error)
+	AddItemToCollection(collectionID, itemID string) error
+	SignScopeToken(scope, id string) string
+}
+
+// StorageGuardService defines the 96% Disk Space Guard operations exposed to the HTTP API.
+type StorageGuardService interface {
+	Status(ctx context.Context) model.StorageGuardStatus
+	RunCleanup(ctx context.Context, trigger string, dryRun bool, forceRun bool) (*model.DiskCleanupReport, error)
+	ListLogs(limit int) ([]model.DiskCleanupReport, error)
+}
+
 // Dependencies wires all optional module services into the HTTP server.
 // Any nil service is handled gracefully by returning HTTP 503 on its routes.
 type Dependencies struct {
@@ -248,6 +309,9 @@ type Dependencies struct {
 	EmbyAudit         EmbyAuditService
 	Organizer         OrganizerService
 	Updater           UpdaterService
+	Media             MediaService
+	WebDAV            http.Handler
+	StorageGuard      StorageGuardService
 	Version           string
 	DashboardCacheTTL time.Duration
 	OnConfigUpdate    func(cfg config.Config)

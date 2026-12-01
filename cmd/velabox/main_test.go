@@ -391,12 +391,20 @@ func TestPutConfigTriggersNonBlockingReloadAndUpdatesTZ(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Install a scheduler with a slow-stopping job (250ms) to prove PUT /api/v1/config does NOT block on sched.Stop().
+	// Install a scheduler with a barrier-blocked job to prove deterministically that
+	// PUT /api/v1/config does NOT block on sched.Stop().
 	started := make(chan struct{})
+	releaseJob := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlowJob := func() {
+		releaseOnce.Do(func() { close(releaseJob) })
+	}
+	defer releaseSlowJob()
+
 	slowSched := scheduler.New()
 	slowSched.Register("slow-job", time.Hour, true, func(jctx context.Context) error {
 		close(started)
-		time.Sleep(250 * time.Millisecond)
+		<-releaseJob
 		return nil
 	})
 	app.schedMu.Lock()
@@ -407,26 +415,37 @@ func TestPutConfigTriggersNonBlockingReloadAndUpdatesTZ(t *testing.T) {
 	<-started
 
 	handler := app.httpServer.Handler()
-	start := time.Now()
-	for i := 0; i < 3; i++ {
-		body := `{"server":{"tz":"UTC","log_level":"debug"}}`
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/config", bytes.NewBufferString(body))
-		req.Header.Set("Content-Type", "application/json")
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("PUT /api/v1/config failed: %d %s", rec.Code, rec.Body.String())
+	putsDone := make(chan string, 1)
+	go func() {
+		for i := 0; i < 3; i++ {
+			body := `{"server":{"tz":"UTC","log_level":"debug"}}`
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/config", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				putsDone <- rec.Body.String()
+				return
+			}
 		}
+		putsDone <- ""
+	}()
+
+	select {
+	case errBody := <-putsDone:
+		if errBody != "" {
+			t.Fatalf("PUT /api/v1/config failed: %s", errBody)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("PUT /api/v1/config blocked on scheduler reload while slow-job was still running")
 	}
-	elapsed := time.Since(start)
-	if elapsed >= 200*time.Millisecond {
-		t.Fatalf("PUT /api/v1/config blocked on scheduler reload! took %v", elapsed)
-	}
+
 	if os.Getenv("TZ") != "UTC" {
 		t.Fatalf("expected TZ env updated to UTC, got %q", os.Getenv("TZ"))
 	}
 
-	// Wait for coalesced async reload to finish cleanly.
+	// Release slow job and wait for coalesced async reload to finish cleanly.
+	releaseSlowJob()
 	app.reloadWg.Wait()
 }
 
@@ -517,10 +536,18 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 	cfgPath := filepath.Join(dir, "config.yaml")
 
 	var (
-		listCalls    atomic.Int32
-		catCalls     atomic.Int32
-		failNextAdd  atomic.Bool
+		listCalls        atomic.Int32
+		catCalls         atomic.Int32
+		failNextAdd      atomic.Bool
+		firstCallEntered = make(chan struct{})
+		releaseFirstCall = make(chan struct{})
+		releaseFirstOnce sync.Once
 	)
+	unblockFirstCall := func() {
+		releaseFirstOnce.Do(func() { close(releaseFirstCall) })
+	}
+	defer unblockFirstCall()
+
 	qbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/auth/login":
@@ -533,8 +560,10 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 				_, _ = w.Write([]byte(`[{"hash":"h-cat","name":"Movie.Cat","category":"movies","state":"uploading"}]`))
 				return
 			}
-			listCalls.Add(1)
-			time.Sleep(30 * time.Millisecond)
+			if listCalls.Add(1) == 1 {
+				close(firstCallEntered)
+				<-releaseFirstCall
+			}
 			_, _ = w.Write([]byte(`[{"hash":"h-all","name":"All.Torrent","category":"movies","state":"uploading"}]`))
 		case "/api/v2/torrents/add":
 			if failNextAdd.Swap(false) {
@@ -578,12 +607,17 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 	dlAdapter := &serverDownloadAdapter{mgr: app.downloadMgr, qbClient: app.qbClient, st: app.store}
 
 	// 1. Concurrent ListTorrents + ListTorrentsByCategory(ctx, "") coalesce through downloadMgr.ListTorrentsSnapshot into 1 RPC.
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		startedWG sync.WaitGroup
+	)
 	errs := make(chan error, 6)
 	for i := 0; i < 6; i++ {
 		wg.Add(1)
+		startedWG.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			startedWG.Done()
 			var (
 				list []model.QBTorrent
 				err  error
@@ -602,6 +636,13 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 			}
 		}(i)
 	}
+	startedWG.Wait()
+	select {
+	case <-firstCallEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for first qB /torrents/info call")
+	}
+	unblockFirstCall()
 	wg.Wait()
 	close(errs)
 	for e := range errs {
@@ -694,8 +735,13 @@ func TestServerDownloadAdapterSnapshotCoalescingAndCacheInvalidations(t *testing
 
 func TestAutoUpdateSchedulerWiringAndDeferredInitialCheck(t *testing.T) {
 	var feedHits atomic.Int32
+	feedHitCh := make(chan struct{}, 1)
 	feedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		feedHits.Add(1)
+		select {
+		case feedHitCh <- struct{}{}:
+		default:
+		}
 		_ = json.NewEncoder(w).Encode(updater.Manifest{
 			SchemaVersion: 1,
 			Product:       "velabox",
@@ -750,13 +796,15 @@ func TestAutoUpdateSchedulerWiringAndDeferredInitialCheck(t *testing.T) {
 		t.Fatalf("expected auto-update-check (12h) job registered, got %+v", jobs)
 	}
 
-	// Wait briefly for deferred initial check to hit local httptest server.
-	deadline := time.Now().Add(2 * time.Second)
-	for feedHits.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-	}
-	if feedHits.Load() < 1 {
+	// Wait deterministically for deferred initial check to hit local httptest server and finish updating status.
+	select {
+	case <-feedHitCh:
+	case <-time.After(2 * time.Second):
 		t.Fatalf("expected deferred initial update check to fire")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for app.updaterMgr.Status().Status == updater.StatusChecking && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// Verify GET /api/v1/system/update works end-to-end.

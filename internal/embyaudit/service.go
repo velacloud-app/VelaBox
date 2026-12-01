@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -211,6 +212,9 @@ type AuditRunStatus struct {
 	LatestReportID  string    `json:"latest_report_id,omitempty"`
 }
 
+// MediaIndexer notifies the built-in VelaCinema media server immediately when an audit action organizes a file.
+type MediaIndexer = organizer.MediaIndexer
+
 // Service orchestrates AI Emby library analysis, missing-episode detection, M-Team supplement,
 // and title-based educational resource organization.
 type Service struct {
@@ -221,6 +225,9 @@ type Service struct {
 	sub     SubscribeProvider
 	dl      DirectDownloader
 	auditor AIAuditor
+
+	hooksMu      sync.RWMutex
+	mediaIndexer organizer.MediaIndexer
 
 	auditMu  sync.Mutex
 	orgMu    sync.Mutex
@@ -250,6 +257,37 @@ func NewService(
 		sub:     sub,
 		dl:      dl,
 		auditor: auditor,
+	}
+}
+
+// SetMediaIndexer registers an optional VelaCinema media indexer invoked immediately after
+// successfully organizing education or unrecognized library files.
+func (s *Service) SetMediaIndexer(idx organizer.MediaIndexer) {
+	if s == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.mediaIndexer = idx
+	s.hooksMu.Unlock()
+}
+
+func (s *Service) getMediaIndexer() organizer.MediaIndexer {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	idx := s.mediaIndexer
+	s.hooksMu.RUnlock()
+	return idx
+}
+
+func (s *Service) notifyMediaIndexed(ctx context.Context, rec model.OrganizeRecord, analysis model.AIAnalysisResult) {
+	idx := s.getMediaIndexer()
+	if idx == nil {
+		return
+	}
+	if err := idx.IndexOrganizedFile(ctx, rec, analysis); err != nil {
+		log.Printf("[EmbyAudit] warn: media index hook failed for %s: %v", rec.TargetPath, err)
 	}
 }
 
@@ -818,11 +856,16 @@ func (s *Service) loadEmbyItems(ctx context.Context, cfg *config.Config, forceSy
 	var items []model.EmbyItem
 	synced := false
 
-	canSync := s.emby != nil && cfg.Emby.Enabled
+	canSync := s.emby != nil && (cfg.Emby.Enabled || cfg.Media.Enabled)
 	if forceSync && canSync {
 		liveItems, err := s.emby.SyncLibrary(ctx, s.store)
 		if err != nil {
 			cached, _ := s.store.ListEmbyItems("", 10000)
+			if len(cached) == 0 && cfg.Media.Enabled {
+				if localItems, lErr := s.store.ListAllMediaItemsForCatalog(); lErr == nil && len(localItems) > 0 {
+					cached = localItems
+				}
+			}
 			if len(cached) > 0 {
 				warnings = append(warnings, fmt.Sprintf("实时同步 Emby 失败，已回退使用本地缓存 (%d 条): %v", len(cached), err))
 				items = cached
@@ -835,6 +878,11 @@ func (s *Service) loadEmbyItems(ctx context.Context, cfg *config.Config, forceSy
 		}
 	} else {
 		cached, _ := s.store.ListEmbyItems("", 10000)
+		if cfg.Media.Enabled && (!cfg.Emby.Enabled || len(cached) == 0) {
+			if localItems, lErr := s.store.ListAllMediaItemsForCatalog(); lErr == nil && len(localItems) > 0 {
+				cached = localItems
+			}
+		}
 		if len(cached) == 0 && canSync {
 			liveItems, err := s.emby.SyncLibrary(ctx, s.store)
 			if err != nil {
@@ -2154,7 +2202,7 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 					Status:     status,
 					Message:    msg,
 				})
-				addRecord(&model.OrganizeRecord{
+				rec := &model.OrganizeRecord{
 					RunID:        runID,
 					SourceType:   "education_organize",
 					SourcePath:   f,
@@ -2167,7 +2215,16 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 					Message:      msg,
 					FileSize:     fsize,
 					CreatedAt:    time.Now(),
-				})
+				}
+				addRecord(rec)
+				if status == "success" {
+					s.notifyMediaIndexed(ctx, *rec, model.AIAnalysisResult{
+						IsMedia:           true,
+						MediaType:         model.MediaTypeOther,
+						Title:             grp.Title,
+						SecondaryCategory: grp.Subject,
+					})
+				}
 			}
 
 			if itemOrganized {
@@ -2192,7 +2249,7 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 			return changed
 		})
 	}
-	if !dryRun && res.Organized > 0 && cfg.Emby.Enabled && cfg.Emby.AutoRefresh && s.emby != nil {
+	if !dryRun && res.Organized > 0 && s.emby != nil && ((cfg.Emby.Enabled && cfg.Emby.AutoRefresh) || cfg.Media.Enabled) {
 		if err := s.emby.RefreshLibrary(ctx); err == nil {
 			res.EmbyRefreshed = true
 		}

@@ -211,7 +211,15 @@ func (a *Analyzer) LookupTVDetails(ctx context.Context, title, origTitle, year, 
 		}
 	}
 
-	details, err := a.tmdb.GetTVDetails(ctx, tmdbID)
+	var (
+		details *TMDBTVDetails
+		err     error
+	)
+	if forceRefresh {
+		details, err = a.tmdb.GetTVDetailsFresh(ctx, tmdbID)
+	} else {
+		details, err = a.tmdb.GetTVDetails(ctx, tmdbID)
+	}
 	madeCall = true
 	if err != nil {
 		return nil, madeCall, err

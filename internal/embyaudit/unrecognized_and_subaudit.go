@@ -503,6 +503,11 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 	}
 
 	cachedEmby, _ := s.store.ListEmbyItems("", 10000)
+	if cfg.Media.Enabled && (!cfg.Emby.Enabled || len(cachedEmby) == 0) {
+		if localItems, lErr := s.store.ListAllMediaItemsForCatalog(); lErr == nil && len(localItems) > 0 {
+			cachedEmby = localItems
+		}
+	}
 	unknownPath := strings.TrimSpace(cfg.Organizer.UnknownPath)
 	quarantineSubdir := strings.TrimSpace(cfg.Organizer.QuarantineDir)
 	if quarantineSubdir == "" {
@@ -773,7 +778,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 				Status:         status,
 				Message:        msg,
 			})
-			addRecord(&model.OrganizeRecord{
+			rec := &model.OrganizeRecord{
 				RunID:          runID,
 				SourceType:     "emby_unrecognized",
 				SourcePath:     f,
@@ -792,7 +797,11 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 				Status:         status,
 				Message:        msg,
 				FileSize:       ef.size,
-			})
+			}
+			addRecord(rec)
+			if status == "success" {
+				s.notifyMediaIndexed(ctx, *rec, analysis)
+			}
 		}
 
 		if !dryRun && itemHadSuccess {
@@ -820,7 +829,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 			}
 			return changed
 		})
-		if s.emby != nil && cfg.Emby.Enabled && cfg.Emby.AutoRefresh {
+		if s.emby != nil && ((cfg.Emby.Enabled && cfg.Emby.AutoRefresh) || cfg.Media.Enabled) {
 			if rErr := s.emby.RefreshLibrary(ctx); rErr == nil {
 				res.EmbyRefreshed = true
 			}
