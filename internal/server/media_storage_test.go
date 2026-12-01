@@ -52,6 +52,9 @@ func (a *testMediaServiceAdapter) GetDetail(ctx context.Context, itemID, profile
 func (a *testMediaServiceAdapter) BuildPlayInfo(ctx context.Context, itemID, fileID, profileID, baseURL string) (*model.MediaPlayInfo, error) {
 	return a.svc.BuildPlayInfo(ctx, itemID, fileID, profileID, baseURL)
 }
+func (a *testMediaServiceAdapter) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, baseURL string) (*model.VelaPlayQueueResponse, error) {
+	return a.svc.BuildVelaPlayQueue(ctx, itemID, profileID, baseURL)
+}
 func (a *testMediaServiceAdapter) SetWatchFlags(profileID, itemID string, watched, favorited, inWatchlist, keepForever *bool) (*model.MediaWatchState, error) {
 	return a.svc.SetWatchFlags(profileID, itemID, watched, favorited, inWatchlist, keepForever)
 }

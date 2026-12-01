@@ -233,7 +233,7 @@ func (s *Service) GetDetail(ctx context.Context, itemID, profileID, baseURL stri
 			if eps, eErr := s.store.ListSeriesEpisodes(item.SeriesID, profileID); eErr == nil {
 				s.overlayPendingWatchStates(profileID, eps)
 				seriesEps = eps
-				resp.NextEpisode = findNextEpisodeAfter(eps, item.SeasonNumber, item.EpisodeNumber)
+				resp.NextEpisode = findNextEpisodeAfter(eps, item.ID, item.SeasonNumber, item.EpisodeNumber)
 			}
 		}
 		if len(item.Files) > 0 {

@@ -823,11 +823,15 @@ func TestBuildPlayInfo_DirectStreamRangeActiveCounter_SubtitleVTT_Artwork304_And
 	if len(playInfo.Subtitles) != 1 {
 		t.Fatalf("expected 1 subtitle, got %+v", playInfo.Subtitles)
 	}
-	// External players include Infuse/VidHub/IINA/VLC/PotPlayer/nPlayer/MPV with raw subtitle URL attached.
-	if len(playInfo.ExternalPlayers) != 7 {
-		t.Fatalf("expected 7 external players, got %d", len(playInfo.ExternalPlayers))
+	// External players include VelaPlay/Infuse/VidHub/IINA/VLC/PotPlayer/nPlayer/MPV with raw subtitle URL attached.
+	if len(playInfo.ExternalPlayers) != 8 {
+		t.Fatalf("expected 8 external players, got %d", len(playInfo.ExternalPlayers))
 	}
-	infuse := playInfo.ExternalPlayers[0]
+	velaplay := playInfo.ExternalPlayers[0]
+	if velaplay.ID != "velaplay" || !strings.Contains(velaplay.URL, "sub=") || !strings.Contains(velaplay.URL, "x-success=") {
+		t.Fatalf("expected VelaPlay link with sub and x-success callback, got %+v", velaplay)
+	}
+	infuse := playInfo.ExternalPlayers[1]
 	if infuse.ID != "infuse" || !strings.Contains(infuse.URL, "sub=") || strings.Contains(infuse.URL, "x-success=") {
 		t.Fatalf("expected Infuse link with sub and without raw JSON x-success, got %+v", infuse)
 	}
@@ -1289,5 +1293,82 @@ func TestService_BackgroundFlusher_HLSRewrite_AsyncScan_AndCachePrune(t *testing
 	tcItems, tcFreed := env.svc.PruneTranscodeCache(false)
 	if tcFreed != 2048 || len(tcItems) != 1 || !tcItems[0].Deleted {
 		t.Fatalf("unexpected PruneTranscodeCache: items=%+v freed=%d", tcItems, tcFreed)
+	}
+}
+
+func TestFindNextEpisodeAfter_SkipsUnplayableAndSupportsUnnumbered(t *testing.T) {
+	// 1. Enriched slice skips zero-file episodes (E02 missing -> jumps to E03).
+	enriched := []model.MediaItem{
+		{ID: "ep-1", SeasonNumber: 1, EpisodeNumber: 1, VersionCount: 1},
+		{ID: "ep-2", SeasonNumber: 1, EpisodeNumber: 2, VersionCount: 0},
+		{ID: "ep-3", SeasonNumber: 1, EpisodeNumber: 3, VersionCount: 1},
+	}
+	next := findNextEpisodeAfter(enriched, "ep-1", 1, 1)
+	if next == nil || next.ID != "ep-3" {
+		t.Fatalf("expected ep-3 when ep-2 has 0 files, got %+v", next)
+	}
+
+	// 2. Unnumbered episodes (S00E00) fall back to sorted list order after currentID.
+	unnumbered := []model.MediaItem{
+		{ID: "ep-a", SeasonNumber: 0, EpisodeNumber: 0, Title: "Part 1", VersionCount: 1},
+		{ID: "ep-b", SeasonNumber: 0, EpisodeNumber: 0, Title: "Part 2", VersionCount: 1},
+	}
+	nextUnnum := findNextEpisodeAfter(unnumbered, "ep-a", 0, 0)
+	if nextUnnum == nil || nextUnnum.ID != "ep-b" {
+		t.Fatalf("expected ep-b for unnumbered fallback, got %+v", nextUnnum)
+	}
+}
+
+func TestBuildVelaPlayQueue_AndPlayInfoQueueURL(t *testing.T) {
+	env := newTestMediaEnv(t, nil)
+	epDir := filepath.Join(env.tvDir, "Short Drama (2025)", "Season 01")
+	if err := os.MkdirAll(epDir, 0o755); err != nil {
+		t.Fatalf("mkdir epDir: %v", err)
+	}
+	ep1 := filepath.Join(epDir, "Short Drama - S01E01.mp4")
+	ep2 := filepath.Join(epDir, "Short Drama - S01E02.mp4")
+	if err := os.WriteFile(ep1, []byte("0000ftypisom0000"), 0o644); err != nil {
+		t.Fatalf("write ep1: %v", err)
+	}
+	if err := os.WriteFile(ep2, []byte("0000ftypisom0000"), 0o644); err != nil {
+		t.Fatalf("write ep2: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(epDir, "Short Drama - S01E02.zh.srt"), []byte("1\n00:00:01,000 --> 00:00:03,000\n第二集字幕\n"), 0o644); err != nil {
+		t.Fatalf("write srt: %v", err)
+	}
+
+	if _, err := env.svc.ScanAll(context.Background(), false); err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+
+	items, _, err := env.svc.QueryItems(store.MediaItemQuery{ItemType: "series", Limit: 10})
+	if err != nil || len(items) == 0 {
+		t.Fatalf("expected scanned series, err=%v items=%d", err, len(items))
+	}
+	eps, err := env.st.ListSeriesEpisodes(items[0].ID, "default")
+	if err != nil || len(eps) != 2 {
+		t.Fatalf("expected 2 episodes, err=%v len=%d", err, len(eps))
+	}
+
+	playInfo, err := env.svc.BuildPlayInfo(context.Background(), eps[0].ID, "", "default", "http://nas.local:3000")
+	if err != nil {
+		t.Fatalf("BuildPlayInfo: %v", err)
+	}
+	if playInfo.QueueURL == "" || !strings.Contains(playInfo.QueueURL, "/api/velaplay/queue?") {
+		t.Fatalf("expected signed QueueURL on episode PlayInfo, got %q", playInfo.QueueURL)
+	}
+	if len(playInfo.ExternalPlayers) == 0 || playInfo.ExternalPlayers[0].ID != "velaplay" || !strings.Contains(playInfo.ExternalPlayers[0].URL, "queue=") {
+		t.Fatalf("expected VelaPlay first external player with queue param, got %+v", playInfo.ExternalPlayers)
+	}
+
+	q, err := env.svc.BuildVelaPlayQueue(context.Background(), eps[0].ID, "default", "http://nas.local:3000")
+	if err != nil {
+		t.Fatalf("BuildVelaPlayQueue: %v", err)
+	}
+	if q.CurrentItemID != eps[0].ID || len(q.Items) != 2 {
+		t.Fatalf("unexpected queue: %+v", q)
+	}
+	if q.Items[1].SubtitleURL == "" || !strings.Contains(q.Items[1].CallbackURL, "/api/v1/media/callback?") {
+		t.Fatalf("expected subtitle and callback URLs on queued episode 2, got %+v", q.Items[1])
 	}
 }

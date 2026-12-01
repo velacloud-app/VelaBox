@@ -26,7 +26,7 @@ func EvaluateBrowserPlayback(f model.MediaFile, ffmpegAvailable bool) (hint stri
 	// Disc images cannot be remuxed directly via single-file stream remux.
 	if container == "iso" || container == "img" || container == "bdmv" {
 		return "external_recommended",
-			"光盘镜像格式浏览器无法直接播放，建议使用 Infuse / VidHub / IINA / PotPlayer 播放",
+			"光盘镜像格式浏览器无法直接播放，建议使用 VelaPlay / Infuse / VidHub / IINA / PotPlayer 播放",
 			false
 	}
 
@@ -35,7 +35,7 @@ func EvaluateBrowserPlayback(f model.MediaFile, ffmpegAvailable bool) (hint stri
 	// Dolby Vision almost never renders correctly in standard web browsers.
 	if hdr == "DV" || strings.Contains(hdr, "DOLBY") {
 		return "external_recommended",
-			"检测到杜比视界（Dolby Vision），浏览器可能出现偏色或无法点亮，建议使用 Infuse / VidHub / IINA 等原生播放器",
+			"检测到杜比视界（Dolby Vision），浏览器可能出现偏色或无法点亮，建议使用 VelaPlay / Infuse / VidHub / IINA 等原生播放器",
 			canRemux
 	}
 
@@ -95,12 +95,12 @@ func EvaluateBrowserPlayback(f model.MediaFile, ffmpegAvailable bool) (hint stri
 			true
 	}
 	return "external_recommended",
-		fmt.Sprintf("检测到 %s 且未配置 FFmpeg，建议使用 Infuse / VidHub / IINA / VLC / PotPlayer 外部播放器直连", reasonText),
+		fmt.Sprintf("检测到 %s 且未配置 FFmpeg，建议使用 VelaPlay / Infuse / VidHub / IINA / VLC / PotPlayer 外部播放器直连", reasonText),
 		false
 }
 
-// BuildExternalPlayerLinks constructs properly URL-encoded deep links for popular external
-// media players (Infuse, VidHub, IINA, VLC, PotPlayer, nPlayer, MPV).
+// BuildExternalPlayerLinks constructs properly URL-encoded deep links for VelaPlay and popular
+// external media players (VelaPlay, Infuse, VidHub, IINA, VLC, PotPlayer, nPlayer, MPV).
 func BuildExternalPlayerLinks(
 	baseURL string,
 	file model.MediaFile,
@@ -108,9 +108,22 @@ func BuildExternalPlayerLinks(
 	positionSec int64,
 	streamURL, primarySubURL, callbackURL string,
 ) []model.MediaExternalPlayerLink {
+	return BuildExternalPlayerLinksWithQueue(baseURL, file, itemTitle, positionSec, streamURL, primarySubURL, callbackURL, "")
+}
+
+// BuildExternalPlayerLinksWithQueue constructs external player deep links and attaches an optional
+// signed series episode queue URL for VelaPlay so multi-episode auto-next works seamlessly.
+func BuildExternalPlayerLinksWithQueue(
+	baseURL string,
+	file model.MediaFile,
+	itemTitle string,
+	positionSec int64,
+	streamURL, primarySubURL, callbackURL, queueURL string,
+) []model.MediaExternalPlayerLink {
 	fullStreamURL := resolvePlaybackURL(baseURL, streamURL)
 	fullSubURL := resolvePlaybackURL(baseURL, primarySubURL)
-	_ = callbackURL // Intentionally not attached as Infuse/VidHub x-success (they omit position params and open raw JSON tabs).
+	fullCallbackURL := resolvePlaybackURL(baseURL, callbackURL)
+	fullQueueURL := resolvePlaybackURL(baseURL, queueURL)
 
 	filename := strings.TrimSpace(filepath.Base(file.Path))
 	if filename == "" || filename == "." || filename == string(filepath.Separator) {
@@ -121,6 +134,29 @@ func BuildExternalPlayerLinks(
 		displayTitle = filename
 	}
 
+	// VelaPlay native deep link (velaplay://x-callback-url/play) with silent progress callback
+	// and optional signed series episode queue URL.
+	velaplayParams := []string{
+		"url=" + encodeURIComponent(fullStreamURL),
+	}
+	if displayTitle != "" {
+		velaplayParams = append(velaplayParams, "name="+encodeURIComponent(displayTitle))
+	}
+	if positionSec > 0 {
+		velaplayParams = append(velaplayParams, "position="+strconv.FormatInt(positionSec, 10))
+	}
+	if fullSubURL != "" {
+		velaplayParams = append(velaplayParams, "sub="+encodeURIComponent(fullSubURL))
+	}
+	if fullCallbackURL != "" {
+		velaplayParams = append(velaplayParams, "x-success="+encodeURIComponent(fullCallbackURL))
+	}
+	if fullQueueURL != "" {
+		velaplayParams = append(velaplayParams, "queue="+encodeURIComponent(fullQueueURL))
+	}
+	velaplayURL := "velaplay://x-callback-url/play?" + strings.Join(velaplayParams, "&")
+
+	// Infuse & VidHub intentionally omit x-success (they omit position params and open raw JSON tabs).
 	buildXCallback := func(scheme string) string {
 		params := []string{
 			"url=" + encodeURIComponent(fullStreamURL),
@@ -172,6 +208,12 @@ func BuildExternalPlayerLinks(
 	mpvArgs = append(mpvArgs, shellSingleQuote(fullStreamURL))
 
 	return []model.MediaExternalPlayerLink{
+		{
+			ID:       "velaplay",
+			Name:     "VelaPlay",
+			URL:      velaplayURL,
+			Platform: "macOS / iOS / iPadOS / tvOS",
+		},
 		{
 			ID:       "infuse",
 			Name:     "Infuse",

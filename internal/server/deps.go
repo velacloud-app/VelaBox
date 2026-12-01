@@ -309,6 +309,12 @@ type MediaSecurityService interface {
 	SignScopeToken(scope, id string) string
 }
 
+// MediaVelaPlayQueueService is an optional MediaService extension that builds signed episode
+// playback queues for VelaPlay deep-link handoff.
+type MediaVelaPlayQueueService interface {
+	BuildVelaPlayQueue(ctx context.Context, itemID, profileID, baseURL string) (*model.VelaPlayQueueResponse, error)
+}
+
 // StorageGuardService defines the 96% Disk Space Guard operations exposed to the HTTP API.
 type StorageGuardService interface {
 	Status(ctx context.Context) model.StorageGuardStatus

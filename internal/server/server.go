@@ -320,6 +320,9 @@ func (s *Server) buildHandler() http.Handler {
 	// Built-in VelaCinema Media Server & WebDAV
 	s.registerMediaRoutes(mux)
 
+	// VelaPlay Ecosystem Integration APIs
+	s.registerVelaPlayRoutes(mux)
+
 	// Disk Space Guard (>96% Auto-Cleanup)
 	s.registerStorageRoutes(mux)
 
@@ -666,7 +669,7 @@ func addVaryHeader(h http.Header, val string) {
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path == "/healthz" || path == "/webdav" || strings.HasPrefix(path, "/webdav/") ||
+		if path == "/healthz" || path == "/api/health" || path == "/webdav" || strings.HasPrefix(path, "/webdav/") ||
 			(path != "/api" && !strings.HasPrefix(path, "/api/")) {
 			next.ServeHTTP(w, r)
 			return

@@ -197,7 +197,7 @@ func TestBuildExternalPlayerLinksAndM3U(t *testing.T) {
 		ID:   "f1",
 		Path: "/media/movies/Dune Part Two (2024)/Dune Part Two 4K DV.mkv",
 	}
-	links := BuildExternalPlayerLinks(
+	links := BuildExternalPlayerLinksWithQueue(
 		"https://nas.example.local:3000",
 		file,
 		"沙丘 2",
@@ -205,15 +205,48 @@ func TestBuildExternalPlayerLinksAndM3U(t *testing.T) {
 		"/api/media/stream/f1?token=abc",
 		"/api/media/subtitles/s1.vtt?token=def",
 		"/api/media/callback?item=i1",
+		"/api/velaplay/queue?item_id=i1&profile_id=default&token=qt1",
 	)
 
-	if len(links) != 7 {
-		t.Fatalf("len(links) = %d, want 7", len(links))
+	if len(links) != 8 {
+		t.Fatalf("len(links) = %d, want 8", len(links))
 	}
 
 	byID := make(map[string]model.MediaExternalPlayerLink, len(links))
 	for _, l := range links {
 		byID[l.ID] = l
+	}
+
+	// VelaPlay check (must be first recommended external player)
+	if links[0].ID != "velaplay" {
+		t.Fatalf("links[0].ID = %q, want velaplay", links[0].ID)
+	}
+	vp := byID["velaplay"]
+	if !strings.HasPrefix(vp.URL, "velaplay://x-callback-url/play?") {
+		t.Errorf("VelaPlay URL = %q", vp.URL)
+	}
+	vpu, err := url.Parse(vp.URL)
+	if err != nil {
+		t.Fatalf("VelaPlay URL invalid: %v", err)
+	}
+	vpq := vpu.Query()
+	if vpq.Get("url") != "https://nas.example.local:3000/api/media/stream/f1?token=abc" {
+		t.Errorf("VelaPlay url param = %q", vpq.Get("url"))
+	}
+	if vpq.Get("name") != "沙丘 2" {
+		t.Errorf("VelaPlay name param = %q", vpq.Get("name"))
+	}
+	if vpq.Get("position") != "615" {
+		t.Errorf("VelaPlay position param = %q", vpq.Get("position"))
+	}
+	if vpq.Get("sub") != "https://nas.example.local:3000/api/media/subtitles/s1.vtt?token=def" {
+		t.Errorf("VelaPlay sub param = %q", vpq.Get("sub"))
+	}
+	if vpq.Get("x-success") != "https://nas.example.local:3000/api/media/callback?item=i1" {
+		t.Errorf("VelaPlay x-success param = %q", vpq.Get("x-success"))
+	}
+	if vpq.Get("queue") != "https://nas.example.local:3000/api/velaplay/queue?item_id=i1&profile_id=default&token=qt1" {
+		t.Errorf("VelaPlay queue param = %q", vpq.Get("queue"))
 	}
 
 	// Infuse check
@@ -273,8 +306,15 @@ func TestBuildExternalPlayerLinksAndM3U(t *testing.T) {
 
 	// nPlayer HTTP check
 	httpLinks := BuildExternalPlayerLinks("", file, "Test", 0, "http://10.0.0.2:3000/stream", "", "")
-	if httpLinks[5].URL != "nplayer-http://10.0.0.2:3000/stream" {
-		t.Errorf("nPlayer HTTP URL = %q", httpLinks[5].URL)
+	var httpNPlayer string
+	for _, l := range httpLinks {
+		if l.ID == "nplayer" {
+			httpNPlayer = l.URL
+			break
+		}
+	}
+	if httpNPlayer != "nplayer-http://10.0.0.2:3000/stream" {
+		t.Errorf("nPlayer HTTP URL = %q", httpNPlayer)
 	}
 
 	// MPV URL + CLI check

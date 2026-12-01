@@ -2906,6 +2906,28 @@
     }
     .vc-next-kicker { font-size: 11.5px; color: var(--rp-positive); font-weight: 600; margin-bottom: 4px; }
     .vc-next-title { font-size: 14px; font-weight: 700; color: #ffffff; }
+    .vc-autoplay-overlay {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 18;
+      height: 52px;
+      padding: 0 24px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 65%, #ffffff);
+      background: rgba(13, 25, 32, 0.92);
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(8px);
+    }
+    .vc-autoplay-overlay:hover { background: color-mix(in srgb, var(--rp-accent) 88%, #0d1920); }
     .vc-player-drawer {
       position: absolute;
       top: 14px;
@@ -3110,7 +3132,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.3.2</span>
+            <span id="version-badge">v1.3.3</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -3849,16 +3871,17 @@
               </div>
               <div class="vc-connect-url-row">
                 <input type="text" id="cinema-webdav-url" readonly />
-                <button class="rp-btn sm accent" onclick="copyCinemaWebDAVUrl()">复制 WebDAV 地址</button>
+                <button class="rp-btn sm accent" id="cinema-velaplay-import-btn" onclick="openVelaPlayImportServer()" title="一键将 VelaBox WebDAV 与追更联动地址导入本机 VelaPlay">一键导入 VelaPlay</button>
+                <button class="rp-btn sm" onclick="copyCinemaWebDAVUrl()">复制 WebDAV 地址</button>
               </div>
               <span class="rp-label" id="cinema-webdav-hint">只读安全挂载全部已索引媒体库根目录，支持原盘直连、杜比视界与全景声无损透传。</span>
               <div class="rp-g3" style="margin-top:4px;">
                 <div class="vc-guide-card">
-                  <div class="rp-cluster"><span class="rp-tag accent">Apple 生态</span><strong>Infuse &amp; VidHub</strong></div>
+                  <div class="rp-cluster"><span class="rp-tag accent">VelaCloud 原生</span><strong>VelaPlay / Infuse / VidHub</strong></div>
                   <ol>
-                    <li>打开 Infuse / VidHub → 新增文件来源 → 选择 <strong>WebDAV</strong>（HTTP 或 HTTPS）。</li>
-                    <li>填入当前 NAS IP/域名与端口，路径填写 <code class="rp-mono">/webdav</code>。</li>
-                    <li>亦可在任意影片详情页点击 <strong>Infuse / VidHub</strong> 一键免配直连拉起！</li>
+                    <li>点击上方 <strong>一键导入 VelaPlay</strong>，自动写入 WebDAV 媒体库与 VelaBox 追更联动地址。</li>
+                    <li>在任意影片或分集详情页点击 <strong>VelaPlay</strong>，一键原盘硬解并自动同步观看进度与连续剧队列。</li>
+                    <li>Infuse / VidHub 亦可在新增来源选择 WebDAV，路径填 <code class="rp-mono">/webdav</code>。</li>
                   </ol>
                 </div>
                 <div class="vc-guide-card">
@@ -4297,7 +4320,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.2</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.3</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -4774,6 +4797,8 @@
           </div>
         </div>
         <div class="vc-player-hud-right">
+          <button class="rp-btn sm vc-hud-btn" id="player-next-btn" style="display:none;" onclick="playNextCinemaEpisode()" title="立即播放下一集">下一集 ⏭</button>
+          <button class="rp-btn sm vc-hud-btn" id="player-autonext-btn" onclick="togglePlayerAutoNext()" title="切换自动连播下一集">连播: 开</button>
           <select id="player-version-select" onchange="switchPlayerVersion()" class="vc-hud-select" style="display:none;" title="切换影片版本"></select>
           <select id="player-speed-select" onchange="changePlayerSpeed()" class="vc-hud-select" title="播放倍速">
             <option value="0.75">0.75x</option>
@@ -4790,8 +4815,9 @@
       <div id="player-compat-banner" class="vc-compat-banner" style="display:none;"></div>
 
       <div class="vc-player-stage">
-        <video id="cinema-video" controls playsinline preload="metadata" crossorigin="anonymous"></video>
+        <video id="cinema-video" controls autoplay playsinline preload="metadata" crossorigin="anonymous"></video>
 
+        <button type="button" id="player-autoplay-resume-btn" class="vc-autoplay-overlay" style="display:none;" onclick="resumeCinemaVideoFromPrompt()">▶ 点击继续播放</button>
         <button type="button" id="player-skip-btn" class="vc-skip-pill" style="display:none;" onclick="triggerPlayerSkip()">跳过片头 →</button>
         <button type="button" id="player-mark-intro-btn" class="vc-mark-intro-btn" onclick="markPlayerIntroEnd()" title="将当前位置标记为片头结束，后续集数自动提示跳过">标记片头结束</button>
 
@@ -5027,6 +5053,13 @@
       playerNextTimer: null,
       playerNextCountdown: 0,
       playerNextCanceled: false,
+      playerAutoNext: true,
+      playerNextInfoCache: {},
+      playerSwitching: false,
+      playerSwitchingTimer: null,
+      playerWantPlay: false,
+      playerPlayAttemptSeq: 0,
+      playerEndedItemId: '',
       playerPendingSeekSec: 0,
       playerLastReportedSec: -1,
       cmdSelectedIdx: 0,
@@ -5761,7 +5794,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.3.2';
+        const ver = h.version || 'v1.3.3';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -10650,7 +10683,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.3.2';
+      const curVer = snap.current_version || 'v1.3.3';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12181,6 +12214,40 @@
         </div>${tipHtml}`;
     }
 
+    function buildVelaPlayImportServerURL() {
+      const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : '';
+      const caps = state.cinemaCapabilities || {};
+      const davPath = caps.webdav_path || '/webdav/';
+      const davUrl = document.getElementById('cinema-webdav-url')?.value || (origin + davPath);
+      if (!davUrl) return '';
+      const params = [
+        'type=webdav',
+        'name=' + encodeURIComponent('VelaBox'),
+        'address=' + encodeURIComponent(davUrl)
+      ];
+      const user = String(caps.webdav_username || '').trim();
+      if (user) {
+        params.push('username=' + encodeURIComponent(user));
+      }
+      if (origin) {
+        params.push('velabox=' + encodeURIComponent(origin));
+      }
+      return 'velaplay://importserver?' + params.join('&');
+    }
+
+    function openVelaPlayImportServer() {
+      const deepLink = buildVelaPlayImportServerURL();
+      if (!deepLink) return toast('请先配置 VelaBox WebDAV 地址', 'warn');
+      try {
+        if (typeof location !== 'undefined') {
+          location.href = deepLink;
+        }
+        toast('正在调用 VelaPlay 导入 VelaBox 媒体库与联动配置...');
+      } catch (e) {
+        reportErr('拉起 VelaPlay 失败', e);
+      }
+    }
+
     function copyCinemaWebDAVUrl() {
       const url = document.getElementById('cinema-webdav-url')?.value || '';
       if (!url) return;
@@ -12466,11 +12533,11 @@
 
       // 4. External Player Launch Bar
       if (extPlayers.length > 0 || selFile) {
-        const linksHtml = extPlayers.map(ep => `<a class="rp-btn sm" href="${esc(ep.url)}" title="${esc(ep.platform || ep.name)}">${esc(ep.name)}</a>`).join('');
+        const linksHtml = extPlayers.map(ep => `<a class="rp-btn sm ${ep.id === 'velaplay' ? 'accent' : ''}" href="${esc(ep.url)}" title="${esc(ep.platform || ep.name)}">${ep.id === 'velaplay' ? '▶ ' : ''}${esc(ep.name)}</a>`).join('');
         parts.push(`<div class="vc-tech-box">
           <div class="rp-row" style="min-height:0;">
             <strong style="font-size:13px;">外部原生播放器一键直连</strong>
-            <span class="rp-label">支持 Infuse / VidHub / IINA / VLC / PotPlayer / nPlayer 原盘硬解</span>
+            <span class="rp-label">支持 VelaPlay（连播+进度回传）/ Infuse / VidHub / IINA / VLC / PotPlayer / nPlayer</span>
           </div>
           <div class="rp-cluster" style="gap:6px;">
             ${linksHtml}
@@ -12822,9 +12889,318 @@
       return s.source === 'external' || hasFFmpeg;
     }
 
+    function restorePlayerAutoNextPref() {
+      try {
+        const saved = localStorage.getItem('velabox_auto_next');
+        state.playerAutoNext = saved !== '0';
+      } catch (_) {
+        state.playerAutoNext = true;
+      }
+      syncPlayerAutoNextBtn();
+    }
+
+    function syncPlayerAutoNextBtn() {
+      const btn = document.getElementById('player-autonext-btn');
+      if (!btn) return;
+      btn.textContent = state.playerAutoNext ? '连播: 开' : '连播: 关';
+      btn.className = state.playerAutoNext ? 'rp-btn sm vc-hud-btn accent' : 'rp-btn sm vc-hud-btn';
+    }
+
+    function togglePlayerAutoNext() {
+      state.playerAutoNext = !state.playerAutoNext;
+      try {
+        localStorage.setItem('velabox_auto_next', state.playerAutoNext ? '1' : '0');
+      } catch (_) {}
+      syncPlayerAutoNextBtn();
+      if (!state.playerAutoNext && state.playerNextTimer) {
+        clearTimeout(state.playerNextTimer);
+        state.playerNextTimer = null;
+        showPlayerNextCard();
+      }
+      toast(state.playerAutoNext ? '已开启自动连播下一集' : '已关闭自动连播下一集');
+    }
+
+    function isNativeVideoFullscreen(video) {
+      if (!video) return false;
+      if (typeof document !== 'undefined') {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
+        if (fsEl && fsEl === video) return true;
+      }
+      return Boolean(video.webkitDisplayingFullscreen);
+    }
+
+    function setAutoplayResumePrompt(visible, label) {
+      const btn = document.getElementById('player-autoplay-resume-btn');
+      if (!btn) return;
+      if (visible) {
+        btn.textContent = label || '▶ 点击继续播放';
+        btn.style.display = 'inline-flex';
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+
+    function applyPlayerPlaybackRate(video) {
+      const v = video || document.getElementById('cinema-video');
+      const sel = document.getElementById('player-speed-select');
+      if (v && sel) {
+        const rate = Number(sel.value || 1) || 1;
+        try { v.playbackRate = rate; } catch (_) {}
+      }
+    }
+
+    function beginPlayerSourceSwitch() {
+      state.playerSwitching = true;
+      if (state.playerSwitchingTimer) {
+        clearTimeout(state.playerSwitchingTimer);
+        state.playerSwitchingTimer = null;
+      }
+      if (typeof setTimeout === 'function') {
+        state.playerSwitchingTimer = setTimeout(() => {
+          state.playerSwitchingTimer = null;
+          state.playerSwitching = false;
+        }, 600);
+      }
+    }
+
+    function endPlayerSourceSwitch() {
+      state.playerSwitching = false;
+      if (state.playerSwitchingTimer) {
+        clearTimeout(state.playerSwitchingTimer);
+        state.playerSwitchingTimer = null;
+      }
+    }
+
+    function attemptCinemaVideoPlay(video, isInitial) {
+      if (!video || !state.playerActive) return;
+      const seq = ++state.playerPlayAttemptSeq;
+      state.playerWantPlay = true;
+      video.autoplay = true;
+      if (typeof video.play !== 'function') return;
+      let pr;
+      try {
+        pr = video.play();
+      } catch (err) {
+        if (err && err.name === 'NotAllowedError') {
+          setAutoplayResumePrompt(true, '▶ 点击继续播放下一集');
+        }
+        return;
+      }
+      if (pr && typeof pr.then === 'function') {
+        pr.then(() => {
+          if (!state.playerActive || seq !== state.playerPlayAttemptSeq) return;
+          state.playerWantPlay = false;
+          endPlayerSourceSwitch();
+          setAutoplayResumePrompt(false);
+          applyPlayerPlaybackRate(video);
+        }).catch((err) => {
+          if (!state.playerActive || seq !== state.playerPlayAttemptSeq) return;
+          const name = (err && err.name) ? String(err.name) : '';
+          if (name === 'AbortError') {
+            // Source load was still initializing; loadedmetadata/canplay listener will retry cleanly.
+            state.playerWantPlay = true;
+            return;
+          }
+          if (name === 'NotAllowedError') {
+            if (isInitial && Number(video.readyState || 0) < 3) {
+              // Give WebKit/Safari one retry on canplay, and expose immediate tap-to-resume fallback.
+              state.playerWantPlay = true;
+            } else {
+              state.playerWantPlay = false;
+            }
+            endPlayerSourceSwitch();
+            setAutoplayResumePrompt(true, '▶ 浏览器限制自动播放 · 点击继续播放');
+            return;
+          }
+          // Transient readiness error while buffering next episode; let canplay retry once.
+          if (isInitial && Number(video.readyState || 0) < 3) {
+            state.playerWantPlay = true;
+          }
+        });
+      }
+    }
+
+    function resumeCinemaVideoFromPrompt() {
+      const video = document.getElementById('cinema-video');
+      setAutoplayResumePrompt(false);
+      if (video) attemptCinemaVideoPlay(video, false);
+    }
+
+    function setCinemaVideoSourceAndPlay(video, srcUrl, pendingSeekSec) {
+      if (!video) return;
+      beginPlayerSourceSwitch();
+      setAutoplayResumePrompt(false);
+      state.playerPendingSeekSec = Number(pendingSeekSec || 0);
+      video.autoplay = true;
+      const prevSrc = String(video.src || '');
+      video.src = srcUrl || '';
+      applyPlayerPlaybackRate(video);
+      // Setting a new video.src already invokes the HTMLMediaElement load algorithm without
+      // aborting/resetting paused state twice; only call load() explicitly when reloading same URL.
+      if (prevSrc && prevSrc === String(video.src || '') && typeof video.load === 'function') {
+        video.load();
+      } else if (video.readyState === undefined && !state.playerPendingSeekSec) {
+        video.currentTime = 0;
+      }
+      if (state.playerPendingSeekSec > 0) {
+        setVideoCurrentTimeSafe(video, state.playerPendingSeekSec);
+      }
+      applyPlayerSubtitle();
+      attemptCinemaVideoPlay(video, true);
+    }
+
+    function getCachedNextCinemaPlayInfo(itemId, fileId) {
+      if (!itemId || !state.playerNextInfoCache) return null;
+      const key = `${state.cinemaProfileId || 'default'}:${itemId}`;
+      const entry = state.playerNextInfoCache[key];
+      if (!entry || !entry.info || !entry.info.item) return null;
+      if (Date.now() - Number(entry.fetchedAt || 0) > 10 * 60 * 1000) {
+        delete state.playerNextInfoCache[key];
+        return null;
+      }
+      if (fileId && (!entry.info.selected_file || entry.info.selected_file.id !== fileId)) {
+        return null;
+      }
+      return entry.info;
+    }
+
+    function prefetchNextCinemaPlayInfo(info) {
+      const nextId = info && info.next_episode && info.next_episode.id;
+      if (!nextId) return;
+      const profId = state.cinemaProfileId || 'default';
+      const key = `${profId}:${nextId}`;
+      if (getCachedNextCinemaPlayInfo(nextId, '')) return;
+      const q = new URLSearchParams({ profile_id: profId });
+      api(`/api/v1/media/items/${encodeURIComponent(nextId)}/playinfo?` + q.toString())
+        .then((nextInfo) => {
+          if (nextInfo && nextInfo.item && nextInfo.item.id === nextId) {
+            state.playerNextInfoCache[key] = { info: nextInfo, fetchedAt: Date.now() };
+          }
+        })
+        .catch(() => {});
+    }
+
+    function applyCinemaPlayInfo(info, forceMode, resumeSecOverride) {
+      if (!info || !info.item) return toast('无法获取影片播放信息', 'err');
+
+      stopPlayerHeartbeat();
+      cancelPlayerNextCountdown();
+      beginPlayerSourceSwitch();
+      state.playerInfo = info;
+      state.playerActive = true;
+      state.playerSubOffsetMs = 0;
+      state.playerActiveMarker = null;
+      state.playerNextCanceled = false;
+      state.playerEndedItemId = '';
+      state.playerLastReportedSec = -1;
+
+      // Resume position (supports explicit 0 or positive override when switching versions/episodes)
+      const ws = info.watch_state || {};
+      const metaDurSec = Number(ws.duration_ms || info.selected_file?.duration_ms || info.item.runtime_ms || 0) / 1000;
+      let resumeSec = 0;
+      if (resumeSecOverride !== undefined && resumeSecOverride !== null && Number.isFinite(Number(resumeSecOverride)) && Number(resumeSecOverride) >= 0) {
+        resumeSec = Math.floor(Number(resumeSecOverride));
+      } else if (!ws.watched && Number(ws.position_ms || 0) > 3000) {
+        const candidate = Math.floor(Number(ws.position_ms) / 1000);
+        resumeSec = (metaDurSec > 0 && candidate >= metaDurSec - 5) ? 0 : candidate;
+      }
+
+      const video = document.getElementById('cinema-video');
+      const remuxChoice = pickBrowserRemuxInfo(info, video, resumeSec);
+      const wantRemux = forceMode === 'remux' && !!remuxChoice.url;
+      state.playerMode = wantRemux ? 'remux' : 'direct';
+      state.playerRemuxOffsetSec = (state.playerMode === 'remux' && resumeSec > 3) ? resumeSec : 0;
+
+      const epTag = formatCinemaEpisodeTag(info.item.season_number, info.item.episode_number);
+      const displayTitle = info.item.series_title
+        ? `${info.item.series_title} ${epTag} · ${info.item.title}`
+        : (info.item.title || '正在播放');
+      document.getElementById('player-title').textContent = displayTitle;
+      const metaPill = document.getElementById('player-meta-pill');
+      if (metaPill) {
+        metaPill.className = state.playerMode === 'remux' ? 'rp-tag iris' : 'rp-tag ok';
+        metaPill.textContent = state.playerMode === 'remux'
+          ? (remuxChoice.kind === 'hls' ? 'HLS Remux' : 'fMP4 Remux')
+          : 'Direct Play';
+      }
+
+      const nextBtn = document.getElementById('player-next-btn');
+      if (nextBtn) {
+        nextBtn.style.display = info.next_episode ? 'inline-flex' : 'none';
+      }
+      syncPlayerAutoNextBtn();
+
+      // Version selector
+      const verSel = document.getElementById('player-version-select');
+      const files = Array.isArray(info.files) ? info.files : [];
+      if (verSel) {
+        if (files.length > 1) {
+          verSel.style.display = '';
+          verSel.innerHTML = files.map(f => `<option value="${esc(f.id)}" ${info.selected_file && f.id === info.selected_file.id ? 'selected' : ''}>${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '默认版'))}</option>`).join('');
+          verSel.value = info.selected_file ? info.selected_file.id : files[0].id;
+        } else {
+          verSel.style.display = 'none';
+          verSel.innerHTML = '';
+        }
+      }
+
+      // Subtitles dropdown (only auto-select WebVTT-playable tracks)
+      const subSel = document.getElementById('player-sub-select');
+      const subs = Array.isArray(info.subtitles) ? info.subtitles : [];
+      let defaultSubId = '';
+      let firstPlayableSubId = '';
+      if (subSel) {
+        const opts = ['<option value="">关闭字幕</option>'];
+        for (const s of subs) {
+          const playable = isWebVTTSubtitlePlayable(s);
+          const label = `${s.title || s.language || '未知语言'} [${(s.format || '').toUpperCase()}${s.source === 'embedded' ? ' · 内封' : ''}]${playable ? '' : ' (仅外部播放器支持)'}`;
+          opts.push(`<option value="${esc(s.id)}"${playable ? '' : ' disabled'}>${esc(label)}</option>`);
+          if (playable) {
+            if (!firstPlayableSubId) firstPlayableSubId = s.id;
+            if (!defaultSubId && (s.is_default || /zh|chi|chs|cht|cn|中文|简|繁/i.test(String(s.language || '') + String(s.title || '')))) {
+              defaultSubId = s.id;
+            }
+          }
+        }
+        if (!defaultSubId && firstPlayableSubId) defaultSubId = firstPlayableSubId;
+        subSel.innerHTML = opts.join('');
+        subSel.value = defaultSubId;
+      }
+      state.playerSubId = defaultSubId;
+      document.getElementById('player-sub-offset-val').textContent = '0 ms';
+      document.getElementById('player-sub-drawer').style.display = 'none';
+      document.getElementById('player-ext-drawer').style.display = 'none';
+      document.getElementById('player-skip-btn').style.display = 'none';
+      document.getElementById('player-next-card').style.display = 'none';
+      const markIntroBtn = document.getElementById('player-mark-intro-btn');
+      if (markIntroBtn) {
+        markIntroBtn.style.display = info.item.item_type === 'episode' ? 'inline-flex' : 'none';
+      }
+
+      renderPlayerExtLinks(info);
+      renderPlayerCompatBanner('');
+      applyPlayerSubStyle();
+
+      const pendingSeek = state.playerMode === 'remux' ? 0 : resumeSec;
+      const srcUrl = state.playerMode === 'remux'
+        ? remuxChoice.url
+        : (info.direct_play_url || '');
+      setCinemaVideoSourceAndPlay(video, srcUrl, pendingSeek);
+
+      openModal('cinema-player-modal');
+      startPlayerHeartbeat();
+      prefetchNextCinemaPlayInfo(info);
+    }
+
     async function openCinemaPlayer(itemId, fileId, forceMode, resumeSecOverride) {
       if (!itemId) return;
       const seq = nextReqSeq('cinemaPlayer');
+      const cachedNext = getCachedNextCinemaPlayInfo(itemId, fileId || '');
+      if (cachedNext && state.cinemaCapabilities) {
+        delete state.playerNextInfoCache[`${state.cinemaProfileId || 'default'}:${itemId}`];
+        applyCinemaPlayInfo(cachedNext, forceMode, resumeSecOverride);
+        return;
+      }
       try {
         const q = new URLSearchParams({ profile_id: state.cinemaProfileId || 'default' });
         if (fileId) q.set('file_id', fileId);
@@ -12837,114 +13213,7 @@
         if (caps && typeof caps === 'object' && Object.keys(caps).length > 0) {
           state.cinemaCapabilities = caps;
         }
-        if (!info || !info.item) return toast('无法获取影片播放信息', 'err');
-
-        stopPlayerHeartbeat();
-        cancelPlayerNextCountdown();
-        state.playerInfo = info;
-        state.playerActive = true;
-        state.playerSubOffsetMs = 0;
-        state.playerActiveMarker = null;
-        state.playerNextCanceled = false;
-        state.playerLastReportedSec = -1;
-
-        // Resume position (supports override when switching versions mid-watch)
-        const ws = info.watch_state || {};
-        const resumeSec = (resumeSecOverride !== undefined && resumeSecOverride !== null && Number(resumeSecOverride) > 0)
-          ? Math.floor(Number(resumeSecOverride))
-          : ((!ws.watched && Number(ws.position_ms || 0) > 3000) ? Math.floor(Number(ws.position_ms) / 1000) : 0);
-
-        const video = document.getElementById('cinema-video');
-        const remuxChoice = pickBrowserRemuxInfo(info, video, resumeSec);
-        const wantRemux = forceMode === 'remux' && !!remuxChoice.url;
-        state.playerMode = wantRemux ? 'remux' : 'direct';
-        state.playerRemuxOffsetSec = (state.playerMode === 'remux' && resumeSec > 3) ? resumeSec : 0;
-
-        const epTag = formatCinemaEpisodeTag(info.item.season_number, info.item.episode_number);
-        const displayTitle = info.item.series_title
-          ? `${info.item.series_title} ${epTag} · ${info.item.title}`
-          : (info.item.title || '正在播放');
-        document.getElementById('player-title').textContent = displayTitle;
-        const metaPill = document.getElementById('player-meta-pill');
-        if (metaPill) {
-          metaPill.className = state.playerMode === 'remux' ? 'rp-tag iris' : 'rp-tag ok';
-          metaPill.textContent = state.playerMode === 'remux'
-            ? (remuxChoice.kind === 'hls' ? 'HLS Remux' : 'fMP4 Remux')
-            : 'Direct Play';
-        }
-
-        // Version selector
-        const verSel = document.getElementById('player-version-select');
-        const files = Array.isArray(info.files) ? info.files : [];
-        if (verSel) {
-          if (files.length > 1) {
-            verSel.style.display = '';
-            verSel.innerHTML = files.map(f => `<option value="${esc(f.id)}" ${info.selected_file && f.id === info.selected_file.id ? 'selected' : ''}>${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '默认版'))}</option>`).join('');
-            verSel.value = info.selected_file ? info.selected_file.id : files[0].id;
-          } else {
-            verSel.style.display = 'none';
-            verSel.innerHTML = '';
-          }
-        }
-
-        // Subtitles dropdown (only auto-select WebVTT-playable tracks)
-        const subSel = document.getElementById('player-sub-select');
-        const subs = Array.isArray(info.subtitles) ? info.subtitles : [];
-        let defaultSubId = '';
-        let firstPlayableSubId = '';
-        if (subSel) {
-          const opts = ['<option value="">关闭字幕</option>'];
-          for (const s of subs) {
-            const playable = isWebVTTSubtitlePlayable(s);
-            const label = `${s.title || s.language || '未知语言'} [${(s.format || '').toUpperCase()}${s.source === 'embedded' ? ' · 内封' : ''}]${playable ? '' : ' (仅外部播放器支持)'}`;
-            opts.push(`<option value="${esc(s.id)}"${playable ? '' : ' disabled'}>${esc(label)}</option>`);
-            if (playable) {
-              if (!firstPlayableSubId) firstPlayableSubId = s.id;
-              if (!defaultSubId && (s.is_default || /zh|chi|chs|cht|cn|中文|简|繁/i.test(String(s.language || '') + String(s.title || '')))) {
-                defaultSubId = s.id;
-              }
-            }
-          }
-          if (!defaultSubId && firstPlayableSubId) defaultSubId = firstPlayableSubId;
-          subSel.innerHTML = opts.join('');
-          subSel.value = defaultSubId;
-        }
-        state.playerSubId = defaultSubId;
-        document.getElementById('player-sub-offset-val').textContent = '0 ms';
-        document.getElementById('player-sub-drawer').style.display = 'none';
-        document.getElementById('player-ext-drawer').style.display = 'none';
-        document.getElementById('player-skip-btn').style.display = 'none';
-        document.getElementById('player-next-card').style.display = 'none';
-        const markIntroBtn = document.getElementById('player-mark-intro-btn');
-        if (markIntroBtn) {
-          markIntroBtn.style.display = info.item.item_type === 'episode' ? 'inline-flex' : 'none';
-        }
-
-        renderPlayerExtLinks(info);
-        renderPlayerCompatBanner('');
-        applyPlayerSubStyle();
-
-        state.playerPendingSeekSec = state.playerMode === 'remux' ? 0 : resumeSec;
-
-        if (video) {
-          const srcUrl = state.playerMode === 'remux'
-            ? remuxChoice.url
-            : (info.direct_play_url || '');
-          video.src = srcUrl;
-          video.playbackRate = Number(document.getElementById('player-speed-select')?.value || 1) || 1;
-          if (typeof video.load === 'function') video.load();
-          if (state.playerPendingSeekSec > 0) {
-            setVideoCurrentTimeSafe(video, state.playerPendingSeekSec);
-          }
-          applyPlayerSubtitle();
-          if (typeof video.play === 'function') {
-            const pr = video.play();
-            if (pr && typeof pr.catch === 'function') pr.catch(() => {});
-          }
-        }
-
-        openModal('cinema-player-modal');
-        startPlayerHeartbeat();
+        applyCinemaPlayInfo(info, forceMode, resumeSecOverride);
       } catch (e) {
         if (!isLatestReq('cinemaPlayer', seq)) return;
         reportErr('启动播放器失败', e);
@@ -12973,16 +13242,16 @@
       const remuxChoice = pickBrowserRemuxInfo(info, video, 0);
       const canOfferRemux = Boolean(remuxChoice.url && state.playerMode !== 'remux');
       const defaultMsg = canOfferRemux
-        ? '当前视频格式浏览器可能无法原生解码，建议切换无损封装 (Remux) 或使用外部原生播放器。'
-        : '当前视频封装或音轨浏览器无法直接解码，建议点击右侧外部原生播放器（Infuse / IINA / VLC）原盘硬解播放。';
+        ? '当前视频格式浏览器可能无法原生解码，建议切换无损封装 (Remux) 或使用 VelaPlay / 外部原生播放器。'
+        : '当前视频封装或音轨浏览器无法直接解码，建议点击右侧 VelaPlay / Infuse / IINA / VLC 原盘硬解播放。';
       const msg = reasonOverride || info.browser_direct_note || defaultMsg;
       const remuxBtn = canOfferRemux
         ? `<button class="rp-btn sm accent" onclick="switchPlayerToRemux()">切换${esc(remuxChoice.label)}</button>`
         : '';
       const quickExt = (Array.isArray(info.external_players) ? info.external_players : [])
-        .filter(p => ['infuse', 'iina', 'vlc', 'vidhub'].includes(p.id))
+        .filter(p => ['velaplay', 'infuse', 'iina', 'vlc', 'vidhub'].includes(p.id))
         .slice(0, 3)
-        .map(p => `<a class="rp-btn sm vc-hud-btn" href="${esc(p.url)}">${esc(p.name)}</a>`).join('');
+        .map(p => `<a class="rp-btn sm ${p.id === 'velaplay' ? 'accent' : 'vc-hud-btn'}" href="${esc(p.url)}">${esc(p.name)}</a>`).join('');
       banner.style.display = 'flex';
       banner.innerHTML = `<div style="flex:1;min-width:220px;"><strong>播放兼容提示：</strong>${esc(msg)}</div>
         <div class="rp-cluster" style="gap:6px;">${remuxBtn}${quickExt}<button type="button" class="rp-btn sm quiet" onclick="dismissPlayerCompatBanner()" aria-label="关闭提示" title="关闭提示">×</button></div>`;
@@ -12994,8 +13263,8 @@
       const cur = Math.max(0, Math.floor(getPlayerAbsoluteSec(video)));
       const remuxChoice = pickBrowserRemuxInfo(info, video, cur);
       if (!remuxChoice.url) {
-        toast('当前浏览器不支持服务端 Remux 封装，请使用外部原生播放器播放', 'warn');
-        renderPlayerCompatBanner('当前浏览器不支持可用的服务端无损封装流，请使用 Infuse / IINA / VLC 等外部原生播放器播放。');
+        toast('当前浏览器不支持服务端 Remux 封装，请使用 VelaPlay 或外部原生播放器播放', 'warn');
+        renderPlayerCompatBanner('当前浏览器不支持可用的服务端无损封装流，请使用 VelaPlay / Infuse / IINA / VLC 等原生播放器播放。');
         return;
       }
       state.playerMode = 'remux';
@@ -13006,15 +13275,7 @@
         metaPill.textContent = remuxChoice.kind === 'hls' ? 'HLS Remux' : 'fMP4 Remux';
       }
       if (video) {
-        state.playerPendingSeekSec = 0;
-        video.src = remuxChoice.url;
-        if (typeof video.load === 'function') video.load();
-        else if (video.readyState === undefined) video.currentTime = 0;
-        applyPlayerSubtitle();
-        if (typeof video.play === 'function') {
-          const p = video.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        }
+        setCinemaVideoSourceAndPlay(video, remuxChoice.url, 0);
       }
       renderPlayerCompatBanner('');
       toast(`已切换为 ${remuxChoice.label} 播放`);
@@ -13158,7 +13419,7 @@
       const box = document.getElementById('player-ext-links');
       if (!box || !info) return;
       const list = Array.isArray(info.external_players) ? info.external_players : [];
-      const rows = list.map(p => `<a class="rp-btn sm vc-hud-btn" style="justify-content:space-between;" href="${esc(p.url)}"><span>${esc(p.name)}</span><span style="opacity:0.65;font-size:11px;">${esc(p.platform || '')}</span></a>`);
+      const rows = list.map(p => `<a class="rp-btn sm ${p.id === 'velaplay' ? 'accent' : 'vc-hud-btn'}" style="justify-content:space-between;" href="${esc(p.url)}"><span>${p.id === 'velaplay' ? '▶ ' : ''}${esc(p.name)}</span><span style="opacity:0.75;font-size:11px;">${esc(p.platform || '')}</span></a>`);
       rows.push('<button class="rp-btn sm vc-hud-btn" onclick="copyPlayerDirectURL()">复制签名直链</button>');
       rows.push('<button class="rp-btn sm vc-hud-btn" onclick="downloadPlayerM3U()">下载 .m3u 播放列表</button>');
       if (list.some(p => p.id === 'mpv' && p.cli)) {
@@ -13191,6 +13452,7 @@
 
     function handlePlayerLoadedMetadata() {
       const video = document.getElementById('cinema-video');
+      applyPlayerPlaybackRate(video);
       if (video && state.playerPendingSeekSec > 0) {
         const target = state.playerPendingSeekSec;
         state.playerPendingSeekSec = 0;
@@ -13212,6 +13474,29 @@
           applyPlayerSubtitle();
         }
       }
+      if (video && state.playerActive && state.playerWantPlay && video.paused && !video.ended) {
+        attemptCinemaVideoPlay(video, false);
+      }
+    }
+
+    function handlePlayerCanPlay() {
+      const video = document.getElementById('cinema-video');
+      applyPlayerPlaybackRate(video);
+      if (video && state.playerActive && state.playerWantPlay && video.paused && !video.ended) {
+        attemptCinemaVideoPlay(video, false);
+      }
+    }
+
+    function handlePlayerPlaying() {
+      const video = document.getElementById('cinema-video');
+      endPlayerSourceSwitch();
+      state.playerWantPlay = false;
+      setAutoplayResumePrompt(false);
+      applyPlayerPlaybackRate(video);
+      if (video && getPlayerAbsoluteSec(video) < 5) {
+        state.playerEndedItemId = '';
+        state.playerNextCanceled = false;
+      }
     }
 
     function handlePlayerTimeUpdate() {
@@ -13221,8 +13506,9 @@
       const curMs = Math.round(getPlayerAbsoluteSec(video) * 1000);
       const durMs = Math.round(getPlayerDurationSec(video, info) * 1000);
 
-      // Auto-Next Episode prompt within last 30s (checked before skip button to prevent overlap)
-      if (info.next_episode && !state.playerNextCanceled && durMs > 60000 && (durMs - curMs) <= 30000 && !state.playerNextTimer) {
+      // Auto-Next Episode prompt near end (30s for standard episodes, scaled for short dramas)
+      const previewWindowMs = durMs >= 180000 ? 30000 : Math.min(12000, Math.round(durMs * 0.15));
+      if (info.next_episode && !state.playerNextCanceled && durMs > 30000 && curMs > 0 && (durMs - curMs) <= previewWindowMs && !state.playerNextTimer) {
         showPlayerNextCard();
       }
 
@@ -13281,9 +13567,11 @@
       const skipBtn = document.getElementById('player-skip-btn');
       if (skipBtn) skipBtn.style.display = 'none';
       if (kickerEl) {
-        kickerEl.textContent = (typeof countdownSec === 'number' && countdownSec > 0)
-          ? `${countdownSec} 秒后自动播放下一集`
-          : '即将自动播放下一集';
+        if (typeof countdownSec === 'number' && countdownSec > 0) {
+          kickerEl.textContent = `${countdownSec} 秒后自动播放下一集`;
+        } else {
+          kickerEl.textContent = state.playerAutoNext ? '即将自动播放下一集' : '下一集已就绪';
+        }
       }
       const epTag = formatCinemaEpisodeTag(info.next_episode.season_number, info.next_episode.episode_number);
       if (titleEl) titleEl.textContent = `${epTag ? epTag + ' · ' : ''}${info.next_episode.title || '下一集'}`;
@@ -13291,32 +13579,52 @@
     }
 
     function handlePlayerEnded() {
-      reportPlayerProgress('ended', true);
       const info = state.playerInfo;
-      if (info && info.next_episode && !state.playerNextCanceled) {
-        state.playerNextCountdown = 8;
-        showPlayerNextCard(state.playerNextCountdown);
-        const tick = () => {
-          state.playerNextTimer = null;
-          if (!state.playerActive || state.playerNextCanceled) return;
-          state.playerNextCountdown--;
-          if (state.playerNextCountdown <= 0) {
-            playNextCinemaEpisode();
-          } else {
-            const kickerEl = document.getElementById('player-next-kicker');
-            if (kickerEl) kickerEl.textContent = `${state.playerNextCountdown} 秒后自动播放下一集`;
-            state.playerNextTimer = setTimeout(tick, 1000);
-          }
-        };
-        state.playerNextTimer = setTimeout(tick, 1000);
+      const curItemId = (info && info.item && info.item.id) ? info.item.id : '__ended__';
+      if (state.playerEndedItemId === curItemId) return;
+      state.playerEndedItemId = curItemId;
+      state.playerWantPlay = false;
+      endPlayerSourceSwitch();
+      reportPlayerProgress('ended', true);
+      if (!info || !info.next_episode || state.playerNextCanceled) return;
+      if (!state.playerAutoNext) {
+        showPlayerNextCard();
+        return;
       }
+      const video = document.getElementById('cinema-video');
+      // In native <video> fullscreen the overlay card is hidden behind the OS player layer;
+      // advance immediately so binge-watching continues without an invisible pause.
+      if (isNativeVideoFullscreen(video)) {
+        playNextCinemaEpisode();
+        return;
+      }
+      if (state.playerNextTimer) {
+        clearTimeout(state.playerNextTimer);
+        state.playerNextTimer = null;
+      }
+      state.playerNextCountdown = 8;
+      showPlayerNextCard(state.playerNextCountdown);
+      const tick = () => {
+        state.playerNextTimer = null;
+        if (!state.playerActive || state.playerNextCanceled || !state.playerAutoNext) return;
+        state.playerNextCountdown--;
+        if (state.playerNextCountdown <= 0) {
+          playNextCinemaEpisode();
+        } else {
+          const kickerEl = document.getElementById('player-next-kicker');
+          if (kickerEl) kickerEl.textContent = `${state.playerNextCountdown} 秒后自动播放下一集`;
+          state.playerNextTimer = setTimeout(tick, 1000);
+        }
+      };
+      state.playerNextTimer = setTimeout(tick, 1000);
     }
 
     function playNextCinemaEpisode() {
       const next = state.playerInfo && state.playerInfo.next_episode;
+      const prevMode = state.playerMode;
       cancelPlayerNextCountdown();
       if (next && next.id) {
-        openCinemaPlayer(next.id);
+        openCinemaPlayer(next.id, '', prevMode === 'remux' ? 'remux' : '');
       }
     }
 
@@ -13332,7 +13640,9 @@
 
     function handlePlayerError() {
       if (!state.playerActive) return;
-      renderPlayerCompatBanner('浏览器解码该视频流失败（可能因容器封装、杜比视界或 DTS/TrueHD 音轨），请切换无损封装 (Remux) 或使用 Infuse / IINA / VLC 播放。');
+      endPlayerSourceSwitch();
+      state.playerWantPlay = false;
+      renderPlayerCompatBanner('浏览器解码该视频流失败（可能因容器封装、杜比视界或 DTS/TrueHD 音轨），请切换无损封装 (Remux) 或使用 VelaPlay / Infuse / IINA / VLC 播放。');
     }
 
     function startPlayerHeartbeat() {
@@ -13394,6 +13704,12 @@
     async function teardownCinemaPlayer() {
       if (!state.playerActive) return;
       state.playerActive = false;
+      state.playerWantPlay = false;
+      state.playerPlayAttemptSeq++;
+      state.playerEndedItemId = '';
+      state.playerNextInfoCache = {};
+      endPlayerSourceSwitch();
+      setAutoplayResumePrompt(false);
       stopPlayerHeartbeat();
       cancelPlayerNextCountdown();
       const video = document.getElementById('cinema-video');
@@ -13402,6 +13718,7 @@
       const dur = Math.max(0, Math.floor(getPlayerDurationSec(video, info)));
       state.playerRemuxOffsetSec = 0;
       if (video) {
+        video.autoplay = false;
         if (typeof video.pause === 'function') video.pause();
         video.src = '';
         if (typeof video.removeAttribute === 'function') video.removeAttribute('src');
@@ -13428,11 +13745,18 @@
 
     function initCinemaVideoListeners() {
       restorePlayerSubStylePrefs();
+      restorePlayerAutoNextPref();
       const video = document.getElementById('cinema-video');
       if (video && typeof video.addEventListener === 'function') {
         video.addEventListener('loadedmetadata', handlePlayerLoadedMetadata);
+        video.addEventListener('canplay', handlePlayerCanPlay);
+        video.addEventListener('playing', handlePlayerPlaying);
         video.addEventListener('timeupdate', handlePlayerTimeUpdate);
-        video.addEventListener('pause', () => { if (state.playerActive) reportPlayerProgress('pause', true); });
+        video.addEventListener('pause', () => {
+          if (!state.playerActive || state.playerSwitching || video.ended) return;
+          state.playerWantPlay = false;
+          reportPlayerProgress('pause', true);
+        });
         video.addEventListener('seeked', () => { if (state.playerActive) reportPlayerProgress('seeked', true); });
         video.addEventListener('ended', handlePlayerEnded);
         video.addEventListener('error', handlePlayerError);
@@ -13449,6 +13773,46 @@
       }
     }
 
+    function applyInitialURLRoute() {
+      if (typeof location === 'undefined') return false;
+      const search = String(location.search || '');
+      const hash = String(location.hash || '').replace(/^#/, '').trim().toLowerCase();
+      const params = search ? new URLSearchParams(search) : null;
+      const tabParam = params ? String(params.get('tab') || '').trim().toLowerCase() : '';
+      const qParam = params ? String(params.get('q') || '').trim() : '';
+      const itemParam = params ? String(params.get('item') || '').trim() : '';
+      const playParam = params ? String(params.get('play') || '').trim() : '';
+
+      if (playParam) {
+        switchTab('cinema');
+        openCinemaPlayer(playParam);
+        return true;
+      }
+      if (itemParam) {
+        switchTab('cinema');
+        openCinemaDetail(itemParam);
+        return true;
+      }
+      if (tabParam === 'subscribe' && qParam) {
+        setV('sub-filter-q', qParam);
+        switchTab('subscribe');
+        loadSubscriptions();
+        return true;
+      }
+      if (qParam) {
+        setV('cinema-search-input', qParam);
+        switchTab('cinema');
+        switchCinemaSub('library');
+        return true;
+      }
+      const targetTab = tabParam || hash;
+      if (targetTab && ['cinema', 'mteam', 'qb', 'subscribe', 'emby', 'ai', 'config'].includes(targetTab)) {
+        switchTab(targetTab);
+        return true;
+      }
+      return false;
+    }
+
     // Boot
     initCinemaVideoListeners();
     applyAppearance();
@@ -13458,8 +13822,10 @@
     if (typeof setInterval === 'function') {
       setInterval(() => { if (!document.hidden) checkHealth(); }, 60000);
     }
-    loadDashboard();
-    loadDashboardRecent();
+    if (!applyInitialURLRoute()) {
+      loadDashboard();
+      loadDashboardRecent();
+    }
   </script>
 </body>
 </html>

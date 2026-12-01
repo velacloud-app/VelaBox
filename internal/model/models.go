@@ -1055,6 +1055,65 @@ type MediaPlayInfo struct {
 	CanRemux          bool                      `json:"can_remux"`
 	ExternalPlayers   []MediaExternalPlayerLink `json:"external_players"`
 	CallbackURL       string                    `json:"callback_url,omitempty"`
+	QueueURL          string                    `json:"queue_url,omitempty"`
+}
+
+// VelaPlayQueueItem represents a single episode entry in a signed VelaPlay episode queue.
+type VelaPlayQueueItem struct {
+	ItemID        string `json:"item_id"`
+	FileID        string `json:"file_id"`
+	SeriesID      string `json:"series_id,omitempty"`
+	SeriesTitle   string `json:"series_title,omitempty"`
+	Title         string `json:"title"`
+	SeasonNumber  int    `json:"season_number,omitempty"`
+	EpisodeNumber int    `json:"episode_number,omitempty"`
+	DurationMS    int64  `json:"duration_ms,omitempty"`
+	PositionSec   int64  `json:"position_sec,omitempty"`
+	Watched       bool   `json:"watched,omitempty"`
+	DirectPlayURL string `json:"direct_play_url"`
+	SubtitleURL   string `json:"subtitle_url,omitempty"`
+	CallbackURL   string `json:"callback_url,omitempty"`
+	ArtworkURL    string `json:"artwork_url,omitempty"`
+}
+
+// VelaPlayQueueResponse is returned by GET /api/velaplay/queue for seamless binge playback in VelaPlay.
+type VelaPlayQueueResponse struct {
+	SeriesID      string              `json:"series_id"`
+	SeriesTitle   string              `json:"series_title,omitempty"`
+	CurrentItemID string              `json:"current_item_id"`
+	ProfileID     string              `json:"profile_id"`
+	Items         []VelaPlayQueueItem `json:"items"`
+}
+
+// VelaPlayWatchStatus matches VelaPlay's velaplay-providers::VelaBoxWatchStatus contract.
+type VelaPlayWatchStatus struct {
+	Tracked           bool    `json:"tracked"`
+	DoubanStatus      *string `json:"douban_status,omitempty"`
+	DoubanURL         *string `json:"douban_url,omitempty"`
+	TotalEpisodes     *int    `json:"total_episodes,omitempty"`
+	AvailableEpisodes *int    `json:"available_episodes,omitempty"`
+	MissingEpisodes   []int   `json:"missing_episodes"`
+	UpdatedAt         *string `json:"updated_at,omitempty"`
+	MediaItemID       string  `json:"media_item_id,omitempty"`
+	SubscriptionID    int64   `json:"subscription_id,omitempty"`
+}
+
+// VelaPlayDownloadRequest matches VelaPlay's velaplay-providers::VelaBoxDownloadRequest contract.
+type VelaPlayDownloadRequest struct {
+	Title             string `json:"title"`
+	DoubanID          string `json:"douban_id,omitempty"`
+	TMDBID            string `json:"tmdb_id,omitempty"`
+	Season            *int   `json:"season,omitempty"`
+	Episodes          []int  `json:"episodes,omitempty"`
+	QualityPreference string `json:"quality_preference,omitempty"`
+}
+
+// VelaPlayDownloadResponse matches VelaPlay's velaplay-providers::VelaBoxDownloadResponse contract.
+type VelaPlayDownloadResponse struct {
+	Accepted       bool   `json:"accepted"`
+	TaskID         string `json:"task_id,omitempty"`
+	Message        string `json:"message,omitempty"`
+	SubscriptionID int64  `json:"subscription_id,omitempty"`
 }
 
 // ---------- Disk Space Guard (>96% Auto-Cleanup) ----------

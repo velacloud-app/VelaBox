@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -111,7 +112,7 @@ func isMediaBinaryOrCallbackPath(r *http.Request) bool {
 	}
 	p := r.URL.Path
 	switch {
-	case p == "/api/v1/media/callback/progress" || p == "/api/v1/media/callback":
+	case p == "/api/v1/media/callback/progress" || p == "/api/v1/media/callback" || p == "/api/velaplay/queue":
 		return r.Method == http.MethodGet
 	case strings.HasPrefix(p, "/api/v1/media/stream/"):
 		rest := strings.TrimPrefix(p, "/api/v1/media/stream/")
@@ -258,6 +259,17 @@ func (s *Server) verifyMediaRouteToken(r *http.Request) mediaAuthResult {
 			return mediaAuthUnauthorized
 		}
 		if s.deps.Media.VerifyScopeToken(token, "m3u", segs[0]) {
+			return mediaAuthOK
+		}
+		return mediaAuthUnauthorized
+
+	case p == "/api/velaplay/queue":
+		itemID := strings.TrimSpace(r.URL.Query().Get("item_id"))
+		if itemID == "" {
+			return mediaAuthUnauthorized
+		}
+		profileID := mediaProfileFromQuery(r)
+		if s.deps.Media.VerifyScopeToken(token, "velaplay_queue", url.QueryEscape(itemID)+"/"+url.QueryEscape(profileID)) {
 			return mediaAuthOK
 		}
 		return mediaAuthUnauthorized
@@ -1287,6 +1299,10 @@ func (s *Server) handleMediaCallbackProgress(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.invalidateDashboardCache()
+	if acceptsHTML(r) {
+		http.Redirect(w, r, "/#cinema", http.StatusFound)
+		return
+	}
 	writeOK(w, st)
 }
 

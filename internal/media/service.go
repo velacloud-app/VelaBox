@@ -900,10 +900,10 @@ func (s *Service) buildPlayInfoForLoadedItem(
 	var nextEp *model.MediaItem
 	if item.ItemType == "episode" && item.SeriesID != "" {
 		if preloadedSeriesEps != nil {
-			nextEp = findNextEpisodeAfter(preloadedSeriesEps, item.SeasonNumber, item.EpisodeNumber)
+			nextEp = findNextEpisodeAfter(preloadedSeriesEps, item.ID, item.SeasonNumber, item.EpisodeNumber)
 		} else if eps, epErr := s.store.ListSeriesEpisodes(item.SeriesID, profileID); epErr == nil {
 			s.overlayPendingWatchStates(profileID, eps)
-			nextEp = findNextEpisodeAfter(eps, item.SeasonNumber, item.EpisodeNumber)
+			nextEp = findNextEpisodeAfter(eps, item.ID, item.SeasonNumber, item.EpisodeNumber)
 		}
 	}
 
@@ -952,8 +952,16 @@ func (s *Service) buildPlayInfoForLoadedItem(
 		posSec = item.WatchState.PositionMS / 1000
 	}
 
+	var queueURL string
+	if item.ItemType == "episode" && strings.TrimSpace(item.SeriesID) != "" {
+		queueToken := s.SignScopeToken("velaplay_queue", url.QueryEscape(item.ID)+"/"+url.QueryEscape(profileID))
+		queuePath := fmt.Sprintf("/api/velaplay/queue?item_id=%s&profile_id=%s&token=%s",
+			url.QueryEscape(item.ID), url.QueryEscape(profileID), url.QueryEscape(queueToken))
+		queueURL = resolvePlaybackURL(baseURL, queuePath)
+	}
+
 	displayTitle := formatPlaybackDisplayTitle(item)
-	extPlayers := BuildExternalPlayerLinks(baseURL, selected, displayTitle, posSec, directURL, primarySubURL, callbackURL)
+	extPlayers := BuildExternalPlayerLinksWithQueue(baseURL, selected, displayTitle, posSec, directURL, primarySubURL, callbackURL, queueURL)
 
 	filesCopy := make([]model.MediaFile, len(item.Files))
 	copy(filesCopy, item.Files)
@@ -976,6 +984,184 @@ func (s *Service) buildPlayInfoForLoadedItem(
 		CanRemux:          canRemux,
 		ExternalPlayers:   extPlayers,
 		CallbackURL:       callbackURL,
+		QueueURL:          queueURL,
+	}, nil
+}
+
+// BuildVelaPlayQueue builds an ordered series episode queue with signed playback, subtitle,
+// artwork, and progress-callback URLs so VelaPlay can auto-play next episodes and sync watch
+// state back to VelaBox when launched via velaplay:// deep links.
+func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, baseURL string) (*model.VelaPlayQueueResponse, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("media service store unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	profileID = normalizeProfileID(profileID)
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, errors.New("item id is required")
+	}
+
+	item, err := s.store.GetMediaItem(itemID, profileID)
+	if err != nil {
+		return nil, err
+	}
+	s.overlayPendingWatchState(profileID, item)
+
+	var (
+		seriesID    string
+		seriesTitle string
+		episodes    []model.MediaItem
+	)
+	switch item.ItemType {
+	case "series":
+		seriesID = item.ID
+		seriesTitle = item.Title
+		eps, eErr := s.store.ListSeriesEpisodes(item.ID, profileID)
+		if eErr != nil {
+			return nil, eErr
+		}
+		s.overlayPendingWatchStates(profileID, eps)
+		episodes = eps
+		if chosen := pickPlayableSeriesEpisode(episodes); chosen != nil {
+			itemID = chosen.ID
+		}
+	case "season":
+		seriesID = item.SeriesID
+		seriesTitle = item.SeriesTitle
+		if seriesID == "" {
+			seriesID = item.ID
+		}
+		eps, eErr := s.store.ListMediaChildren(item.ID, "episode", profileID)
+		if eErr != nil {
+			return nil, eErr
+		}
+		s.overlayPendingWatchStates(profileID, eps)
+		episodes = eps
+		if chosen := pickPlayableSeriesEpisode(episodes); chosen != nil {
+			itemID = chosen.ID
+		}
+	case "episode":
+		seriesID = strings.TrimSpace(item.SeriesID)
+		seriesTitle = strings.TrimSpace(item.SeriesTitle)
+		if seriesID != "" {
+			if eps, eErr := s.store.ListSeriesEpisodes(seriesID, profileID); eErr == nil && len(eps) > 0 {
+				s.overlayPendingWatchStates(profileID, eps)
+				episodes = eps
+			}
+		}
+		if len(episodes) == 0 {
+			episodes = []model.MediaItem{*item}
+		}
+	default:
+		episodes = []model.MediaItem{*item}
+	}
+
+	if seriesTitle == "" && len(episodes) > 0 {
+		seriesTitle = strings.TrimSpace(episodes[0].SeriesTitle)
+	}
+
+	const maxQueueItems = 500
+	queueItems := make([]model.VelaPlayQueueItem, 0, len(episodes))
+	for i := range episodes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(queueItems) >= maxQueueItems {
+			break
+		}
+		ep := episodes[i]
+		files := ep.Files
+		if len(files) == 0 {
+			loadedFiles, fErr := s.store.ListMediaFilesByItem(ep.ID)
+			if fErr != nil || len(loadedFiles) == 0 {
+				continue
+			}
+			files = loadedFiles
+		}
+		selected := files[0]
+		if ep.WatchState != nil && strings.TrimSpace(ep.WatchState.FileID) != "" {
+			for _, f := range files {
+				if f.ID == ep.WatchState.FileID {
+					selected = f
+					break
+				}
+			}
+		}
+		subs := ep.Subtitles
+		if len(subs) == 0 {
+			if loadedSubs, sErr := s.store.ListMediaSubtitles(selected.ID); sErr == nil {
+				subs = loadedSubs
+			}
+		}
+
+		streamToken := s.SignStreamToken(selected.ID, profileID)
+		directPath := fmt.Sprintf("/api/v1/media/stream/%s?token=%s", url.PathEscape(selected.ID), url.QueryEscape(streamToken))
+		directURL := resolvePlaybackURL(baseURL, directPath)
+
+		cbPath := fmt.Sprintf("/api/v1/media/callback?item_id=%s&file_id=%s&profile_id=%s&token=%s",
+			url.QueryEscape(ep.ID), url.QueryEscape(selected.ID), url.QueryEscape(profileID), url.QueryEscape(streamToken))
+		callbackURL := resolvePlaybackURL(baseURL, cbPath)
+
+		var primarySubURL string
+		if primarySub := pickPrimaryExternalSubtitle(subs); primarySub != nil {
+			subToken := s.SignScopeToken("subtitle", primarySub.ID)
+			subPath := fmt.Sprintf("/api/v1/media/subtitles/%s/raw?token=%s",
+				url.PathEscape(primarySub.ID), url.QueryEscape(subToken))
+			primarySubURL = resolvePlaybackURL(baseURL, subPath)
+		}
+
+		var artURL string
+		artKind := "poster"
+		if ep.ItemType == "episode" {
+			artKind = "still"
+		}
+		if ep.StillPath != "" || ep.PosterPath != "" {
+			artToken := s.SignScopeToken("artwork", ep.ID)
+			artPath := fmt.Sprintf("/api/v1/media/artwork/%s/%s?size=w500&token=%s",
+				url.PathEscape(ep.ID), artKind, url.QueryEscape(artToken))
+			artURL = resolvePlaybackURL(baseURL, artPath)
+		}
+
+		durMS := selected.DurationMS
+		if durMS <= 0 {
+			durMS = ep.RuntimeMS
+		}
+		var posSec int64
+		var watched bool
+		if ep.WatchState != nil {
+			watched = ep.WatchState.Watched
+			if !watched && ep.WatchState.PositionMS > 0 {
+				posSec = ep.WatchState.PositionMS / 1000
+			}
+		}
+
+		queueItems = append(queueItems, model.VelaPlayQueueItem{
+			ItemID:        ep.ID,
+			FileID:        selected.ID,
+			SeriesID:      ep.SeriesID,
+			SeriesTitle:   ep.SeriesTitle,
+			Title:         formatPlaybackDisplayTitle(&ep),
+			SeasonNumber:  ep.SeasonNumber,
+			EpisodeNumber: ep.EpisodeNumber,
+			DurationMS:    durMS,
+			PositionSec:   posSec,
+			Watched:       watched,
+			DirectPlayURL: directURL,
+			SubtitleURL:   primarySubURL,
+			CallbackURL:   callbackURL,
+			ArtworkURL:    artURL,
+		})
+	}
+
+	return &model.VelaPlayQueueResponse{
+		SeriesID:      seriesID,
+		SeriesTitle:   seriesTitle,
+		CurrentItemID: itemID,
+		ProfileID:     profileID,
+		Items:         queueItems,
 	}, nil
 }
 
@@ -1028,16 +1214,39 @@ func pickPrimaryExternalSubtitle(subs []model.MediaSubtitle) *model.MediaSubtitl
 	return best
 }
 
+func episodesSliceIsEnriched(episodes []model.MediaItem) bool {
+	for i := range episodes {
+		if episodes[i].VersionCount > 0 || len(episodes[i].Files) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func episodeIsPlayable(ep *model.MediaItem, enriched bool) bool {
+	if ep == nil {
+		return false
+	}
+	if !enriched {
+		return true
+	}
+	return ep.VersionCount > 0 || len(ep.Files) > 0
+}
+
 func pickPlayableSeriesEpisode(episodes []model.MediaItem) *model.MediaItem {
 	if len(episodes) == 0 {
 		return nil
 	}
+	enriched := episodesSliceIsEnriched(episodes)
 
 	// 1. Continue Watching: most recently watched in-progress episode.
 	var resume *model.MediaItem
 	var resumeTime time.Time
 	for i := range episodes {
 		ep := &episodes[i]
+		if !episodeIsPlayable(ep, enriched) {
+			continue
+		}
 		if ep.WatchState == nil || ep.WatchState.Watched || ep.WatchState.PositionMS <= 0 {
 			continue
 		}
@@ -1072,7 +1281,7 @@ func pickPlayableSeriesEpisode(episodes []model.MediaItem) *model.MediaItem {
 	if maxWatchedSE >= 0 {
 		for i := range episodes {
 			ep := &episodes[i]
-			if ep.SeasonNumber <= 0 {
+			if !episodeIsPlayable(ep, enriched) || ep.SeasonNumber <= 0 {
 				continue
 			}
 			se := ep.SeasonNumber*100000 + ep.EpisodeNumber
@@ -1086,7 +1295,7 @@ func pickPlayableSeriesEpisode(episodes []model.MediaItem) *model.MediaItem {
 	// 3. First unwatched regular episode (S01E01 etc.).
 	for i := range episodes {
 		ep := &episodes[i]
-		if ep.SeasonNumber > 0 && (ep.WatchState == nil || !ep.WatchState.Watched) {
+		if episodeIsPlayable(ep, enriched) && ep.SeasonNumber > 0 && (ep.WatchState == nil || !ep.WatchState.Watched) {
 			cp := *ep
 			return &cp
 		}
@@ -1095,25 +1304,70 @@ func pickPlayableSeriesEpisode(episodes []model.MediaItem) *model.MediaItem {
 	// 4. First regular episode (e.g. series fully watched -> restart from S01E01).
 	for i := range episodes {
 		ep := &episodes[i]
-		if ep.SeasonNumber > 0 {
+		if episodeIsPlayable(ep, enriched) && ep.SeasonNumber > 0 {
 			cp := *ep
 			return &cp
 		}
 	}
 
-	// 5. Fallback to first available episode (e.g. Specials only).
+	// 5. Fallback to first playable episode (e.g. Specials only).
+	for i := range episodes {
+		ep := &episodes[i]
+		if episodeIsPlayable(ep, enriched) {
+			cp := *ep
+			return &cp
+		}
+	}
 	cp := episodes[0]
 	return &cp
 }
 
-func findNextEpisodeAfter(episodes []model.MediaItem, seasonNum, epNum int) *model.MediaItem {
+func findNextEpisodeAfter(episodes []model.MediaItem, currentID string, seasonNum, epNum int) *model.MediaItem {
+	if len(episodes) == 0 {
+		return nil
+	}
+	enriched := episodesSliceIsEnriched(episodes)
+	currentID = strings.TrimSpace(currentID)
 	curSE := seasonNum*100000 + epNum
-	for i := range episodes {
-		ep := &episodes[i]
-		if seasonNum > 0 && ep.SeasonNumber <= 0 {
-			continue
+
+	// Primary match: next playable episode with strictly greater (season, episode) key.
+	if seasonNum > 0 || epNum > 0 {
+		for i := range episodes {
+			ep := &episodes[i]
+			if currentID != "" && ep.ID == currentID {
+				continue
+			}
+			if !episodeIsPlayable(ep, enriched) {
+				continue
+			}
+			if seasonNum > 0 && ep.SeasonNumber <= 0 {
+				continue
+			}
+			if ep.SeasonNumber*100000+ep.EpisodeNumber > curSE {
+				cp := *ep
+				return &cp
+			}
 		}
-		if ep.SeasonNumber*100000+ep.EpisodeNumber > curSE {
+	}
+
+	// Fallback for unnumbered episodes (S00E00) or same-(season, episode) multi-part splits:
+	// walk forward from currentID in the pre-sorted episode list.
+	if currentID != "" {
+		foundCur := false
+		for i := range episodes {
+			ep := &episodes[i]
+			if !foundCur {
+				if ep.ID == currentID {
+					foundCur = true
+				}
+				continue
+			}
+			if !episodeIsPlayable(ep, enriched) {
+				continue
+			}
+			if seasonNum > 0 && ep.SeasonNumber <= 0 {
+				continue
+			}
 			cp := *ep
 			return &cp
 		}

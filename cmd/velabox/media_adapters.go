@@ -62,6 +62,10 @@ func (a *serverMediaAdapter) BuildPlayInfo(ctx context.Context, itemID, fileID, 
 	return a.svc.BuildPlayInfo(ctx, itemID, fileID, profileID, baseURL)
 }
 
+func (a *serverMediaAdapter) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, baseURL string) (*model.VelaPlayQueueResponse, error) {
+	return a.svc.BuildVelaPlayQueue(ctx, itemID, profileID, baseURL)
+}
+
 func (a *serverMediaAdapter) SetWatchFlags(profileID, itemID string, watched, favorited, inWatchlist, keepForever *bool) (*model.MediaWatchState, error) {
 	return a.svc.SetWatchFlags(profileID, itemID, watched, favorited, inWatchlist, keepForever)
 }
@@ -595,6 +599,7 @@ var (
 	_ server.MediaCapabilitiesRefresher       = (*serverMediaAdapter)(nil)
 	_ server.MediaSecurityService             = (*serverMediaAdapter)(nil)
 	_ server.MediaSubtitleStreamTokenVerifier = (*serverMediaAdapter)(nil)
+	_ server.MediaVelaPlayQueueService        = (*serverMediaAdapter)(nil)
 	_ server.StorageGuardService              = (*storage.SpaceGuard)(nil)
 	_ brush.SpaceGuardChecker                 = (*storage.SpaceGuard)(nil)
 	_ download.SpaceGuardChecker              = (*storage.SpaceGuard)(nil)

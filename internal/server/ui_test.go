@@ -3429,6 +3429,135 @@ const state = vm.runInContext('state', ctx);
   await ctx.saveConfig();
   assert(toasts.some(x => x.text.includes('部分基础服务参数需重启后生效')), 'A4-P2-2 saveConfig appends restart hint on port change');
 
+  // 34. Auto-next episode prefetch, remux preservation, spurious-pause suppression, AbortError/NotAllowedError recovery & VelaPlay import/routing.
+  resetLogs();
+  state.cinemaCapabilities = { ffmpeg_available: true, webdav_enabled: true, webdav_path: '/webdav/', webdav_username: 'family' };
+  state.playerNextInfoCache = {};
+  state.playerAutoNext = true;
+  const autoNextProgressEvents = [];
+  let ep2PlayCalls = 0;
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/media/items/ep-a1/playinfo')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-a1', item_type: 'episode', title: '第72集', series_title: '测试短剧', season_number: 8, episode_number: 72, runtime_ms: 105000 },
+            selected_file: { id: 'f-a1', duration_ms: 105000 },
+            files: [{ id: 'f-a1', version_label: '1080p' }],
+            subtitles: [],
+            next_episode: { id: 'ep-a2', season_number: 8, episode_number: 73, title: '第73集' },
+            direct_play_url: '/api/v1/media/stream/f-a1?token=ta1',
+            direct_remux_url: '/api/v1/media/remux/f-a1.mp4?token=ta1',
+            stream_token: 'ta1',
+            browser_direct_hint: 'direct',
+            can_remux: true,
+            external_players: [{ id: 'velaplay', name: 'VelaPlay', url: 'velaplay://x-callback-url/play?url=x' }]
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/items/ep-a2/playinfo')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-a2', item_type: 'episode', title: '第73集', series_title: '测试短剧', season_number: 8, episode_number: 73, runtime_ms: 72000 },
+            selected_file: { id: 'f-a2', duration_ms: 72000 },
+            files: [{ id: 'f-a2', version_label: '1080p' }],
+            subtitles: [],
+            next_episode: null,
+            direct_play_url: '/api/v1/media/stream/f-a2?token=ta2',
+            direct_remux_url: '/api/v1/media/remux/f-a2.mp4?token=ta2',
+            stream_token: 'ta2',
+            browser_direct_hint: 'direct',
+            can_remux: true,
+            external_players: [{ id: 'velaplay', name: 'VelaPlay', url: 'velaplay://x-callback-url/play?url=y' }]
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/media/progress' && opts && opts.method === 'POST') {
+      autoNextProgressEvents.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  elements['cinema-video'].canPlayType = () => '';
+  elements['cinema-video'].play = () => {
+    ep2PlayCalls++;
+    if (state.playerInfo && state.playerInfo.item && state.playerInfo.item.id === 'ep-a2' && ep2PlayCalls === 2) {
+      const e = new Error('load interrupted');
+      e.name = 'AbortError';
+      return Promise.reject(e);
+    }
+    return Promise.resolve();
+  };
+  await ctx.openCinemaPlayer('ep-a1', '', 'remux');
+  // Flush microtask chain for background prefetchNextCinemaPlayInfo (fetch -> text -> json -> cache)
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  assert(state.playerNextInfoCache['default:ep-a2'], 'openCinemaPlayer prefetches next_episode playinfo');
+  assert.strictEqual(elements['player-next-btn'].style.display, 'inline-flex', 'HUD next-episode button shown when next_episode exists');
+
+  // Short drama (105s) must NOT show next card 30s early (at 75s), only in final ~12s
+  elements['cinema-video'].currentTime = 75;
+  elements['cinema-video'].duration = 105;
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'Short drama does not show next card 30s early');
+  elements['cinema-video'].currentTime = 96;
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Short drama shows next card in final 12s');
+
+  // Native <video> fullscreen advances immediately on ended using prefetched playinfo & preserves remux mode
+  elements['cinema-video'].webkitDisplayingFullscreen = true;
+  elements['cinema-video'].paused = true;
+  elements['cinema-video'].ended = false;
+  ctx.handlePlayerEnded();
+  assert.strictEqual(state.playerInfo && state.playerInfo.item && state.playerInfo.item.id, 'ep-a2', 'Auto-next synchronously switches to prefetched ep-a2');
+  assert.strictEqual(state.playerMode, 'remux', 'Auto-next preserves remux mode across episodes');
+  assert.strictEqual(elements['cinema-video'].autoplay, true, 'Auto-next enables video.autoplay = true');
+  // Wait microtask for AbortError rejection handler, then fire canplay to verify automatic retry
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(state.playerWantPlay, true, 'AbortError keeps playerWantPlay=true for canplay retry');
+  const callsBeforeCanPlay = ep2PlayCalls;
+  ctx.handlePlayerCanPlay();
+  assert.strictEqual(ep2PlayCalls, callsBeforeCanPlay + 1, 'canplay retries video.play() after AbortError');
+  // Spurious pause during switch must not record position_ms=0 for ep-a2
+  assert(!autoNextProgressEvents.some(e => e.item_id === 'ep-a2' && e.event === 'pause'), 'Spurious pause during episode swap is suppressed');
+  elements['cinema-video'].webkitDisplayingFullscreen = false;
+
+  // NotAllowedError shows clickable autoplay resume overlay button instead of failing silently
+  elements['cinema-video'].play = () => {
+    const e = new Error('autoplay blocked');
+    e.name = 'NotAllowedError';
+    return Promise.reject(e);
+  };
+  ctx.attemptCinemaVideoPlay(elements['cinema-video'], false);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(elements['player-autoplay-resume-btn'].style.display, 'inline-flex', 'NotAllowedError shows clickable continue-playing overlay');
+  elements['cinema-video'].play = () => Promise.resolve();
+  ctx.resumeCinemaVideoFromPrompt();
+  assert.strictEqual(elements['player-autoplay-resume-btn'].style.display, 'none', 'Clicking resume overlay hides prompt');
+
+  // Toggle auto-next persists to localStorage
+  ctx.togglePlayerAutoNext();
+  assert.strictEqual(state.playerAutoNext, false, 'togglePlayerAutoNext turns off auto-next');
+  assert.strictEqual(localStorage.getItem('velabox_auto_next'), '0', 'velabox_auto_next persisted as 0');
+  ctx.togglePlayerAutoNext();
+  assert.strictEqual(state.playerAutoNext, true, 'togglePlayerAutoNext turns auto-next back on');
+
+  // VelaPlay one-click import URL builder
+  elements['cinema-webdav-url'].value = 'http://192.168.1.2:3000/webdav/';
+  const vpImport = ctx.buildVelaPlayImportServerURL();
+  assert(vpImport.startsWith('velaplay://importserver?type=webdav&name=VelaBox&address='), 'buildVelaPlayImportServerURL builds velaplay://importserver link');
+  assert(vpImport.includes('username=family') && vpImport.includes('velabox='), 'VelaPlay import URL carries username and velabox companion base URL');
+
+  await ctx.closeCinemaPlayer();
+
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {
   console.error(err);
