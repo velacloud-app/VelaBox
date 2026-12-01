@@ -37,6 +37,9 @@ func (a *testMediaServiceAdapter) GetHub(ctx context.Context, profileID string) 
 func (a *testMediaServiceAdapter) Capabilities() model.MediaCapabilities {
 	return a.svc.Capabilities()
 }
+func (a *testMediaServiceAdapter) RefreshCapabilities() model.MediaCapabilities {
+	return a.svc.RefreshCapabilities()
+}
 func (a *testMediaServiceAdapter) ListLibraries() ([]model.MediaLibrary, error) {
 	return a.st.ListMediaLibraries()
 }
@@ -163,6 +166,7 @@ func (a *testMediaServiceAdapter) ServeM3UPlaylist(w http.ResponseWriter, r *htt
 
 var (
 	_ MediaService                     = (*testMediaServiceAdapter)(nil)
+	_ MediaCapabilitiesRefresher       = (*testMediaServiceAdapter)(nil)
 	_ MediaSecurityService             = (*testMediaServiceAdapter)(nil)
 	_ MediaSubtitleStreamTokenVerifier = (*testMediaServiceAdapter)(nil)
 )

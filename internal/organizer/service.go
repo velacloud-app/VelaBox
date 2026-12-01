@@ -980,7 +980,7 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 			}
 			_, _ = TransferSidecarsCached(srcFile, targetPath, sidecarMode, true, sidecarCache)
 
-			msg := "organized into emby folder"
+			msg := "organized into media library"
 			if status == "skipped" {
 				msg = "identical target already exists"
 			}
@@ -1593,7 +1593,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		_, _ = TransferSidecarsCached(path, dstPath, sidecarMode, true, sidecarCache)
 
 		var qPath string
-		msg := "ai organized into emby folder"
+		msg := "ai organized into media library"
 		if containingRoot != "" {
 			qp, qErr := QuarantineFile(containingRoot, quarantineSubdir, runID, path)
 			if qErr != nil {

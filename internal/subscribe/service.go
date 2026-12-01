@@ -177,6 +177,7 @@ func (s *Service) AddOrUpdate(sub *model.Subscription) (int64, error) {
 	if sub.Title == "" {
 		return 0, errors.New("subscription title is required")
 	}
+	sub.DoubanID = strings.TrimSpace(sub.DoubanID)
 	if sub.MediaType == "" {
 		sub.MediaType = model.MediaTypeMovie
 	}
@@ -190,11 +191,48 @@ func (s *Service) AddOrUpdate(sub *model.Subscription) (int64, error) {
 		sub.StartEpisode = 1
 	}
 
-	if isSeriesType(sub.MediaType) {
-		if sub.Season <= 0 {
-			sub.Season = 1
+	isNewReq := sub.ID == 0
+	if isSeriesType(sub.MediaType) && sub.Season <= 0 {
+		sub.Season = 1
+	}
+
+	if isNewReq && sub.DoubanID != "" {
+		if existing, err := s.store.FindSubscriptionByDouban(sub.DoubanID, sub.Season); err == nil && existing != nil {
+			sub.ID = existing.ID
+			sub.CreatedAt = existing.CreatedAt
+			if sub.OriginalTitle == "" {
+				sub.OriginalTitle = existing.OriginalTitle
+			}
+			if sub.Year == "" {
+				sub.Year = existing.Year
+			}
+			if sub.TMDBID == "" {
+				sub.TMDBID = existing.TMDBID
+			}
+			if sub.IMDbID == "" {
+				sub.IMDbID = existing.IMDbID
+			}
+			if sub.PosterURL == "" {
+				sub.PosterURL = existing.PosterURL
+			}
+			if sub.TotalEpisodes == 0 {
+				sub.TotalEpisodes = existing.TotalEpisodes
+			}
+			if existing.State == "active" && sub.MissingEpisodes == nil && len(existing.MissingEpisodes) > 0 {
+				sub.MissingEpisodes = append([]int(nil), existing.MissingEpisodes...)
+			}
+			if sub.State == "active" {
+				sub.CompletedAt = time.Time{}
+				if existing.State != "active" {
+					sub.LastSearchStatus = ""
+					sub.LastSearchMessage = ""
+				}
+			}
 		}
-		if len(sub.MissingEpisodes) == 0 && sub.TotalEpisodes > 0 && sub.State != "completed" {
+	}
+
+	if isSeriesType(sub.MediaType) {
+		if (isNewReq || sub.MissingEpisodes == nil) && len(sub.MissingEpisodes) == 0 && sub.TotalEpisodes > 0 && sub.State != "completed" {
 			start := sub.StartEpisode
 			if start > sub.TotalEpisodes {
 				start = 1
@@ -726,17 +764,17 @@ func (s *Service) searchLoadedSubscriptionLocked(
 					sub.State = "completed"
 					sub.LastSearchedAt = now
 					sub.LastSearchStatus = "completed"
-					sub.LastSearchMessage = "Emby 媒体库已存在全部剧集"
+					sub.LastSearchMessage = "媒体库已存在全部剧集"
 					sub.CompletedAt = now
 					persisted, finalSub, _ := s.persistSearchOutcome(loadedSub, sub, searchPersistOpts{
 						completedBySearch: true,
 						resolvedAll:       true,
 					})
 					if persisted && finalSub != nil && finalSub.State == "completed" {
-						s.recordEmbyCompletedHistory(*finalSub, "Emby 媒体库已存在全部剧集")
+						s.recordEmbyCompletedHistory(*finalSub, "媒体库已存在全部剧集")
 					}
 					res.Status = "completed"
-					res.Message = "all episodes already exist in Emby"
+					res.Message = "all episodes already exist in media library"
 					return res, nil
 				}
 				if len(filtered) > 0 {
@@ -767,16 +805,16 @@ func (s *Service) searchLoadedSubscriptionLocked(
 				sub.State = "completed"
 				sub.LastSearchedAt = now
 				sub.LastSearchStatus = "completed"
-				sub.LastSearchMessage = "Emby 媒体库已存在该影片"
+				sub.LastSearchMessage = "媒体库已存在该影片"
 				sub.CompletedAt = now
 				persisted, finalSub, _ := s.persistSearchOutcome(loadedSub, sub, searchPersistOpts{
 					completedBySearch: true,
 				})
 				if persisted && finalSub != nil && finalSub.State == "completed" {
-					s.recordEmbyCompletedHistory(*finalSub, "Emby 媒体库已存在该影片")
+					s.recordEmbyCompletedHistory(*finalSub, "媒体库已存在该影片")
 				}
 				res.Status = "completed"
-				res.Message = "movie already exists in Emby"
+				res.Message = "movie already exists in media library"
 				return res, nil
 			}
 		}
@@ -1716,9 +1754,9 @@ func (s *Service) recordEmbyCompletedHistory(sub model.Subscription, note string
 		Season:         sub.Season,
 		TotalEpisodes:  sub.TotalEpisodes,
 		Episodes:       epLabel,
-		Site:           "Emby",
+		Site:           "VelaBox",
 		Status:         "organized",
-		Source:         "emby",
+		Source:         "media",
 		Note:           note,
 		DownloadedAt:   now,
 		CompletedAt:    now,

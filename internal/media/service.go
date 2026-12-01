@@ -79,6 +79,7 @@ type Service struct {
 	scanStatus         model.MediaScanStatus
 	scanRunning        atomic.Bool
 	missingGraceWindow time.Duration
+	onScanComplete     func()
 
 	hydrateMu      sync.Mutex
 	hydrateStarted bool
@@ -159,6 +160,16 @@ func (s *Service) Artwork() *ArtworkManager {
 // Catalog returns a LocalCatalog adapter implementing Emby-free catalog operations.
 func (s *Service) Catalog() *LocalCatalog {
 	return NewLocalCatalog(s)
+}
+
+// SetOnScanComplete registers a callback invoked outside internal locks whenever a library scan finishes.
+func (s *Service) SetOnScanComplete(fn func()) {
+	if s == nil {
+		return
+	}
+	s.scanMu.Lock()
+	s.onScanComplete = fn
+	s.scanMu.Unlock()
 }
 
 // Start launches the background watch-progress flusher and the transcode idle reaper.

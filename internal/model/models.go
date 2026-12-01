@@ -987,6 +987,7 @@ type MediaScanStatus struct {
 	MissingFiles int        `json:"missing_files"`
 	ErrorCount   int        `json:"error_count"`
 	LastError    string     `json:"last_error,omitempty"`
+	Warnings     []string   `json:"warnings,omitempty"`
 	StartedAt    *time.Time `json:"started_at,omitempty"`
 	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
@@ -1005,6 +1006,7 @@ type MediaStats struct {
 }
 
 type MediaHubResponse struct {
+	Enabled          bool              `json:"enabled"`
 	Profile          MediaProfile      `json:"profile"`
 	Stats            MediaStats        `json:"stats"`
 	Capabilities     MediaCapabilities `json:"capabilities"`
@@ -1108,6 +1110,7 @@ type DiskCleanupReport struct {
 
 type StorageGuardStatus struct {
 	Enabled           bool               `json:"enabled"`
+	DryRun            bool               `json:"dry_run"`
 	Running           bool               `json:"running"`
 	TriggerPercent    float64            `json:"trigger_percent"`
 	TargetPercent     float64            `json:"target_percent"`

@@ -341,6 +341,12 @@ func (s *Server) handleMediaCapabilities(w http.ResponseWriter, r *http.Request)
 		writeServiceUnavailable(w, "media")
 		return
 	}
+	if parseQueryBool(r, "refresh") {
+		if refresher, ok := s.deps.Media.(MediaCapabilitiesRefresher); ok {
+			writeOK(w, refresher.RefreshCapabilities())
+			return
+		}
+	}
 	writeOK(w, s.deps.Media.Capabilities())
 }
 
@@ -1065,7 +1071,7 @@ func (s *Server) handleMediaSubtitleVTT(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "subtitle id is required", http.StatusBadRequest)
 		return
 	}
-	s.deps.Media.ServeSubtitleVTT(w, r, subID, parseSubtitleOffsetMS(r))
+	s.deps.Media.ServeSubtitleVTT(w, r, subID, parseSubtitleEffectiveOffsetMS(r))
 }
 
 func (s *Server) handleMediaSubtitleRaw(w http.ResponseWriter, r *http.Request) {
@@ -1094,7 +1100,7 @@ func (s *Server) handleMediaSubtitleSuffix(w http.ResponseWriter, r *http.Reques
 			http.NotFound(w, r)
 			return
 		}
-		s.deps.Media.ServeSubtitleVTT(w, r, subID, parseSubtitleOffsetMS(r))
+		s.deps.Media.ServeSubtitleVTT(w, r, subID, parseSubtitleEffectiveOffsetMS(r))
 	case strings.HasSuffix(subFile, ".raw"):
 		subID := strings.TrimSuffix(subFile, ".raw")
 		if subID == "" {
@@ -1123,6 +1129,40 @@ func parseSubtitleOffsetMS(r *http.Request) int64 {
 		return -maxSubtitleOffsetMS
 	}
 	return v
+}
+
+// parseSubtitleStartMS parses the FFmpeg remux -ss seek base offset (?start_ms= or ?start_sec=).
+// Unlike the user fine-tune offset_ms, remux start offsets can span an entire movie/episode and
+// are NOT clamped to maxSubtitleOffsetMS (±10 min).
+func parseSubtitleStartMS(r *http.Request) int64 {
+	if r == nil {
+		return 0
+	}
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("start_ms")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			if v > maxCallbackDurationMS {
+				return maxCallbackDurationMS
+			}
+			return v
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("start_sec")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+			ms := math.Round(v * 1000)
+			if ms > maxCallbackDurationMS {
+				return maxCallbackDurationMS
+			}
+			return int64(ms)
+		}
+	}
+	return 0
+}
+
+// parseSubtitleEffectiveOffsetMS subtracts the base remux start offset before applying the
+// user's fine-tune offset_ms: effective = userOffsetMS - baseStartMS.
+func parseSubtitleEffectiveOffsetMS(r *http.Request) int64 {
+	return parseSubtitleOffsetMS(r) - parseSubtitleStartMS(r)
 }
 
 func (s *Server) handleMediaArtwork(w http.ResponseWriter, r *http.Request) {

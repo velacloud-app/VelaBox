@@ -79,7 +79,13 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 
 	hero := s.selectHeroItems(profile.ID, topRated, recentlyAdded, 5)
 
+	enabled := false
+	if s.cfgMgr != nil {
+		enabled = s.cfgMgr.ReadOnly().Media.Enabled
+	}
+
 	return &model.MediaHubResponse{
+		Enabled:          enabled,
 		Profile:          profile,
 		Stats:            stats,
 		Capabilities:     s.Capabilities(),

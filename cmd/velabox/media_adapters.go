@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"velabox/internal/brush"
 	"velabox/internal/config"
+	"velabox/internal/download"
 	"velabox/internal/emby"
 	"velabox/internal/embyaudit"
 	"velabox/internal/media"
@@ -35,6 +37,10 @@ func (a *serverMediaAdapter) GetHub(ctx context.Context, profileID string) (*mod
 
 func (a *serverMediaAdapter) Capabilities() model.MediaCapabilities {
 	return a.svc.Capabilities()
+}
+
+func (a *serverMediaAdapter) RefreshCapabilities() model.MediaCapabilities {
+	return a.svc.RefreshCapabilities()
 }
 
 func (a *serverMediaAdapter) ListLibraries() ([]model.MediaLibrary, error) {
@@ -240,6 +246,8 @@ func (h *hybridLibraryAdapter) useLocalMedia() bool {
 	return h.cfgMgr.ReadOnly().Media.Enabled
 }
 
+var errMediaLibraryDisabled = errors.New("媒体库未启用（请在系统配置中开启内置影院或外部兼容服务）")
+
 func (h *hybridLibraryAdapter) TestConnection(ctx context.Context) (string, error) {
 	if h.useExternalEmby() {
 		return h.emby.TestConnection(ctx)
@@ -247,10 +255,7 @@ func (h *hybridLibraryAdapter) TestConnection(ctx context.Context) (string, erro
 	if h.useLocalMedia() {
 		return "VelaCinema (内置媒体中心)", nil
 	}
-	if h.emby == nil {
-		return "", errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.TestConnection(ctx)
+	return "", errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) GetCounts(ctx context.Context) (*model.EmbyCounts, error) {
@@ -260,10 +265,7 @@ func (h *hybridLibraryAdapter) GetCounts(ctx context.Context) (*model.EmbyCounts
 	if h.useLocalMedia() {
 		return h.media.Catalog().GetCounts()
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.GetCounts(ctx)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) GetLibraries(ctx context.Context) ([]model.EmbyLibrary, error) {
@@ -273,10 +275,7 @@ func (h *hybridLibraryAdapter) GetLibraries(ctx context.Context) ([]model.EmbyLi
 	if h.useLocalMedia() {
 		return h.media.Catalog().GetLibraries()
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.GetLibraries(ctx)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) SyncLibrary(ctx context.Context, st *store.Store) ([]model.EmbyItem, error) {
@@ -305,10 +304,7 @@ func (h *hybridLibraryAdapter) SyncLibrary(ctx context.Context, st *store.Store)
 		}
 		return items, nil
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.SyncLibrary(ctx, st)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) ExistsMovie(ctx context.Context, title, year, tmdbID string) (bool, error) {
@@ -319,10 +315,7 @@ func (h *hybridLibraryAdapter) ExistsMovie(ctx context.Context, title, year, tmd
 		exists, _, err := h.media.Catalog().ExistsMovie(tmdbID, title, year)
 		return exists, err
 	}
-	if h.emby == nil {
-		return false, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.ExistsMovie(ctx, title, year, tmdbID)
+	return false, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) MissingEpisodes(ctx context.Context, title, year, tmdbID string, season, totalEpisodes int) ([]int, error) {
@@ -333,10 +326,7 @@ func (h *hybridLibraryAdapter) MissingEpisodes(ctx context.Context, title, year,
 		missing, _, err := h.media.Catalog().MissingEpisodes(tmdbID, title, season, totalEpisodes, 1)
 		return missing, err
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.MissingEpisodes(ctx, title, year, tmdbID, season, totalEpisodes)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) FetchLibraryExtraVideos(ctx context.Context) ([]model.EmbyItem, error) {
@@ -346,10 +336,7 @@ func (h *hybridLibraryAdapter) FetchLibraryExtraVideos(ctx context.Context) ([]m
 	if h.useLocalMedia() {
 		return h.media.Catalog().FetchExtraVideos()
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.FetchLibraryExtraVideos(ctx)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) AddItemTags(ctx context.Context, itemID string, newTags []string) ([]string, error) {
@@ -367,10 +354,7 @@ func (h *hybridLibraryAdapter) AddItemTags(ctx context.Context, itemID string, n
 		}
 		return append([]string(nil), newTags...), nil
 	}
-	if h.emby == nil {
-		return nil, errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.AddItemTags(ctx, itemID, newTags)
+	return nil, errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) RefreshLibrary(ctx context.Context) error {
@@ -384,10 +368,7 @@ func (h *hybridLibraryAdapter) RefreshLibrary(ctx context.Context) error {
 		}
 		return err
 	}
-	if h.emby == nil {
-		return errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.RefreshLibrary(ctx)
+	return errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) RefreshByMedia(ctx context.Context, mediaType model.MediaType, title, year string) error {
@@ -397,10 +378,7 @@ func (h *hybridLibraryAdapter) RefreshByMedia(ctx context.Context, mediaType mod
 	if h.useLocalMedia() {
 		return nil
 	}
-	if h.emby == nil {
-		return errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.RefreshByMedia(ctx, mediaType, title, year)
+	return errMediaLibraryDisabled
 }
 
 func (h *hybridLibraryAdapter) FetchPrimaryImage(ctx context.Context, itemID string) ([]byte, string, error) {
@@ -409,7 +387,7 @@ func (h *hybridLibraryAdapter) FetchPrimaryImage(ctx context.Context, itemID str
 	}
 	if h.useLocalMedia() {
 		if h.st == nil || h.media == nil || h.media.Artwork() == nil {
-			return nil, "", errors.New("local media artwork unavailable")
+			return nil, "", errors.New("本地媒体库海报服务暂不可用")
 		}
 		refs, err := h.st.GetMediaArtworkRefs(strings.TrimSpace(itemID))
 		if err != nil {
@@ -435,12 +413,9 @@ func (h *hybridLibraryAdapter) FetchPrimaryImage(ctx context.Context, itemID str
 				return data, ct, nil
 			}
 		}
-		return nil, "", errors.New("local media primary image not found")
+		return nil, "", errors.New("本地媒体库未找到主海报")
 	}
-	if h.emby == nil {
-		return nil, "", errors.New("emby and built-in media services are disabled")
-	}
-	return h.emby.FetchPrimaryImage(ctx, itemID)
+	return nil, "", errMediaLibraryDisabled
 }
 
 // --- Organizer Space Guard Adapter ---
@@ -617,9 +592,12 @@ func resolveBrushCircuitCheckPath(cfg *config.Config) string {
 
 var (
 	_ server.MediaService                     = (*serverMediaAdapter)(nil)
+	_ server.MediaCapabilitiesRefresher       = (*serverMediaAdapter)(nil)
 	_ server.MediaSecurityService             = (*serverMediaAdapter)(nil)
 	_ server.MediaSubtitleStreamTokenVerifier = (*serverMediaAdapter)(nil)
 	_ server.StorageGuardService              = (*storage.SpaceGuard)(nil)
+	_ brush.SpaceGuardChecker                 = (*storage.SpaceGuard)(nil)
+	_ download.SpaceGuardChecker              = (*storage.SpaceGuard)(nil)
 	_ embyBackend                             = (*hybridLibraryAdapter)(nil)
 	_ subscribeEmbyProvider                   = (*hybridLibraryAdapter)(nil)
 	_ subscribe.EmbyChecker                   = (*hybridLibraryAdapter)(nil)

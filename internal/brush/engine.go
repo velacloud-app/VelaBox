@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +19,18 @@ import (
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/mteam"
+	"velabox/internal/qb"
 	"velabox/internal/store"
 )
+
+// SpaceGuardChecker reports whether the disk space guard circuit breaker is open for a path.
+type SpaceGuardChecker interface {
+	IsMountCircuitOpen(path string) bool
+}
+
+// ErrSpaceGuardCircuitOpen is returned when a brush task is blocked because its target
+// mount has tripped the disk space guard circuit breaker.
+var ErrSpaceGuardCircuitOpen = errors.New("磁盘空间超过安全阈值且熔断保护已开启，已阻止提交新刷流种子")
 
 // QBClient defines the minimal qBittorrent interface required by the brush engine,
 // decoupling internal/brush from internal/qb.
@@ -72,6 +83,7 @@ type RunResult struct {
 	Duplicates  int      `json:"duplicates"`
 	Added       int      `json:"added"`
 	Fractioned  int      `json:"fractioned"`
+	SkipReason  string   `json:"skip_reason,omitempty"`
 	Errors      []string `json:"errors,omitempty"`
 }
 
@@ -121,10 +133,45 @@ type Engine struct {
 	nowFn    func() time.Time
 	pollWait time.Duration
 
-	runMu     sync.Mutex
-	cleanMu   sync.Mutex
-	lastRunMu sync.Mutex
-	lastRunAt map[int64]time.Time
+	runMu        sync.Mutex
+	cleanMu      sync.Mutex
+	lastRunMu    sync.Mutex
+	lastRunAt    map[int64]time.Time
+	spaceGuardMu sync.RWMutex
+	spaceGuard   SpaceGuardChecker
+}
+
+// SetSpaceGuard registers an optional disk space guard checked before executing brush tasks.
+func (e *Engine) SetSpaceGuard(sg SpaceGuardChecker) {
+	if e == nil {
+		return
+	}
+	e.spaceGuardMu.Lock()
+	e.spaceGuard = sg
+	e.spaceGuardMu.Unlock()
+}
+
+func (e *Engine) getSpaceGuard() SpaceGuardChecker {
+	if e == nil {
+		return nil
+	}
+	e.spaceGuardMu.RLock()
+	sg := e.spaceGuard
+	e.spaceGuardMu.RUnlock()
+	return sg
+}
+
+func resolveSpaceGuardCheckPath(savePath string, mappings []config.PathMapping) string {
+	raw := strings.TrimSpace(savePath)
+	if raw == "" {
+		return ""
+	}
+	if len(mappings) > 0 {
+		if mapped, err := qb.MapToContainerPath(raw, mappings); err == nil && strings.TrimSpace(mapped) != "" {
+			return filepath.FromSlash(mapped)
+		}
+	}
+	return raw
 }
 
 // NewEngine creates a new brush Engine.
@@ -711,7 +758,23 @@ func (e *Engine) runTaskLocked(ctx context.Context, taskID int64, passCache *run
 
 	// Only state "Y" downloads new torrents ("S" is seed-only, "N" is stopped).
 	if task.State != "Y" {
+		if task.State == "S" {
+			res.SkipReason = "任务当前为仅保种 (S)，不会拉取新种"
+		} else {
+			res.SkipReason = "任务已停用 (N)"
+		}
 		return res, nil
+	}
+
+	cfg := e.getConfig()
+	savePath := firstNonEmpty(task.SavePath, cfg.Brush.DefaultSavePath, cfg.QBittorrent.DownloadPlan.Brush.SavePath)
+	category := firstNonEmpty(task.Category, cfg.Brush.DefaultCategory, cfg.QBittorrent.DownloadPlan.Brush.Category)
+	baseTags := firstNonEmpty(task.Tags, cfg.Brush.DefaultTag, cfg.QBittorrent.DownloadPlan.Brush.Tags)
+
+	if sg := e.getSpaceGuard(); sg != nil {
+		if checkPath := resolveSpaceGuardCheckPath(savePath, cfg.QBittorrent.PathMappings); checkPath != "" && sg.IsMountCircuitOpen(checkPath) {
+			return nil, fmt.Errorf("%w (目录: %s)", ErrSpaceGuardCircuitOpen, checkPath)
+		}
 	}
 
 	e.recordTaskRun(task.ID, e.now())
@@ -720,11 +783,6 @@ func (e *Engine) runTaskLocked(ctx context.Context, taskID int64, passCache *run
 	if err != nil {
 		return res, err
 	}
-
-	cfg := e.getConfig()
-	savePath := firstNonEmpty(task.SavePath, cfg.Brush.DefaultSavePath, cfg.QBittorrent.DownloadPlan.Brush.SavePath)
-	category := firstNonEmpty(task.Category, cfg.Brush.DefaultCategory, cfg.QBittorrent.DownloadPlan.Brush.Category)
-	baseTags := firstNonEmpty(task.Tags, cfg.Brush.DefaultTag, cfg.QBittorrent.DownloadPlan.Brush.Tags)
 
 	// Capacity check: current active brush torrent size & downloading brush count.
 	// Subscribed / wanted media downloads are strictly excluded from all brush size and concurrency limits.
@@ -839,6 +897,7 @@ func (e *Engine) runTaskLocked(ctx context.Context, taskID int64, passCache *run
 		currentSeedBytes += bt.Size
 	}
 	if maxSeedBytes > 0 && currentSeedBytes >= maxSeedBytes {
+		res.SkipReason = "已达最大做种体积上限，跳过新增"
 		return res, nil
 	}
 
@@ -856,6 +915,7 @@ func (e *Engine) runTaskLocked(ctx context.Context, taskID int64, passCache *run
 			downloadingCount++
 		}
 		if downloadingCount >= task.Rule.MaxDownloading {
+			res.SkipReason = "已达最大同时下载数上限，跳过新增"
 			return res, nil
 		}
 	}

@@ -124,13 +124,13 @@ func unrecognizedReasonForItem(it model.EmbyItem, unknownPath string) (bool, str
 		if strings.TrimSpace(it.TMDBID) == "" && strings.TrimSpace(it.IMDbID) == "" {
 			return true, "位于未识别媒体库/目录且缺少刮削元数据"
 		}
-		return true, "位于未识别媒体库/目录，待归位至对应 Emby 目录"
+		return true, "位于未识别媒体库/目录，待归位至对应媒体库目录"
 	}
 	if strings.TrimSpace(it.TMDBID) == "" && strings.TrimSpace(it.IMDbID) == "" {
 		if strings.EqualFold(it.ItemType, "Video") {
-			return true, "Emby 仅识别为普通视频，缺少 TMDB/IMDb 刮削"
+			return true, "媒体库仅识别为普通视频，缺少 TMDB/IMDb 刮削"
 		}
-		return true, "Emby 缺少 TMDB/IMDb 刮削元数据"
+		return true, "媒体库缺少 TMDB/IMDb 刮削元数据"
 	}
 	return false, ""
 }
@@ -242,7 +242,7 @@ func (s *Service) detectAndPlanUnrecognized(
 							LibraryName: "未识别目录",
 							Path:        fullPath,
 						},
-						reason: "未识别目录中待归位文件夹（Emby 尚未索引）",
+						reason: "未识别目录中待归位文件夹（媒体库尚未索引）",
 					})
 					seenPaths[fullPath] = struct{}{}
 					addedDisk++
@@ -255,7 +255,7 @@ func (s *Service) detectAndPlanUnrecognized(
 							LibraryName: "未识别目录",
 							Path:        fullPath,
 						},
-						reason: "未识别目录中待归位视频文件（Emby 尚未索引）",
+						reason: "未识别目录中待归位视频文件（媒体库尚未索引）",
 					})
 					seenPaths[fullPath] = struct{}{}
 					addedDisk++
@@ -476,7 +476,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 		return nil, err
 	}
 	if report == nil {
-		return nil, errors.New("embyaudit: no analysis report found; please run Emby AI analysis first")
+		return nil, errors.New("embyaudit: no analysis report found; please run media library AI analysis first")
 	}
 
 	cfg := s.getConfig()
@@ -667,7 +667,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 					SourcePath: f,
 					TargetPath: dstFile,
 					Status:     "failed",
-					Message:    "目标路径超出配置的 Emby 媒体库目录，已拒绝",
+					Message:    "目标路径超出配置的媒体库目录，已拒绝",
 				})
 				continue
 			}
@@ -681,7 +681,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 					SourcePath: f,
 					TargetPath: dstFile,
 					Status:     "skipped",
-					Message:    "文件已在目标 Emby 目录中",
+					Message:    "文件已在目标媒体库目录中",
 				})
 				continue
 			}
@@ -702,7 +702,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 					TargetPath: dstFile,
 					Mode:       effMode,
 					Status:     "dry_run",
-					Message:    "演练预览：将归位至目标 Emby 目录",
+					Message:    "演练预览：将归位至目标媒体库目录",
 				})
 				continue
 			}
@@ -749,12 +749,12 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 			_, _ = organizer.TransferSidecarsCached(f, dstFile, sidecarMode, true, sidecarCache)
 
 			var qPath string
-			msg := "已归位至对应 Emby 媒体库目录"
+			msg := "已归位至对应媒体库目录"
 			if containingRoot != "" {
 				if qp, qErr := organizer.QuarantineFile(containingRoot, quarantineSubdir, runID, f); qErr == nil {
 					qPath = qp
 					res.Quarantined++
-					msg = "已归位至 Emby 目录并隔离旧错位文件"
+					msg = "已归位至媒体库目录并隔离旧错位文件"
 				}
 			} else if status == "skipped" {
 				msg = "目标路径已存在相同文件"
@@ -820,7 +820,7 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 					it.Organized = true
 					it.NeedsMove = false
 					it.OrganizeStatus = "organized"
-					it.OrganizeMessage = "已成功归位至 Emby 目录"
+					it.OrganizeMessage = "已成功归位至媒体库目录"
 					if dst != "" && it.TargetPath == "" {
 						it.TargetPath = dst
 					}

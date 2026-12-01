@@ -2365,3 +2365,220 @@ func TestRunAllActivePassCacheMergesAddedFromZeroMaxDownloadingTask(t *testing.T
 		}
 	})
 }
+
+type mockBrushSpaceGuard struct {
+	mu      sync.Mutex
+	openFor map[string]bool
+	checked []string
+}
+
+func (g *mockBrushSpaceGuard) IsMountCircuitOpen(path string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checked = append(g.checked, path)
+	return g.openFor[path]
+}
+
+func TestRunTaskSpaceGuardCircuitOpenPerTaskSavePath(t *testing.T) {
+	cfgMgr, st := setupTestEnv(t)
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.Brush.DefaultSavePath = "/qb-disk1/default"
+		c.QBittorrent.PathMappings = []config.PathMapping{
+			{SavePath: "/qb-disk1", ContainerPath: "/mnt/disk1"},
+			{SavePath: "/qb-disk2", ContainerPath: "/mnt/disk2"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("modify config: %v", err)
+	}
+
+	mt := &mockMTeam{
+		searchItems: []model.MTeamTorrent{
+			{ID: "9001", Title: "FreePack.2026", Size: 5 * bytesPerGB, Free: true, Discount: "FREE"},
+		},
+	}
+	mqb := newMockQB()
+	sg := &mockBrushSpaceGuard{
+		openFor: map[string]bool{
+			"/mnt/disk2/brush-hot": true,
+		},
+	}
+
+	eng := NewEngine(cfgMgr, st, mt, mqb).WithPollWait(0)
+	eng.SetSpaceGuard(sg)
+
+	blockedID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "Blocked-Disk2",
+		SourceType: "mteam_search",
+		State:      "Y",
+		SavePath:   "/qb-disk2/brush-hot",
+		Rule:       model.BrushRule{FreeOnly: true},
+	})
+	if err != nil {
+		t.Fatalf("save blocked task: %v", err)
+	}
+	healthyID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "Healthy-Disk1",
+		SourceType: "mteam_search",
+		State:      "Y",
+		// Empty SavePath falls back to cfg.Brush.DefaultSavePath (/qb-disk1/default -> /mnt/disk1/default).
+		Rule: model.BrushRule{FreeOnly: true},
+	})
+	if err != nil {
+		t.Fatalf("save healthy task: %v", err)
+	}
+
+	// Manual RunTask on blocked per-task mount must abort with ErrSpaceGuardCircuitOpen.
+	resBlocked, err := eng.RunTask(context.Background(), blockedID)
+	if !errors.Is(err, ErrSpaceGuardCircuitOpen) {
+		t.Fatalf("expected ErrSpaceGuardCircuitOpen, got res=%+v err=%v", resBlocked, err)
+	}
+	if resBlocked != nil {
+		t.Fatalf("expected nil RunResult on circuit-open abort, got %+v", resBlocked)
+	}
+	if !strings.Contains(err.Error(), "/mnt/disk2/brush-hot") {
+		t.Fatalf("expected mapped host path in error, got: %v", err)
+	}
+	if len(mqb.addedFiles) != 0 {
+		t.Fatalf("expected 0 torrents submitted when circuit is open, got %d", len(mqb.addedFiles))
+	}
+
+	// RunAllActive must block Disk2 task while still running healthy Disk1 task.
+	results, err := eng.RunAllActive(context.Background())
+	if err != nil {
+		t.Fatalf("RunAllActive: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results from RunAllActive, got %d", len(results))
+	}
+	byID := make(map[int64]RunResult, len(results))
+	for _, r := range results {
+		byID[r.TaskID] = r
+	}
+	if len(byID[blockedID].Errors) == 0 || !strings.Contains(byID[blockedID].Errors[0], ErrSpaceGuardCircuitOpen.Error()) {
+		t.Fatalf("expected blocked task error in RunAllActive, got %+v", byID[blockedID])
+	}
+	if byID[healthyID].Added != 1 || len(byID[healthyID].Errors) != 0 {
+		t.Fatalf("expected healthy task to add 1 torrent, got %+v", byID[healthyID])
+	}
+
+	// Raw fallback when savePath does not match any PathMapping.
+	sg.mu.Lock()
+	sg.openFor["/raw/unmapped/brush"] = true
+	sg.mu.Unlock()
+	rawID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "Blocked-Raw",
+		SourceType: "mteam_search",
+		State:      "Y",
+		SavePath:   "/raw/unmapped/brush",
+		Rule:       model.BrushRule{FreeOnly: true},
+	})
+	if err != nil {
+		t.Fatalf("save raw task: %v", err)
+	}
+	if _, err := eng.RunTask(context.Background(), rawID); !errors.Is(err, ErrSpaceGuardCircuitOpen) {
+		t.Fatalf("expected raw unmapped path circuit open error, got %v", err)
+	}
+}
+
+func TestRunTaskSkipReasons(t *testing.T) {
+	cfgMgr, st := setupTestEnv(t)
+	mt := &mockMTeam{
+		searchItems: []model.MTeamTorrent{
+			{ID: "9101", Title: "Candidate.1", Size: 10 * bytesPerGB, Free: true, Discount: "FREE"},
+		},
+	}
+	mqb := newMockQB()
+	eng := NewEngine(cfgMgr, st, mt, mqb).WithPollWait(0)
+
+	// 1. Seed-only state ("S")
+	seedOnlyID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "SeedOnly",
+		SourceType: "mteam_search",
+		State:      "S",
+	})
+	if err != nil {
+		t.Fatalf("save seed-only task: %v", err)
+	}
+	resS, err := eng.RunTask(context.Background(), seedOnlyID)
+	if err != nil {
+		t.Fatalf("RunTask(S): %v", err)
+	}
+	if resS.SkipReason != "任务当前为仅保种 (S)，不会拉取新种" {
+		t.Fatalf("unexpected SkipReason for state S: %q", resS.SkipReason)
+	}
+
+	// 2. Stopped state ("N")
+	stoppedID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "Stopped",
+		SourceType: "mteam_search",
+		State:      "N",
+	})
+	if err != nil {
+		t.Fatalf("save stopped task: %v", err)
+	}
+	resN, err := eng.RunTask(context.Background(), stoppedID)
+	if err != nil {
+		t.Fatalf("RunTask(N): %v", err)
+	}
+	if resN.SkipReason != "任务已停用 (N)" {
+		t.Fatalf("unexpected SkipReason for state N: %q", resN.SkipReason)
+	}
+
+	// 3. MaxSeedSizeGB reached
+	seedCapID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "SeedCap",
+		SourceType: "mteam_search",
+		State:      "Y",
+		Rule:       model.BrushRule{FreeOnly: true, MaxSeedSizeGB: 20},
+	})
+	if err != nil {
+		t.Fatalf("save seed-cap task: %v", err)
+	}
+	if _, err := st.AddBrushTorrent(&model.BrushTorrent{
+		TaskID: seedCapID,
+		Title:  "AlreadySeeding",
+		Hash:   "h_seed_full",
+		Size:   25 * bytesPerGB,
+	}); err != nil {
+		t.Fatalf("seed active brush torrent: %v", err)
+	}
+	mqb.torrents["h_seed_full"] = model.QBTorrent{
+		Hash:     "h_seed_full",
+		Size:     25 * bytesPerGB,
+		Progress: 1.0,
+		State:    "uploading",
+	}
+	resSeedCap, err := eng.RunTask(context.Background(), seedCapID)
+	if err != nil {
+		t.Fatalf("RunTask(seedCap): %v", err)
+	}
+	if resSeedCap.SkipReason != "已达最大做种体积上限，跳过新增" {
+		t.Fatalf("unexpected SkipReason for seed cap: %q", resSeedCap.SkipReason)
+	}
+
+	// 4. MaxDownloading reached
+	dlCapID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "DLCap",
+		SourceType: "mteam_search",
+		State:      "Y",
+		Rule:       model.BrushRule{FreeOnly: true, MaxDownloading: 1},
+	})
+	if err != nil {
+		t.Fatalf("save dl-cap task: %v", err)
+	}
+	mqb.torrents["h_dl_1"] = model.QBTorrent{
+		Hash:     "h_dl_1",
+		Category: "brush",
+		Tags:     "BRUSH",
+		Progress: 0.3,
+		State:    "downloading",
+	}
+	resDLCap, err := eng.RunTask(context.Background(), dlCapID)
+	if err != nil {
+		t.Fatalf("RunTask(dlCap): %v", err)
+	}
+	if resDLCap.SkipReason != "已达最大同时下载数上限，跳过新增" {
+		t.Fatalf("unexpected SkipReason for max downloading: %q", resDLCap.SkipReason)
+	}
+}

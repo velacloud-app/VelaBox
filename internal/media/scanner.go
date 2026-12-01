@@ -379,6 +379,16 @@ func (s *Service) IndexOrganizedFile(ctx context.Context, rec model.OrganizeReco
 		return err
 	}
 
+	if rawSrc := strings.TrimSpace(rec.SourcePath); rawSrc != "" {
+		src := filepath.Clean(rawSrc)
+		if src != cleanPath && (strings.EqualFold(strings.TrimSpace(rec.TransferMode), "move") || strings.TrimSpace(rec.QuarantinePath) != "") {
+			if _, statErr := os.Stat(src); errors.Is(statErr, os.ErrNotExist) {
+				_, _ = s.store.DeleteMediaFileByPath(src)
+				_, _ = s.store.PruneZeroFileMediaItems()
+			}
+		}
+	}
+
 	s.mirrorCatalogToEmbyItems()
 
 	// Trigger bounded dedup async TMDB/NFO hydration on the canonical Movie or Series item.
@@ -567,13 +577,20 @@ func (c *scanCaches) findLocalArtwork(dirPath, itemType string) (poster, backdro
 	return FindLocalArtwork(dirPath, "", itemType)
 }
 
+func cloneScanStatus(st model.MediaScanStatus) model.MediaScanStatus {
+	if len(st.Warnings) > 0 {
+		st.Warnings = append([]string(nil), st.Warnings...)
+	}
+	return st
+}
+
 // GetScanStatus returns a snapshot of the current or most recent library scan status.
 func (s *Service) GetScanStatus() model.MediaScanStatus {
 	if s == nil {
 		return model.MediaScanStatus{}
 	}
 	s.scanMu.Lock()
-	st := s.scanStatus
+	st := cloneScanStatus(s.scanStatus)
 	s.scanMu.Unlock()
 	return st
 }
@@ -581,9 +598,21 @@ func (s *Service) GetScanStatus() model.MediaScanStatus {
 func (s *Service) updateScanStatus(fn func(*model.MediaScanStatus)) model.MediaScanStatus {
 	s.scanMu.Lock()
 	fn(&s.scanStatus)
-	cp := s.scanStatus
+	cp := cloneScanStatus(s.scanStatus)
 	s.scanMu.Unlock()
 	return cp
+}
+
+func (s *Service) notifyScanComplete() {
+	if s == nil {
+		return
+	}
+	s.scanMu.Lock()
+	fn := s.onScanComplete
+	s.scanMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // StartScanAsync triggers an asynchronous incremental library scan if one is not already running.
@@ -683,6 +712,9 @@ func (s *Service) ScanAllWithOptions(ctx context.Context, hydrate, force bool) (
 }
 
 func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model.MediaScanStatus, error) {
+	s.updateScanStatus(func(cur *model.MediaScanStatus) {
+		cur.Warnings = nil
+	})
 	libs, err := s.SyncConfiguredLibraries()
 	if err != nil {
 		fin := time.Now().UTC()
@@ -693,6 +725,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 			cur.LastError = err.Error()
 			cur.FinishedAt = &fin
 		})
+		s.notifyScanComplete()
 		return st, err
 	}
 
@@ -949,13 +982,19 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 		}
 	}
 
-	if hydrate && ctx.Err() == nil && s.tmdb != nil && strings.TrimSpace(cfg.TMDB.APIKey) != "" {
-		s.updateScanStatus(func(cur *model.MediaScanStatus) {
-			cur.Phase = "hydrating"
-		})
-		hydrated := s.hydratePendingItems(ctx)
-		if ctx.Err() == nil && hydrated > 0 {
-			_ = s.store.SyncTMDBCollections()
+	if hydrate && ctx.Err() == nil {
+		if strings.TrimSpace(cfg.TMDB.APIKey) == "" {
+			s.updateScanStatus(func(cur *model.MediaScanStatus) {
+				cur.Warnings = append(cur.Warnings, "未配置 TMDB API Key，已跳过元数据刮削（请前往「系统配置 → TMDB 与外部兼容」配置）")
+			})
+		} else if s.tmdb != nil {
+			s.updateScanStatus(func(cur *model.MediaScanStatus) {
+				cur.Phase = "hydrating"
+			})
+			hydrated := s.hydratePendingItems(ctx)
+			if ctx.Err() == nil && hydrated > 0 {
+				_ = s.store.SyncTMDBCollections()
+			}
 		}
 	}
 
@@ -973,6 +1012,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 		cur.Phase = finalPhase
 		cur.FinishedAt = &fin
 	})
+	s.notifyScanComplete()
 	return st, firstErr
 }
 
@@ -1470,15 +1510,22 @@ func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath str
 
 func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi os.FileInfo, id scannedIdentity) (*model.MediaItem, bool, error) {
 	fileDir := filepath.Dir(cleanPath)
+	fileName := filepath.Base(cleanPath)
+	fileStem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
+
 	var existing *model.MediaItem
 	if found, err := s.store.GetMediaFileByPath(cleanPath); err == nil && found != nil {
-		if it, iErr := s.store.GetMediaItem(found.ItemID, "default"); iErr == nil {
+		if it, iErr := s.store.GetMediaItem(found.ItemID, "default"); iErr == nil && it.ItemType == "video" && it.LibraryID == lib.ID {
 			existing = it
 		}
 	}
+
+	// Never collapse sibling video files in the same education folder via title/year lookup;
+	// key each standalone video strictly by its exact file path or (library, dir_path, file_stem).
+	itemID := "vid_" + shortHash(lib.ID+"|"+fileDir+"|"+fileStem)
 	if existing == nil {
-		if found, err := s.store.FindMediaItemByTitleYear(lib.ID, "video", id.title, id.year); err == nil && found.DirPath == fileDir {
-			existing = found
+		if it, iErr := s.store.GetMediaItem(itemID, "default"); iErr == nil && it.ItemType == "video" && it.LibraryID == lib.ID {
+			existing = it
 		}
 	}
 
@@ -1487,11 +1534,12 @@ func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi o
 	if existing != nil {
 		item = *existing
 	} else {
+		title := firstNonEmpty(strings.TrimSpace(id.title), fileStem)
 		item = model.MediaItem{
-			ID:        "vid_" + shortHash(lib.ID+"|"+fileDir+"|"+ai.NormalizeTitle(id.title)),
+			ID:        itemID,
 			LibraryID: lib.ID,
 			ItemType:  "video",
-			Title:     id.title,
+			Title:     title,
 			Year:      id.year,
 			DirPath:   fileDir,
 			AddedAt:   fi.ModTime().UTC(),
@@ -1501,7 +1549,7 @@ func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi o
 	item.LibraryID = lib.ID
 	item.ItemType = "video"
 	if item.Title == "" {
-		item.Title = id.title
+		item.Title = firstNonEmpty(strings.TrimSpace(id.title), fileStem)
 	}
 	if item.DirPath == "" {
 		item.DirPath = fileDir

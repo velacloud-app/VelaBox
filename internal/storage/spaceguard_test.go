@@ -1906,3 +1906,47 @@ func TestRecentQuarantineSkipsHardlinksUnderCriticalPressure(t *testing.T) {
 		t.Fatalf("expected skipped_hardlink for recent quarantine file, got %+v", rep.Items)
 	}
 }
+
+func TestStatusReflectsDryRunConfig(t *testing.T) {
+	base := t.TempDir()
+	movies := filepath.Join(base, "movies")
+	if err := os.MkdirAll(movies, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := newTestConfigManager(t, func(c *config.Config) {
+		c.Server.DataDir = filepath.Join(base, "data")
+		c.Organizer.MoviePath = movies
+		c.StorageGuard.Enabled = true
+		c.StorageGuard.DryRun = false
+		c.StorageGuard.WatchPaths = []string{movies}
+	})
+
+	g := NewSpaceGuard(mgr, nil, nil, nil)
+	g.SetStatFSFunc(func(path string) (FSUsage, error) {
+		return FSUsage{TotalBytes: 1000, UsedBytes: 500, FreeBytes: 500, UsedPercent: 50.0, DeviceID: 4201}, nil
+	})
+
+	if st := g.Status(context.Background()); st.DryRun {
+		t.Fatalf("expected initial Status().DryRun == false, got true")
+	}
+
+	if _, err := mgr.Modify(func(c *config.Config) error {
+		c.StorageGuard.DryRun = true
+		return nil
+	}); err != nil {
+		t.Fatalf("enable DryRun: %v", err)
+	}
+	if st := g.Status(context.Background()); !st.DryRun {
+		t.Fatalf("expected Status().DryRun == true after config update, got false")
+	}
+
+	if _, err := mgr.Modify(func(c *config.Config) error {
+		c.StorageGuard.DryRun = false
+		return nil
+	}); err != nil {
+		t.Fatalf("disable DryRun: %v", err)
+	}
+	if st := g.Status(context.Background()); st.DryRun {
+		t.Fatalf("expected Status().DryRun == false after disabling DryRun, got true")
+	}
+}

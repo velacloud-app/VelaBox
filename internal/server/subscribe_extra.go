@@ -93,6 +93,7 @@ func (s *Server) handleSubDownloadTorrents(w http.ResponseWriter, r *http.Reques
 	}
 	var req struct {
 		Torrents []model.MTeamTorrent `json:"torrents"`
+		Season   int                  `json:"season,omitempty"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid download selection payload: %v", err))
@@ -106,10 +107,23 @@ func (s *Server) handleSubDownloadTorrents(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "at most 50 torrents may be submitted at once")
 		return
 	}
-	res, err := interactive.DownloadSelected(r.Context(), id, req.Torrents)
+	var res *model.SubDownloadSelectionResult
+	if req.Season > 0 {
+		if seasonSvc, ok := s.deps.Subscribe.(SubscribeInteractiveSeasonService); ok {
+			res, err = seasonSvc.DownloadSelectedForSeason(r.Context(), id, req.Torrents, req.Season)
+		} else {
+			res, err = interactive.DownloadSelected(r.Context(), id, req.Torrents)
+		}
+	} else {
+		res, err = interactive.DownloadSelected(r.Context(), id, req.Torrents)
+	}
 	if err != nil {
 		if isNotFoundError(err) {
 			writeError(w, http.StatusNotFound, fmt.Sprintf("subscription %d not found: %v", id, err))
+			return
+		}
+		if isSpaceGuardCircuitOpenError(err) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("磁盘空间熔断保护已触发，无法提交下载: %v", err))
 			return
 		}
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("download selected torrents failed: %v", err))
@@ -162,7 +176,7 @@ func (s *Server) handlePosterProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	data, ct, etag, err := resolver.ProxyAllowedPoster(r.Context(), rawURL)
 	if err != nil || len(data) == 0 {
-		if strings.Contains(strings.ToLower(err.Error()), "not allowed") {
+		if err != nil && strings.Contains(strings.ToLower(err.Error()), "not allowed") {
 			http.Error(w, "poster host not allowed", http.StatusForbidden)
 			return
 		}

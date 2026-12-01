@@ -2117,3 +2117,165 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 		t.Fatalf("expected incomplete recalculated progress after restoring skipped file, got %v", fracTask.Progress)
 	}
 }
+
+type mockDownloadSpaceGuard struct {
+	mu      sync.Mutex
+	openFor map[string]bool
+	checked []string
+}
+
+func (g *mockDownloadSpaceGuard) IsMountCircuitOpen(path string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checked = append(g.checked, path)
+	return g.openFor[path]
+}
+
+func TestSubmitBlockedBySpaceGuardCircuitOpen(t *testing.T) {
+	fqb := newFakeQBServer(t)
+	cfgMgr, _, mgr := newTestEnv(t, fqb)
+	ctx := context.Background()
+
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.QBittorrent.PathMappings = []config.PathMapping{
+			{SavePath: "/downloads", ContainerPath: "/mnt/nas/downloads"},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("modify config: %v", err)
+	}
+
+	sg := &mockDownloadSpaceGuard{
+		openFor: map[string]bool{
+			"/mnt/nas/downloads/brush":  true,
+			"/mnt/nas/downloads/movies": true,
+			"/raw/full":                 true,
+		},
+	}
+	mgr.SetSpaceGuard(sg)
+
+	// 1. Brush URL submission targeting circuit-open mapped mount is blocked before hitting qB.
+	_, err := mgr.Submit(ctx, SubmitRequest{
+		URL:     "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Title:   "BrushHot",
+		IsBrush: true,
+	})
+	if !errors.Is(err, ErrSpaceGuardCircuitOpen) {
+		t.Fatalf("expected ErrSpaceGuardCircuitOpen for brush URL, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "/mnt/nas/downloads/brush") {
+		t.Fatalf("expected mapped host path in error, got %v", err)
+	}
+
+	// 2. Non-brush torrent bytes submission targeting circuit-open mapped mount is also blocked.
+	_, err = mgr.Submit(ctx, SubmitRequest{
+		Filename:    "movie.torrent",
+		TorrentData: []byte("d8:announce10:http://pt/e"),
+		MediaType:   model.MediaTypeMovie,
+		Title:       "MovieHot",
+	})
+	if !errors.Is(err, ErrSpaceGuardCircuitOpen) {
+		t.Fatalf("expected ErrSpaceGuardCircuitOpen for movie torrent bytes, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "/mnt/nas/downloads/movies") {
+		t.Fatalf("expected mapped movies path in error, got %v", err)
+	}
+
+	// 3. Unmapped OverrideSavePath falls back to raw path and blocks when circuit is open.
+	_, err = mgr.Submit(ctx, SubmitRequest{
+		URL:              "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Title:            "RawFull",
+		OverrideSavePath: "/raw/full",
+	})
+	if !errors.Is(err, ErrSpaceGuardCircuitOpen) {
+		t.Fatalf("expected ErrSpaceGuardCircuitOpen for unmapped override path, got %v", err)
+	}
+
+	fqb.mu.Lock()
+	blockedCalls := fqb.addCalls
+	fqb.mu.Unlock()
+	if blockedCalls != 0 {
+		t.Fatalf("expected 0 qB add calls while circuit open, got %d", blockedCalls)
+	}
+
+	// 4. Submission targeting a healthy mount (/downloads/tv -> /mnt/nas/downloads/tv) succeeds.
+	task, err := mgr.Submit(ctx, SubmitRequest{
+		URL:       "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+		MediaType: model.MediaTypeTV,
+		Title:     "HealthyShow",
+	})
+	if err != nil {
+		t.Fatalf("expected healthy mount submission to succeed, got %v", err)
+	}
+	if task == nil || task.SavePath != "/downloads/tv" {
+		t.Fatalf("unexpected healthy task: %+v", task)
+	}
+}
+
+func TestRunAutoRemoveDisabledFlagAndMessage(t *testing.T) {
+	fqb := newFakeQBServer(t)
+	cfgMgr, _, mgr := newTestEnv(t, fqb)
+	ctx := context.Background()
+
+	wantMsg := "自动删种未启用或未配置规则，请前往「系统配置 → 刷流与删种」开启"
+
+	// 1. Default config has AutoRemove.Enabled == false.
+	res1, err := mgr.RunAutoRemove(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoRemove disabled: %v", err)
+	}
+	if !res1.Disabled || res1.Message != wantMsg {
+		t.Fatalf("expected Disabled=true with guidance message, got %+v", res1)
+	}
+
+	// 2. Enabled=true but empty Rules -> still Disabled=true with message.
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.AutoRemove.Enabled = true
+		c.AutoRemove.Rules = nil
+		return nil
+	}); err != nil {
+		t.Fatalf("modify config: %v", err)
+	}
+	res2, err := mgr.RunAutoRemove(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoRemove empty rules: %v", err)
+	}
+	if !res2.Disabled || res2.Message != wantMsg {
+		t.Fatalf("expected Disabled=true for empty rules, got %+v", res2)
+	}
+
+	// 3. Enabled=true with only disabled rule -> Disabled=true with message.
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.AutoRemove.Enabled = true
+		c.AutoRemove.Rules = []config.AutoRemoveRule{
+			{Name: "off-rule", Enabled: false, MinRatio: 1.0},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("modify config: %v", err)
+	}
+	res3, err := mgr.RunAutoRemove(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoRemove all-off rules: %v", err)
+	}
+	if !res3.Disabled || res3.Message != wantMsg {
+		t.Fatalf("expected Disabled=true when all rules disabled, got %+v", res3)
+	}
+
+	// 4. Enabled=true with active rule -> Disabled=false and empty Message.
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.AutoRemove.Rules = []config.AutoRemoveRule{
+			{Name: "active-rule", Enabled: true, MinRatio: 2.0},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("modify config: %v", err)
+	}
+	res4, err := mgr.RunAutoRemove(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoRemove active rule: %v", err)
+	}
+	if res4.Disabled || res4.Message != "" {
+		t.Fatalf("expected Disabled=false and empty Message when active rule exists, got %+v", res4)
+	}
+}

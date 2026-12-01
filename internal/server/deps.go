@@ -105,6 +105,12 @@ type MTeamSearchWithSizeService interface {
 	SearchWithSize(ctx context.Context, keyword string, categories []string, page, pageSize int) ([]model.MTeamTorrent, int, error)
 }
 
+// MTeamCustomTester is an optional MTeamService extension allowing connection testing
+// with unsaved domain, API key, and proxy overrides before persisting configuration.
+type MTeamCustomTester interface {
+	TestWithOverride(ctx context.Context, domain, apiKey, proxy string) (bool, string, error)
+}
+
 type BrushPagedService interface {
 	ListTorrentsDetailedPaged(ctx context.Context, taskID int64, status string, limit, offset int) ([]model.BrushTorrent, int, error)
 }
@@ -121,6 +127,12 @@ type SubscribePagedService interface {
 type SubscribeInteractiveService interface {
 	PreviewSearch(ctx context.Context, subID int64, opts subscribe.PreviewSearchOptions) (*model.SubSearchPreviewResult, error)
 	DownloadSelected(ctx context.Context, subID int64, torrents []model.MTeamTorrent) (*model.SubDownloadSelectionResult, error)
+}
+
+// SubscribeInteractiveSeasonService is an optional SubscribeService extension supporting
+// season-scoped downloads of user-selected M-Team torrents.
+type SubscribeInteractiveSeasonService interface {
+	DownloadSelectedForSeason(ctx context.Context, subID int64, torrents []model.MTeamTorrent, seasonOverride int) (*model.SubDownloadSelectionResult, error)
 }
 
 type SubscribeDetailService interface {
@@ -271,6 +283,12 @@ type MediaService interface {
 	ServeSubtitleRaw(w http.ResponseWriter, r *http.Request, subID string)
 	ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, kind, size string)
 	ServeM3UPlaylist(w http.ResponseWriter, r *http.Request, itemID, fileID, baseURL, profileID string)
+}
+
+// MediaCapabilitiesRefresher is an optional MediaService extension that forces
+// re-probing FFmpeg, FFprobe, and hardware acceleration devices on demand.
+type MediaCapabilitiesRefresher interface {
+	RefreshCapabilities() model.MediaCapabilities
 }
 
 // MediaSubtitleStreamTokenVerifier is an optional MediaService extension allowing subtitle

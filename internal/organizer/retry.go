@@ -3,6 +3,8 @@ package organizer
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -22,9 +24,10 @@ type RetryRequest struct {
 	TorrentHash   string   `json:"torrent_hash,omitempty"`
 	TorrentHashes []string `json:"torrent_hashes,omitempty"`
 	SourcePath    string   `json:"source_path,omitempty"`
-	SourceType    string   `json:"source_type,omitempty"` // "", "qb", "dir_sync"
+	SourceType    string   `json:"source_type,omitempty"` // "", "qb", "dir_sync", "ai_calibrate"
 	AllFailed     bool     `json:"all_failed,omitempty"`
 	RunNow        *bool    `json:"run_now,omitempty"` // defaults to true when nil
+	DryRun        bool     `json:"dry_run,omitempty"`
 }
 
 // RetryResult summarizes reset counts and optional immediate organize run results.
@@ -268,9 +271,24 @@ func (s *Service) RetryFailed(ctx context.Context, req RetryRequest) (*RetryResu
 		return nil, errors.New("organizer: torrent_hash, source_path, or all_failed=true is required")
 	}
 
+	if !req.AllFailed && sourceType == "" && (len(hashes) > 0 || sourcePath != "") {
+		firstHash := ""
+		if len(hashes) > 0 {
+			firstHash = hashes[0]
+		}
+		if inferred, err := s.st.FindLatestFailedOrganizeSourceType(firstHash, sourcePath); err == nil && inferred != "" {
+			sourceType = inferred
+		}
+	}
+
+	if sourceType == "education_organize" || sourceType == "emby_unrecognized" {
+		return nil, errors.New("该记录来源于教育整理或未识别归位，请前往对应子标签页重新执行")
+	}
+
 	res := &RetryResult{}
 	runQB := false
 	runDirs := false
+	runAI := false
 
 	if req.AllFailed {
 		if sourceType == "" || sourceType == "qb" {
@@ -293,6 +311,13 @@ func (s *Service) RetryFailed(ctx context.Context, req RetryRequest) (*RetryResu
 			if n, err := s.st.DeleteAllOrganizeFailures(""); err == nil {
 				res.ResetFiles += int(n)
 			}
+		} else if sourceType == "ai_calibrate" {
+			n, err := s.st.DeleteAllOrganizeFailures("ai_calibrate")
+			if err != nil {
+				return nil, err
+			}
+			res.ResetFiles += int(n)
+			runAI = true
 		} else if sourceType != "qb" && sourceType != "dir_sync" {
 			n, err := s.st.DeleteAllOrganizeFailures(sourceType)
 			if err != nil {
@@ -316,9 +341,12 @@ func (s *Service) RetryFailed(ctx context.Context, req RetryRequest) (*RetryResu
 			}
 			res.ResetFiles++
 			if len(hashes) == 0 {
-				if sourceType == "qb" {
+				switch sourceType {
+				case "qb":
 					runQB = true
-				} else {
+				case "ai_calibrate":
+					runAI = true
+				default:
 					runDirs = true
 				}
 			}
@@ -330,7 +358,8 @@ func (s *Service) RetryFailed(ctx context.Context, req RetryRequest) (*RetryResu
 		runNow = *req.RunNow
 	}
 	if runNow {
-		dryRun := s.getConfig().Organizer.DryRun
+		cfg := s.getConfig()
+		dryRun := req.DryRun || cfg.Organizer.DryRun
 		if runQB {
 			summary, err := s.SyncCompletedDownloads(ctx, dryRun)
 			if err != nil {
@@ -340,6 +369,21 @@ func (s *Service) RetryFailed(ctx context.Context, req RetryRequest) (*RetryResu
 		}
 		if runDirs {
 			summary, err := s.SyncDirectories(ctx, "", dryRun)
+			if err != nil {
+				return res, err
+			}
+			res.DirSummary = summary
+		}
+		if runAI {
+			targetDir := ""
+			if sourcePath != "" {
+				parentDir := filepath.Dir(sourcePath)
+				if fi, sErr := os.Stat(parentDir); sErr == nil && fi.IsDir() &&
+					isAllowedTargetDir(parentDir, allowedAIOrganizeRoots(cfg.Organizer)) {
+					targetDir = parentDir
+				}
+			}
+			summary, err := s.RunAIOrganize(ctx, targetDir, dryRun)
 			if err != nil {
 				return res, err
 			}
@@ -376,7 +420,7 @@ func (s *Service) IgnoreFailed(ctx context.Context, req IgnoreRequest) error {
 			sourceType = "dir_sync"
 		}
 		now := s.now()
-		return s.st.UpsertOrganizeFailuresBatch([]*model.OrganizeFailure{{
+		if err := s.st.UpsertOrganizeFailuresBatch([]*model.OrganizeFailure{{
 			SourcePath:   sourcePath,
 			SourceType:   sourceType,
 			Status:       "ignored",
@@ -384,7 +428,12 @@ func (s *Service) IgnoreFailed(ctx context.Context, req IgnoreRequest) error {
 			Attempts:     MaxOrganizeAutoRetries,
 			Permanent:    true,
 			LastFailedAt: now,
-		}})
+		}}); err != nil {
+			return err
+		}
+	}
+	if _, err := s.st.MarkOrganizeRecordsIgnored(hash, sourcePath); err != nil {
+		return err
 	}
 	return nil
 }

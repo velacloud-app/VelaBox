@@ -20,11 +20,16 @@ const envAllowWebSelfUpdate = "VELABOX_ALLOW_WEB_SELF_UPDATE"
 // UpdateActiveTasksSummary reports live backend background tasks so Web UI confirmation
 // never relies on stale unloaded client-side arrays.
 type UpdateActiveTasksSummary struct {
-	Organizing  int `json:"organizing"`
-	Brushing    int `json:"brushing"`
-	Downloading int `json:"downloading"`
-	Auditing    int `json:"auditing"`
-	Total       int `json:"total"`
+	Organizing   int      `json:"organizing"`
+	Brushing     int      `json:"brushing"`
+	Downloading  int      `json:"downloading"`
+	Auditing     int      `json:"auditing"`
+	MediaScan    int      `json:"media_scan,omitempty"`
+	Transcoding  int      `json:"transcoding,omitempty"`
+	Streaming    int      `json:"streaming,omitempty"`
+	StorageGuard int      `json:"storage_guard,omitempty"`
+	Details      []string `json:"details,omitempty"`
+	Total        int      `json:"total"`
 }
 
 type systemUpdateStatusResponse struct {
@@ -118,7 +123,34 @@ func (s *Server) collectUpdateActiveTasks() UpdateActiveTasksSummary {
 		}
 	}
 
-	summary.Total = summary.Organizing + summary.Brushing + summary.Downloading + summary.Auditing
+	if s.deps.Media != nil {
+		if s.deps.Media.GetScanStatus().Running {
+			summary.MediaScan = 1
+			summary.Details = append(summary.Details, "媒体库扫描进行中")
+		}
+		caps := s.deps.Media.Capabilities()
+		if caps.ActiveTranscodes > 0 {
+			summary.Transcoding = caps.ActiveTranscodes
+			summary.Details = append(summary.Details, "内置影院转码会话进行中")
+		}
+		if caps.ActiveStreams > 0 {
+			summary.Streaming = caps.ActiveStreams
+			summary.Details = append(summary.Details, "内置影院视频播放进行中")
+		}
+	}
+
+	if s.deps.StorageGuard != nil {
+		sgCtx, sgCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		sgStatus := s.deps.StorageGuard.Status(sgCtx)
+		sgCancel()
+		if sgStatus.Running {
+			summary.StorageGuard = 1
+			summary.Details = append(summary.Details, "磁盘空间守卫清理进行中")
+		}
+	}
+
+	summary.Total = summary.Organizing + summary.Brushing + summary.Downloading + summary.Auditing +
+		summary.MediaScan + summary.Transcoding + summary.Streaming + summary.StorageGuard
 	return summary
 }
 

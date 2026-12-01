@@ -81,7 +81,7 @@ func mapMediaTypeToEmbyCollection(mediaType string) string {
 	}
 }
 
-// ListCatalogItems returns all local movies and series (with SxxExx episode codes) mapped to EmbyItem.
+// ListCatalogItems returns all local movies, series (with SxxExx episode codes), and standalone videos mapped to EmbyItem.
 func (c *LocalCatalog) ListCatalogItems() ([]model.EmbyItem, error) {
 	if c == nil || c.svc == nil || c.svc.store == nil {
 		return nil, errors.New("local catalog service unavailable")

@@ -330,6 +330,7 @@ func TestSyncCompletedDownloadsAndSubReconcile(t *testing.T) {
 	}
 	cfg := mgr.Get()
 	cfg.Server.DataDir = dataDir
+	cfg.Emby.Enabled = true
 	cfg.Emby.AutoRefresh = true
 	cfg.AI.Enabled = true
 	cfg.AI.APIURL = aiSrv.URL
@@ -478,6 +479,7 @@ func TestSyncDirectoriesScheduledAndIdempotent(t *testing.T) {
 	}
 	cfg := mgr.Get()
 	cfg.Server.DataDir = dataDir
+	cfg.Emby.Enabled = true
 	cfg.Emby.AutoRefresh = true
 	cfg.Organizer.MoviePath = movieRoot
 	cfg.Organizer.TVPath = tvRoot
@@ -561,6 +563,7 @@ func TestRunAIOrganizeBackupRetentionQuarantineAndAbortOnBackupFailure(t *testin
 	}
 	cfg := mgr.Get()
 	cfg.Server.DataDir = dataDir
+	cfg.Emby.Enabled = true
 	cfg.Emby.AutoRefresh = true
 	cfg.AI.Enabled = true
 	cfg.AI.APIURL = aiSrv.URL

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +22,17 @@ import (
 	"velabox/internal/store"
 )
 
+// SpaceGuardChecker reports whether the disk space guard circuit breaker is open for a path.
+type SpaceGuardChecker interface {
+	IsMountCircuitOpen(path string) bool
+}
+
 // ErrTorrentProtected is returned when attempting to delete a protected torrent without force=true.
 var ErrTorrentProtected = errors.New("torrent is protected from deletion")
+
+// ErrSpaceGuardCircuitOpen is returned when submitting a download is blocked because
+// its target mount has tripped the disk space guard circuit breaker.
+var ErrSpaceGuardCircuitOpen = errors.New("磁盘空间超过安全阈值且熔断保护已开启，已阻止提交下载任务")
 
 // QBClient defines the minimal qBittorrent operations required by Manager.
 // *qb.Client implements this interface directly.
@@ -90,6 +100,8 @@ type AutoRemoveDetail struct {
 
 // AutoRemoveResult summarizes an auto-remove pass across configured rules.
 type AutoRemoveResult struct {
+	Disabled         bool               `json:"disabled,omitempty"`
+	Message          string             `json:"message,omitempty"`
 	Checked          int                `json:"checked"`
 	Deleted          int                `json:"deleted"`
 	SkippedProtected int                `json:"skipped_protected"`
@@ -155,6 +167,43 @@ type Manager struct {
 	cachedVer     string
 	cachedVerHost string
 	cachedVerAt   time.Time
+
+	spaceGuardMu sync.RWMutex
+	spaceGuard   SpaceGuardChecker
+}
+
+// SetSpaceGuard registers an optional disk space guard checked before submitting downloads.
+func (m *Manager) SetSpaceGuard(sg SpaceGuardChecker) {
+	if m == nil {
+		return
+	}
+	m.spaceGuardMu.Lock()
+	m.spaceGuard = sg
+	m.spaceGuardMu.Unlock()
+}
+
+func (m *Manager) getSpaceGuard() SpaceGuardChecker {
+	if m == nil {
+		return nil
+	}
+	m.spaceGuardMu.RLock()
+	sg := m.spaceGuard
+	m.spaceGuardMu.RUnlock()
+	return sg
+}
+
+func (m *Manager) resolveSpaceGuardPath(savePath string) string {
+	raw := strings.TrimSpace(savePath)
+	if raw == "" {
+		return ""
+	}
+	cfg := m.configSnapshot()
+	if len(cfg.QBittorrent.PathMappings) > 0 {
+		if mapped, err := qb.MapToContainerPath(raw, cfg.QBittorrent.PathMappings); err == nil && strings.TrimSpace(mapped) != "" {
+			return filepath.FromSlash(mapped)
+		}
+	}
+	return raw
 }
 
 // NewManager creates a download Manager backed by cfgMgr, store, and a *qb.Client.
@@ -256,6 +305,12 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 	category := firstNonEmpty(req.OverrideCategory, plan.Category)
 	tags := firstNonEmpty(req.OverrideTags, plan.Tags)
 	paused := plan.Paused || req.Paused
+
+	if sg := m.getSpaceGuard(); sg != nil {
+		if localPath := m.resolveSpaceGuardPath(savePath); localPath != "" && sg.IsMountCircuitOpen(localPath) {
+			return nil, fmt.Errorf("%w (目录: %s)", ErrSpaceGuardCircuitOpen, localPath)
+		}
+	}
 
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
@@ -932,11 +987,15 @@ func (m *Manager) RunAutoRemove(ctx context.Context) (*AutoRemoveResult, error) 
 
 	cfg := m.configSnapshot()
 	if !cfg.AutoRemove.Enabled || len(cfg.AutoRemove.Rules) == 0 {
+		res.Disabled = true
+		res.Message = "自动删种未启用或未配置规则，请前往「系统配置 → 刷流与删种」开启"
 		return res, nil
 	}
 
 	rules, needProtection, needTags := compileAutoRemoveRules(cfg.AutoRemove.Rules)
 	if len(rules) == 0 {
+		res.Disabled = true
+		res.Message = "自动删种未启用或未配置规则，请前往「系统配置 → 刷流与删种」开启"
 		return res, nil
 	}
 

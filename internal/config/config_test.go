@@ -22,6 +22,12 @@ func TestConfigLoadUpdatePersist(t *testing.T) {
 	if cfg.Server.Port != 3000 || cfg.Organizer.BackupRetainCount != 3 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	if cfg.Emby.Enabled {
+		t.Fatalf("expected Default().Emby.Enabled == false (Emby-free by default), got true")
+	}
+	if !cfg.Media.Enabled {
+		t.Fatalf("expected Default().Media.Enabled == true, got false")
+	}
 	cfg.Server.Port = 8088
 	cfg.MTeam.APIKey = "test-key"
 	if err := mgr.Update(cfg); err != nil {

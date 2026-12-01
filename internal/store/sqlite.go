@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
@@ -2878,6 +2880,229 @@ func (s *Store) queryEmbyItems(q string, args ...any) ([]model.EmbyItem, error) 
 	return list, rows.Err()
 }
 
+// FindEmbyItemForSubscription finds a matching catalog entry in emby_items for a subscription
+// without any artificial row limit:
+//  1. Exact indexed lookup by tmdb_id (and item_type when non-empty).
+//  2. Case-insensitive SQL lookup by name/original_title, followed by an uncapped normalized
+//     title/original_title scan (with ±1 year tolerance when year > 0).
+//
+// Returns (nil, nil) when no matching item exists.
+func (s *Store) FindEmbyItemForSubscription(itemType, tmdbID, title, origTitle string, year int) (*model.EmbyItem, error) {
+	normType := normalizeEmbyTypeFilter(itemType)
+	tmdbID = strings.TrimSpace(tmdbID)
+	title = strings.TrimSpace(title)
+	origTitle = strings.TrimSpace(origTitle)
+
+	const selectCols = `SELECT id, name, original_title, item_type, year, tmdb_id, imdb_id, path, library_name, episodes_json, tags_json, genres_json, status, updated_at FROM emby_items`
+
+	// Step 1: Direct indexed lookup by tmdb_id.
+	if tmdbID != "" {
+		q := selectCols + ` WHERE tmdb_id=?`
+		args := []any{tmdbID}
+		if normType != "" {
+			q += ` AND item_type=?`
+			args = append(args, normType)
+		}
+		q += ` ORDER BY updated_at DESC, id ASC LIMIT 1`
+		list, err := s.queryEmbyItems(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		if len(list) > 0 {
+			it := list[0]
+			return &it, nil
+		}
+	}
+
+	if title == "" && origTitle == "" {
+		return nil, nil
+	}
+
+	normTitle := normalizeStoreTitle(title)
+	normOrig := normalizeStoreTitle(origTitle)
+
+	// Step 2a: Direct case-insensitive SQL match on name / original_title.
+	var whereParts []string
+	var args []any
+	if normType != "" {
+		whereParts = append(whereParts, `item_type=?`)
+		args = append(args, normType)
+	}
+	var nameConds []string
+	if title != "" {
+		nameConds = append(nameConds, `LOWER(name)=LOWER(?)`, `LOWER(original_title)=LOWER(?)`)
+		args = append(args, title, title)
+	}
+	if origTitle != "" && !strings.EqualFold(origTitle, title) {
+		nameConds = append(nameConds, `LOWER(name)=LOWER(?)`, `LOWER(original_title)=LOWER(?)`)
+		args = append(args, origTitle, origTitle)
+	}
+	whereParts = append(whereParts, "("+strings.Join(nameConds, " OR ")+")")
+	directQ := selectCols + ` WHERE ` + strings.Join(whereParts, " AND ") + ` ORDER BY name ASC, id ASC`
+	candidates, err := s.queryEmbyItems(directQ, args...)
+	if err != nil {
+		return nil, err
+	}
+	var bestDirect *model.EmbyItem
+	bestDirectRank := 1 << 30
+	for i := range candidates {
+		it := &candidates[i]
+		rank, ok := scoreEmbySubMatch(it.Name, it.OrigTitle, it.Year, it.TMDBID, tmdbID, title, origTitle, normTitle, normOrig, year)
+		if ok && rank < bestDirectRank {
+			bestDirectRank = rank
+			cp := *it
+			bestDirect = &cp
+			if rank == 0 {
+				return bestDirect, nil
+			}
+		}
+	}
+	if bestDirect != nil {
+		return bestDirect, nil
+	}
+
+	// Step 2b: Uncapped lightweight scan of matching item_type rows for normalized title/original_title match.
+	scanQ := `SELECT id, name, original_title, year, tmdb_id FROM emby_items`
+	var scanArgs []any
+	if normType != "" {
+		scanQ += ` WHERE item_type=?`
+		scanArgs = append(scanArgs, normType)
+	}
+	scanQ += ` ORDER BY name ASC, id ASC`
+	rows, err := s.readDB.Query(scanQ, scanArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	bestID := ""
+	bestRank := 1 << 30
+	for rows.Next() {
+		var id, name, itOrig, itYear, itTMDB string
+		if err := rows.Scan(&id, &name, &itOrig, &itYear, &itTMDB); err != nil {
+			return nil, err
+		}
+		rank, ok := scoreEmbySubMatch(name, itOrig, itYear, itTMDB, tmdbID, title, origTitle, normTitle, normOrig, year)
+		if ok && rank < bestRank {
+			bestRank = rank
+			bestID = id
+			if rank == 0 {
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if bestID == "" {
+		return nil, nil
+	}
+	found, err := s.queryEmbyItems(selectCols+` WHERE id=? LIMIT 1`, bestID)
+	if err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	it := found[0]
+	return &it, nil
+}
+
+func normalizeEmbyTypeFilter(itemType string) string {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "":
+		return ""
+	case "movie":
+		return "Movie"
+	case "series", "tv", "anime":
+		return "Series"
+	case "video":
+		return "Video"
+	default:
+		return strings.TrimSpace(itemType)
+	}
+}
+
+func normalizeStoreTitle(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
+}
+
+func parseEmbyItemYear(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(raw[:4])
+	if err != nil || y < 1800 || y > 2200 {
+		return 0
+	}
+	return y
+}
+
+func scoreEmbySubMatch(
+	name, itemOrig, itemYearStr, itemTMDB string,
+	queryTMDB, rawTitle, rawOrig, normTitle, normOrig string,
+	queryYear int,
+) (int, bool) {
+	itemTMDB = strings.TrimSpace(itemTMDB)
+	if queryTMDB != "" && itemTMDB != "" && itemTMDB != queryTMDB {
+		return 0, false
+	}
+
+	normName := normalizeStoreTitle(name)
+	normItemOrig := normalizeStoreTitle(itemOrig)
+
+	titleMatched := (normTitle != "" && (normName == normTitle || normItemOrig == normTitle)) ||
+		(rawTitle != "" && (strings.EqualFold(strings.TrimSpace(name), rawTitle) || strings.EqualFold(strings.TrimSpace(itemOrig), rawTitle)))
+	origMatched := !titleMatched &&
+		((normOrig != "" && (normName == normOrig || normItemOrig == normOrig)) ||
+			(rawOrig != "" && (strings.EqualFold(strings.TrimSpace(name), rawOrig) || strings.EqualFold(strings.TrimSpace(itemOrig), rawOrig))))
+
+	if !titleMatched && !origMatched {
+		return 0, false
+	}
+
+	yearRank := 0
+	if queryYear > 0 {
+		itYear := parseEmbyItemYear(itemYearStr)
+		switch {
+		case itYear == queryYear:
+			yearRank = 0
+		case itYear > 0:
+			diff := itYear - queryYear
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 1 {
+				return 0, false
+			}
+			yearRank = 1
+		default:
+			yearRank = 2
+		}
+	}
+
+	rank := yearRank * 2
+	if origMatched {
+		rank++
+	}
+	return rank, true
+}
+
 // --- Emby Audit Reports ---
 
 func (s *Store) SaveEmbyAuditReport(report *model.EmbyAuditReport) error {
@@ -3017,6 +3242,84 @@ func (s *Store) AddOrganizeRecord(rec *model.OrganizeRecord) (int64, error) {
 	id, err := res.LastInsertId()
 	rec.ID = id
 	return id, err
+}
+
+// MarkOrganizeRecordsIgnored marks matching failed/unknown organize_records rows as 'ignored'
+// and appends "已手动忽略" to their message so audit/history views immediately reflect user dismissal.
+func (s *Store) MarkOrganizeRecordsIgnored(torrentHash, sourcePath string) (int64, error) {
+	hash := strings.ToLower(strings.TrimSpace(torrentHash))
+	src := strings.TrimSpace(sourcePath)
+	if hash == "" && src == "" {
+		return 0, nil
+	}
+
+	var conds []string
+	var args []any
+	if hash != "" {
+		conds = append(conds, `LOWER(torrent_hash)=?`)
+		args = append(args, hash)
+	}
+	if src != "" {
+		conds = append(conds, `source_path=?`)
+		args = append(args, src)
+	}
+
+	q := `UPDATE organize_records
+		SET status='ignored',
+			message=CASE
+				WHEN TRIM(COALESCE(message, ''))='' THEN '已手动忽略'
+				WHEN INSTR(message, '已手动忽略') > 0 THEN message
+				ELSE message || '（已手动忽略）'
+			END
+		WHERE status IN ('failed', 'unknown') AND (` + strings.Join(conds, " OR ") + `)`
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// FindLatestFailedOrganizeSourceType looks up the most recent failed/unknown organize_records
+// (or organize_failures) source_type matching torrentHash and/or sourcePath.
+func (s *Store) FindLatestFailedOrganizeSourceType(torrentHash, sourcePath string) (string, error) {
+	hash := strings.ToLower(strings.TrimSpace(torrentHash))
+	src := strings.TrimSpace(sourcePath)
+	if hash == "" && src == "" {
+		return "", nil
+	}
+
+	var conds []string
+	var args []any
+	if hash != "" {
+		conds = append(conds, `LOWER(torrent_hash)=?`)
+		args = append(args, hash)
+	}
+	if src != "" {
+		conds = append(conds, `source_path=?`)
+		args = append(args, src)
+	}
+
+	var sourceType string
+	q := `SELECT source_type FROM organize_records WHERE status IN ('failed', 'unknown') AND (` + strings.Join(conds, " OR ") + `) ORDER BY id DESC LIMIT 1`
+	err := s.readDB.QueryRow(q, args...).Scan(&sourceType)
+	if err == nil && strings.TrimSpace(sourceType) != "" {
+		return strings.ToLower(strings.TrimSpace(sourceType)), nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+
+	if src != "" {
+		var failType string
+		err = s.readDB.QueryRow(`SELECT source_type FROM organize_failures WHERE source_path=? LIMIT 1`, src).Scan(&failType)
+		if err == nil && strings.TrimSpace(failType) != "" {
+			return strings.ToLower(strings.TrimSpace(failType)), nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // AddOrganizeRecordsBatch inserts multiple organize_records in a single transaction with a prepared statement.

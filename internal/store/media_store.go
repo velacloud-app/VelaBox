@@ -1723,8 +1723,9 @@ func buildMediaSortSQL(sortBy string) string {
 	}
 }
 
-// ListAllMediaItemsForCatalog maps built-in movies and series (with episode codes formatted as "S%02dE%02d")
-// into []model.EmbyItem so organizer, subscribe, and embyaudit operate natively without an external Emby server.
+// ListAllMediaItemsForCatalog maps built-in movies, series (with episode codes formatted as "S%02dE%02d"),
+// and standalone videos (e.g. education courses) into []model.EmbyItem so organizer, subscribe,
+// embyaudit, and index cards operate natively without an external Emby server.
 func (s *Store) ListAllMediaItemsForCatalog() ([]model.EmbyItem, error) {
 	rows, err := s.readDB.Query(`SELECT
 		i.id, i.title, i.original_title, i.item_type, i.year, i.tmdb_id, i.imdb_id,
@@ -1737,7 +1738,7 @@ func (s *Store) ListAllMediaItemsForCatalog() ([]model.EmbyItem, error) {
 		), '')
 		FROM media_items i
 		LEFT JOIN media_libraries l ON l.id = i.library_id
-		WHERE i.item_type IN ('movie', 'series')
+		WHERE i.item_type IN ('movie', 'series', 'video')
 		ORDER BY i.title ASC, i.id ASC`)
 	if err != nil {
 		return nil, err
@@ -1767,6 +1768,13 @@ func (s *Store) ListAllMediaItemsForCatalog() ([]model.EmbyItem, error) {
 			it.ItemType = "Series"
 			it.Path = dirPath
 			seriesIdx[it.ID] = len(items)
+		case "video":
+			it.ItemType = "Video"
+			if primaryPath != "" {
+				it.Path = primaryPath
+			} else {
+				it.Path = dirPath
+			}
 		}
 		_ = json.Unmarshal([]byte(tagsJSON), &it.Tags)
 		_ = json.Unmarshal([]byte(genresJSON), &it.Genres)

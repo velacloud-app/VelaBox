@@ -387,6 +387,9 @@ func TestApplyUpdateSuccessAtomicSwapAndBackup(t *testing.T) {
 	if snap.UpdateAvailable {
 		t.Fatalf("expected UpdateAvailable=false after ready_to_restart")
 	}
+	if snap.ApplyRunning || mgr.Status().ApplyRunning {
+		t.Fatalf("expected ApplyRunning=false after ApplyUpdate returns, snap=%+v status=%+v", snap, mgr.Status())
+	}
 
 	// Verify executable atomically replaced and chmod 0755.
 	gotExe, err := os.ReadFile(fakeExe)
@@ -1514,9 +1517,15 @@ func TestCancelApplyAndShutdownDuringDownload(t *testing.T) {
 	if _, err := mgr.Check(context.Background()); err != nil {
 		t.Fatalf("Check failed: %v", err)
 	}
+	if mgr.Status().ApplyRunning {
+		t.Fatalf("expected ApplyRunning=false before StartApplyAsync")
+	}
 	snapStart, err := mgr.StartApplyAsync(false)
 	if err != nil || snapStart.Status != StatusDownloading {
 		t.Fatalf("StartApplyAsync failed: snap=%+v err=%v", snapStart, err)
+	}
+	if !snapStart.ApplyRunning {
+		t.Fatalf("expected snapStart.ApplyRunning=true during async apply, got false")
 	}
 
 	select {
@@ -1524,14 +1533,17 @@ func TestCancelApplyAndShutdownDuringDownload(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for download start")
 	}
+	if liveSnap := mgr.Status(); !liveSnap.ApplyRunning {
+		t.Fatalf("expected Status().ApplyRunning=true while download is in progress, got %+v", liveSnap)
+	}
 
 	// CancelApply stops in-flight download, cleans temp file, and restores StatusAvailable.
 	snapCanceled, canceled := mgr.CancelApply()
 	if !canceled {
 		t.Fatalf("expected CancelApply to return canceled=true")
 	}
-	if snapCanceled.Status != StatusAvailable || snapCanceled.Error != "" {
-		t.Fatalf("expected StatusAvailable with empty error after cancel, got %+v", snapCanceled)
+	if snapCanceled.Status != StatusAvailable || snapCanceled.Error != "" || snapCanceled.ApplyRunning {
+		t.Fatalf("expected StatusAvailable with empty error and ApplyRunning=false after cancel, got %+v", snapCanceled)
 	}
 
 	// Idle cancel returns false.

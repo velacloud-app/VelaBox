@@ -155,6 +155,7 @@ type Snapshot struct {
 	Config          Settings         `json:"config"`
 	Status          Status           `json:"status"`
 	UpdateAvailable bool             `json:"update_available"`
+	ApplyRunning    bool             `json:"apply_running,omitempty"`
 	LastCheckedAt   *time.Time       `json:"last_checked_at,omitempty"`
 	SkippedVersion  string           `json:"skipped_version,omitempty"`
 	Latest          *ReleaseInfo     `json:"latest,omitempty"`
@@ -640,6 +641,7 @@ func (m *Manager) snapshotLocked() Snapshot {
 		Config:          cfg,
 		Status:          m.status,
 		UpdateAvailable: m.updateAvailableLocked(),
+		ApplyRunning:    m.applyRunning,
 		LastCheckedAt:   checkedAt,
 		SkippedVersion:  m.skippedVersion,
 		Latest:          latestCopy,
@@ -1137,7 +1139,7 @@ func (m *Manager) recordApplyCanceled() (Snapshot, error) {
 	return snap, context.Canceled
 }
 
-func (m *Manager) applyUpdateLockedStarted(ctx context.Context, restart bool, needCheck bool) (Snapshot, error) {
+func (m *Manager) applyUpdateLockedStarted(ctx context.Context, restart bool, needCheck bool) (retSnap Snapshot, retErr error) {
 	defer func() {
 		m.mu.Lock()
 		m.applyRunning = false
@@ -1148,6 +1150,7 @@ func (m *Manager) applyUpdateLockedStarted(ctx context.Context, restart bool, ne
 			m.applyDone = nil
 		}
 		m.mu.Unlock()
+		retSnap.ApplyRunning = false
 	}()
 
 	if needCheck {

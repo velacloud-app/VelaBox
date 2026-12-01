@@ -343,7 +343,7 @@ func (s *Service) PreviewSearchSubscription(
 	case matchedCount == 0:
 		msg = fmt.Sprintf("检索到 %d 条候选，均未命中当前过滤条件，可在下方查看每条种子的过滤原因或手动勾选下载", len(candidates))
 	case embyComplete:
-		msg = fmt.Sprintf("Emby 媒体库已齐全，检索到 %d 条候选（%d 条匹配规则），如需洗版可手动选择下载", len(candidates), matchedCount)
+		msg = fmt.Sprintf("媒体库已齐全，检索到 %d 条候选（%d 条匹配规则），如需洗版可手动选择下载", len(candidates), matchedCount)
 	case recommendedCount > 0:
 		msg = fmt.Sprintf("共检索到 %d 条候选，其中 %d 条符合规则、推荐下载 %d 条，请核对后选择下载", len(candidates), matchedCount, recommendedCount)
 	case alreadyDLCount > 0:
@@ -380,6 +380,20 @@ func (s *Service) DownloadSelectedTorrents(
 	subID int64,
 	torrents []model.MTeamTorrent,
 ) (*model.SubDownloadSelectionResult, error) {
+	return s.DownloadSelectedTorrentsForSeason(ctx, subID, torrents, 0)
+}
+
+// DownloadSelectedTorrentsForSeason downloads user-chosen M-Team torrent(s) for a subscription,
+// optionally overriding the target season (e.g. when previewing another season from the detail drawer).
+// When seasonOverride targets a different season than sub.Season, download history and episode labels
+// record seasonOverride and only a matching sibling subscription (via FindSubscriptionByDouban) is
+// reconciled, preventing cross-season downloads from mutating sub.MissingEpisodes.
+func (s *Service) DownloadSelectedTorrentsForSeason(
+	ctx context.Context,
+	subID int64,
+	torrents []model.MTeamTorrent,
+	seasonOverride int,
+) (*model.SubDownloadSelectionResult, error) {
 	if s.mteam == nil {
 		return nil, errors.New("mteam searcher is not configured")
 	}
@@ -399,6 +413,39 @@ func (s *Service) DownloadSelectedTorrents(
 		subCopy.MissingEpisodes = append([]int(nil), loadedSub.MissingEpisodes...)
 	}
 	sub := &subCopy
+
+	isSeries := isSeriesType(sub.MediaType)
+	crossSeason := isSeries && seasonOverride > 0 && seasonOverride != sub.Season
+	targetSeason := sub.Season
+	if crossSeason {
+		targetSeason = seasonOverride
+	}
+
+	var siblingLoaded *model.Subscription
+	if crossSeason && strings.TrimSpace(sub.DoubanID) != "" && s.store != nil {
+		if sib, sibErr := s.store.FindSubscriptionByDouban(sub.DoubanID, targetSeason); sibErr == nil && sib != nil && sib.ID != sub.ID {
+			siblingLoaded = sib
+		}
+	}
+
+	submitSub := *sub
+	var reconcileLoaded *model.Subscription
+	var reconcileSub *model.Subscription
+	if !crossSeason {
+		reconcileLoaded = loadedSub
+		reconcileSub = sub
+	} else if siblingLoaded != nil {
+		sibCopy := *siblingLoaded
+		if siblingLoaded.MissingEpisodes != nil {
+			sibCopy.MissingEpisodes = append([]int(nil), siblingLoaded.MissingEpisodes...)
+		}
+		submitSub = sibCopy
+		submitSub.Season = targetSeason
+		reconcileLoaded = siblingLoaded
+		reconcileSub = &sibCopy
+	} else {
+		submitSub.Season = targetSeason
+	}
 
 	res := &model.SubDownloadSelectionResult{
 		SubscriptionID: sub.ID,
@@ -424,16 +471,16 @@ func (s *Service) DownloadSelectedTorrents(
 
 		epLabel := ""
 		var se TorrentSEInfo
-		if isSeriesType(sub.MediaType) {
+		if isSeries {
 			se = ParseTorrentSeasonEpisodes(t.Title, t.SmallDescr)
-			seasonForLabel := sub.Season
+			seasonForLabel := targetSeason
 			if seasonForLabel <= 0 && len(se.Seasons) > 0 {
 				seasonForLabel = se.Seasons[0]
 			}
 			epLabel = formatSeasonEpisodesLabel(seasonForLabel, se.Episodes, se.IsSeasonPack)
 		}
 
-		hash, subErr := s.fetchAndSubmitWithHash(ctx, *sub, t, epLabel)
+		hash, subErr := s.fetchAndSubmitWithHash(ctx, submitSub, t, epLabel)
 		if subErr != nil {
 			res.Failed++
 			res.Items = append(res.Items, model.SubDownloadedItem{
@@ -458,63 +505,69 @@ func (s *Service) DownloadSelectedTorrents(
 			Status:       "submitted",
 		})
 
-		if isSeriesType(sub.MediaType) {
-			for _, ep := range se.Episodes {
-				if ep > 0 {
-					downloadedEps[ep] = struct{}{}
-				}
-			}
-			if se.IsSeasonPack && (sub.Season <= 0 || len(se.Seasons) == 0 || containsInt(se.Seasons, sub.Season)) {
-				if len(se.Episodes) == 0 || len(sub.MissingEpisodes) == 0 {
-					if sub.TotalEpisodes > 0 {
-						resolvedAll = true
-					}
-				} else {
-					rem := make(map[int]struct{}, len(sub.MissingEpisodes))
-					for _, ep := range sub.MissingEpisodes {
-						rem[ep] = struct{}{}
-					}
-					if coversAllRemaining(se.Episodes, rem) && sub.TotalEpisodes > 0 {
-						resolvedAll = true
+		if reconcileSub != nil {
+			if isSeries {
+				for _, ep := range se.Episodes {
+					if ep > 0 {
+						downloadedEps[ep] = struct{}{}
 					}
 				}
+				if se.IsSeasonPack && (reconcileSub.Season <= 0 || len(se.Seasons) == 0 || containsInt(se.Seasons, reconcileSub.Season)) {
+					if len(se.Episodes) == 0 || len(reconcileSub.MissingEpisodes) == 0 {
+						if reconcileSub.TotalEpisodes > 0 {
+							resolvedAll = true
+						}
+					} else {
+						rem := make(map[int]struct{}, len(reconcileSub.MissingEpisodes))
+						for _, ep := range reconcileSub.MissingEpisodes {
+							rem[ep] = struct{}{}
+						}
+						if coversAllRemaining(se.Episodes, rem) && reconcileSub.TotalEpisodes > 0 {
+							resolvedAll = true
+						}
+					}
+				}
+			} else {
+				reconcileSub.State = "completed"
 			}
-		} else {
-			sub.State = "completed"
 		}
 	}
 
 	if res.Submitted > 0 {
-		now := time.Now()
-		sub.LastSearchedAt = now
-		if resolvedAll {
-			sub.MissingEpisodes = nil
-			sub.State = "completed"
-			sub.CompletedAt = now
-		} else if len(downloadedEps) > 0 && len(sub.MissingEpisodes) > 0 {
-			sub.MissingEpisodes = subtractEpisodeSet(sub.MissingEpisodes, downloadedEps)
-			if len(sub.MissingEpisodes) == 0 && sub.TotalEpisodes > 0 {
-				sub.State = "completed"
-				sub.CompletedAt = now
+		if reconcileSub != nil && reconcileLoaded != nil {
+			now := time.Now()
+			reconcileSub.LastSearchedAt = now
+			if resolvedAll {
+				reconcileSub.MissingEpisodes = nil
+				reconcileSub.State = "completed"
+				reconcileSub.CompletedAt = now
+			} else if len(downloadedEps) > 0 && len(reconcileSub.MissingEpisodes) > 0 {
+				reconcileSub.MissingEpisodes = subtractEpisodeSet(reconcileSub.MissingEpisodes, downloadedEps)
+				if len(reconcileSub.MissingEpisodes) == 0 && reconcileSub.TotalEpisodes > 0 {
+					reconcileSub.State = "completed"
+					reconcileSub.CompletedAt = now
+				}
 			}
-		}
 
-		completedByAction := sub.State == "completed"
-		_, finalSub, _ := s.persistSearchOutcome(*loadedSub, sub, searchPersistOpts{
-			completedBySearch: completedByAction,
-			resolvedAll:       resolvedAll,
-			downloadedCount:   res.Submitted,
-			downloadedEps:     downloadedEps,
-		})
-		if finalSub != nil {
-			sub = finalSub
-			// Keep a descriptive last_search_message naming the first downloaded torrent.
-			summaryMsg := fmt.Sprintf("已手动推送 %d 个种子：%s", res.Submitted, truncateRuneStr(submittedTitles[0], 72))
-			if res.Submitted > 1 {
-				summaryMsg = fmt.Sprintf("已手动推送 %d 个种子（含 %s 等）", res.Submitted, truncateRuneStr(submittedTitles[0], 56))
+			completedByAction := reconcileSub.State == "completed"
+			_, finalSub, _ := s.persistSearchOutcome(*reconcileLoaded, reconcileSub, searchPersistOpts{
+				completedBySearch: completedByAction,
+				resolvedAll:       resolvedAll,
+				downloadedCount:   res.Submitted,
+				downloadedEps:     downloadedEps,
+			})
+			if finalSub != nil {
+				// Keep a descriptive last_search_message naming the first downloaded torrent.
+				summaryMsg := fmt.Sprintf("已手动推送 %d 个种子：%s", res.Submitted, truncateRuneStr(submittedTitles[0], 72))
+				if res.Submitted > 1 {
+					summaryMsg = fmt.Sprintf("已手动推送 %d 个种子（含 %s 等）", res.Submitted, truncateRuneStr(submittedTitles[0], 56))
+				}
+				finalSub.LastSearchMessage = summaryMsg
+				_, _ = s.store.UpsertSubscription(finalSub)
+				if !crossSeason {
+					sub = finalSub
+				}
 			}
-			sub.LastSearchMessage = summaryMsg
-			_, _ = s.store.UpsertSubscription(sub)
 		}
 		res.Message = fmt.Sprintf("已成功推送 %d 个种子至 qBittorrent", res.Submitted)
 		if res.Failed > 0 {

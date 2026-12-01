@@ -299,6 +299,10 @@ func (a *serverSubscribeAdapter) DownloadSelected(ctx context.Context, subID int
 	return a.svc.DownloadSelectedTorrents(ctx, subID, torrents)
 }
 
+func (a *serverSubscribeAdapter) DownloadSelectedForSeason(ctx context.Context, subID int64, torrents []model.MTeamTorrent, seasonOverride int) (*model.SubDownloadSelectionResult, error) {
+	return a.svc.DownloadSelectedTorrentsForSeason(ctx, subID, torrents, seasonOverride)
+}
+
 func (a *serverSubscribeAdapter) ProxyAllowedPoster(ctx context.Context, rawURL string) ([]byte, string, string, error) {
 	norm := normalizeExternalPosterURL(rawURL)
 	if !isAllowedPublicPosterURL(norm) {
@@ -335,8 +339,8 @@ func (a *serverSubscribeAdapter) ResolveSubscriptionPoster(ctx context.Context, 
 			}
 		}
 
-		// 2. Try local Emby Primary image (fast LAN lookup, never blocked).
-		if a.emby != nil && a.st != nil && (a.cfgMgr == nil || a.cfgMgr.ReadOnly().Emby.Enabled) {
+		// 2. Try local media library / Emby primary image (fast LAN/disk lookup, never blocked).
+		if a.emby != nil && a.st != nil && (a.cfgMgr == nil || a.cfgMgr.ReadOnly().Emby.Enabled || a.cfgMgr.ReadOnly().Media.Enabled) {
 			if embyItem := a.findMatchingEmbyItem(*sub); embyItem != nil && embyItem.ID != "" {
 				embyCtx, cancel := context.WithTimeout(fetchCtx, 3*time.Second)
 				data, ct, eErr := a.emby.FetchPrimaryImage(embyCtx, embyItem.ID)
@@ -757,34 +761,16 @@ func (a *serverSubscribeAdapter) findMatchingEmbyItem(sub model.Subscription) *m
 	if sub.MediaType == model.MediaTypeMovie {
 		itemType = "Movie"
 	}
-	items, err := a.st.ListEmbyItems(itemType, 0)
-	if err != nil || len(items) == 0 {
+	yearStr := strings.TrimSpace(sub.Year)
+	if len(yearStr) > 4 {
+		yearStr = yearStr[:4]
+	}
+	year, _ := strconv.Atoi(yearStr)
+	item, err := a.st.FindEmbyItemForSubscription(itemType, sub.TMDBID, sub.Title, sub.OriginalTitle, year)
+	if err != nil {
 		return nil
 	}
-	tmdbID := strings.TrimSpace(sub.TMDBID)
-	normTitle := ai.NormalizeTitle(sub.Title)
-	normOrig := ai.NormalizeTitle(sub.OriginalTitle)
-
-	var fallback *model.EmbyItem
-	for i := range items {
-		it := &items[i]
-		if tmdbID != "" && strings.TrimSpace(it.TMDBID) == tmdbID {
-			return it
-		}
-		if normTitle != "" && (ai.NormalizeTitle(it.Name) == normTitle || ai.NormalizeTitle(it.OrigTitle) == normTitle) {
-			if sub.Year != "" && it.Year == sub.Year {
-				return it
-			}
-			if fallback == nil {
-				fallback = it
-			}
-		} else if normOrig != "" && (ai.NormalizeTitle(it.Name) == normOrig || ai.NormalizeTitle(it.OrigTitle) == normOrig) {
-			if fallback == nil {
-				fallback = it
-			}
-		}
-	}
-	return fallback
+	return item
 }
 
 func (a *serverSubscribeAdapter) cachedDoubanSeasonSearch(ctx context.Context, title string) []model.DoubanItem {
@@ -896,7 +882,8 @@ func pickBestDoubanMatch(sub model.Subscription, items []model.DoubanItem) *mode
 }
 
 var (
-	_ server.SubscribeInteractiveService = (*serverSubscribeAdapter)(nil)
-	_ server.SubscribeDetailService      = (*serverSubscribeAdapter)(nil)
-	_ server.PosterResolverService       = (*serverSubscribeAdapter)(nil)
+	_ server.SubscribeInteractiveService       = (*serverSubscribeAdapter)(nil)
+	_ server.SubscribeInteractiveSeasonService = (*serverSubscribeAdapter)(nil)
+	_ server.SubscribeDetailService            = (*serverSubscribeAdapter)(nil)
+	_ server.PosterResolverService             = (*serverSubscribeAdapter)(nil)
 )

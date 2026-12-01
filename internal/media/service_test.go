@@ -1123,17 +1123,20 @@ func TestLocalCatalog_ZeroExternalEmby(t *testing.T) {
 
 	// 3. ListCatalogItems & FetchExtraVideos
 	catalogItems, err := cat.ListCatalogItems()
-	if err != nil || len(catalogItems) != 2 {
+	if err != nil || len(catalogItems) != 3 {
 		t.Fatalf("ListCatalogItems: len=%d err=%v", len(catalogItems), err)
 	}
 	var seriesEntry *model.EmbyItem
 	var movieEntry *model.EmbyItem
+	var videoEntry *model.EmbyItem
 	for i := range catalogItems {
 		switch catalogItems[i].ItemType {
 		case "Series":
 			seriesEntry = &catalogItems[i]
 		case "Movie":
 			movieEntry = &catalogItems[i]
+		case "Video":
+			videoEntry = &catalogItems[i]
 		}
 	}
 	if seriesEntry == nil || !reflect.DeepEqual(seriesEntry.Episodes, []string{"S01E01", "S01E02"}) {
@@ -1141,6 +1144,9 @@ func TestLocalCatalog_ZeroExternalEmby(t *testing.T) {
 	}
 	if movieEntry == nil || movieEntry.TMDBID != "693134" {
 		t.Fatalf("unexpected movie catalog entry: %+v", movieEntry)
+	}
+	if videoEntry == nil || videoEntry.ItemType != "Video" {
+		t.Fatalf("unexpected video catalog entry: %+v", videoEntry)
 	}
 
 	extraVideos, err := cat.FetchExtraVideos()

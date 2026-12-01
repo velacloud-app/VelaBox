@@ -37,7 +37,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.3.1"
+var version = "v1.3.2"
 
 type application struct {
 	cfgMgr        *config.Manager
@@ -84,6 +84,7 @@ type application struct {
 	initialUpdateDelay     time.Duration
 	initialSpaceGuardOnce  sync.Once
 	initialSpaceGuardDelay time.Duration
+	initialMediaScanOnce   sync.Once
 
 	closeOnce sync.Once
 	bgCtx     context.Context
@@ -245,6 +246,8 @@ func buildApplication(cfgPath string) (*application, error) {
 		}),
 	)
 	spaceGuard := storage.NewSpaceGuard(cfgMgr, st, brushEngine, mediaSvc)
+	downloadMgr.SetSpaceGuard(spaceGuard)
+	brushEngine.SetSpaceGuard(spaceGuard)
 	hybridLib := &hybridLibraryAdapter{
 		cfgMgr: cfgMgr,
 		st:     st,
@@ -328,7 +331,7 @@ func buildApplication(cfgPath string) (*application, error) {
 	)
 
 	app.httpServer = server.New(cfgMgr, server.Dependencies{
-		MTeam:             &serverMTeamAdapter{client: mteamClient},
+		MTeam:             &serverMTeamAdapter{client: mteamClient, cfgMgr: cfgMgr},
 		Brush:             &serverBrushAdapter{engine: brushEngine, st: st},
 		Download:          &serverDownloadAdapter{mgr: downloadMgr, qbClient: qbClient, st: st},
 		Subscribe: &serverSubscribeAdapter{
@@ -389,6 +392,7 @@ func buildApplication(cfgPath string) (*application, error) {
 		},
 	})
 
+	mediaSvc.SetOnScanComplete(app.httpServer.InvalidateDashboardCache)
 	mediaSvc.Start(app.bgCtx)
 
 	return app, nil
@@ -586,12 +590,53 @@ func (a *application) scheduleDeferredInitialSpaceGuardCheck(runCtx context.Cont
 	})
 }
 
+func (a *application) scheduleInitialMediaScan(runCtx context.Context) {
+	a.initialMediaScanOnce.Do(func() {
+		if a.mediaSvc == nil {
+			return
+		}
+		cfg := a.cfgMgr.ReadOnly()
+		if !cfg.Media.Enabled || cfg.Media.ScanIntervalMinutes <= 0 {
+			return
+		}
+		a.reloadMu.Lock()
+		if a.reloadClosed {
+			a.reloadMu.Unlock()
+			return
+		}
+		a.bgWG.Add(1)
+		a.reloadMu.Unlock()
+
+		go func() {
+			defer a.bgWG.Done()
+			if a.bgCtx.Err() != nil || (runCtx != nil && runCtx.Err() != nil) {
+				return
+			}
+			taskCtx, cancel := context.WithCancel(a.bgCtx)
+			var stopWatch func() bool
+			if runCtx != nil {
+				stopWatch = context.AfterFunc(runCtx, cancel)
+			}
+			defer func() {
+				if stopWatch != nil {
+					stopWatch()
+				}
+				cancel()
+			}()
+			if _, err := a.mediaSvc.ScanAll(taskCtx, false); err != nil && !errors.Is(err, media.ErrScanAlreadyRunning) && !errors.Is(err, context.Canceled) {
+				log.Printf("[Media] initial startup library scan failed: %v", err)
+			}
+		}()
+	})
+}
+
 func (a *application) startScheduler(ctx context.Context) {
 	a.schedMu.Lock()
 	a.runCtx = ctx
 	a.schedMu.Unlock()
 	a.reloadScheduler()
 	a.scheduleDeferredInitialUpdateCheck(ctx)
+	a.scheduleInitialMediaScan(ctx)
 }
 
 // reloadSchedulerAsync triggers a non-blocking, serialized, coalesced scheduler reload.
@@ -787,9 +832,9 @@ func (a *application) reloadScheduler() {
 		})
 	}
 
-	// 11. Built-in VelaCinema periodic library scan
+	// 11. Built-in VelaCinema periodic library scan (runAtBoot=false so config reloads never wake NAS disks with a surprise full scan)
 	if cfg.Media.Enabled && cfg.Media.ScanIntervalMinutes > 0 && a.mediaSvc != nil {
-		sched.Register("media-library-scan", time.Duration(cfg.Media.ScanIntervalMinutes)*time.Minute, true, func(ctx context.Context) error {
+		sched.Register("media-library-scan", time.Duration(cfg.Media.ScanIntervalMinutes)*time.Minute, false, func(ctx context.Context) error {
 			_, err := a.mediaSvc.ScanAll(ctx, false)
 			if errors.Is(err, media.ErrScanAlreadyRunning) {
 				return nil

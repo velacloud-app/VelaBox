@@ -575,6 +575,7 @@ func (g *SpaceGuard) Status(ctx context.Context) model.StorageGuardStatus {
 
 	return model.StorageGuardStatus{
 		Enabled:           sgCfg.Enabled,
+		DryRun:            sgCfg.DryRun,
 		Running:           g.running.Load(),
 		TriggerPercent:    sgCfg.TriggerPercent,
 		TargetPercent:     sgCfg.TargetPercent,

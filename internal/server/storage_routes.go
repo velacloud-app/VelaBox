@@ -63,14 +63,15 @@ func (s *Server) handleStorageCleanup(w http.ResponseWriter, r *http.Request) {
 	report, err := s.deps.StorageGuard.RunCleanup(r.Context(), trigger, dryRun, force)
 	if err != nil {
 		if errors.Is(err, storage.ErrAlreadyRunning) {
-			writeError(w, http.StatusConflict, err.Error())
+			writeError(w, http.StatusConflict, "磁盘空间清理已在运行中，请稍候")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("storage cleanup failed: %v", err))
 		return
 	}
-	if !dryRun {
+	if report != nil && !report.DryRun {
 		s.invalidateDashboardCache()
+		s.invalidateQBTorrentsCache()
 	}
 	writeOK(w, report)
 }

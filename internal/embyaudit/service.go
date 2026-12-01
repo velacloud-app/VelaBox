@@ -393,7 +393,7 @@ func (s *Service) StartAnalyzeAsync(opts AnalyzeOptions) (AuditRunStatus, error)
 	prevLatestID := s.status.LatestReportID
 	s.status = AuditRunStatus{
 		Running:        true,
-		Phase:          "正在初始化 Emby AI 体检任务…",
+		Phase:          "正在初始化媒体库 AI 体检任务…",
 		StartedAt:      now,
 		LatestReportID: prevLatestID,
 	}
@@ -439,7 +439,7 @@ func (s *Service) AnalyzeLibrary(ctx context.Context, opts AnalyzeOptions) (*mod
 	prevLatestID := s.status.LatestReportID
 	s.status = AuditRunStatus{
 		Running:        true,
-		Phase:          "正在初始化 Emby AI 体检任务…",
+		Phase:          "正在初始化媒体库 AI 体检任务…",
 		StartedAt:      time.Now(),
 		LatestReportID: prevLatestID,
 	}
@@ -475,7 +475,7 @@ func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions)
 	}
 
 	// 1. Load Emby Movies/Series + optional extra Video items (common for untagged educational courses).
-	s.setStatusPhase("正在同步 Emby 媒体库索引…", 0, 0)
+	s.setStatusPhase("正在同步媒体库索引…", 0, 0)
 	items, synced, extraWarnings, err := s.loadEmbyItems(ctx, cfg, opts.SyncEmby)
 	if err != nil {
 		return nil, err
@@ -606,7 +606,7 @@ func (s *Service) analyzeLibraryLocked(ctx context.Context, opts AnalyzeOptions)
 
 	// 3.5. Identify unrecognized Emby items (in unknown/未识别 library or missing TMDB/IMDb metadata)
 	// and plan their exact target Emby library folders via AI + TMDB.
-	s.setStatusPhase("正在识别 Emby 未归位/未刮削项目…", 0, 0)
+	s.setStatusPhase("正在识别媒体库未归位/未刮削项目…", 0, 0)
 	unrecItems, unrecAICalls, unrecUsedAI := s.detectAndPlanUnrecognized(ctx, cfg, items, classifications, activeSubs)
 	report.UnrecognizedItems = unrecItems
 	report.Summary.UnrecognizedCount = len(unrecItems)
@@ -867,7 +867,7 @@ func (s *Service) loadEmbyItems(ctx context.Context, cfg *config.Config, forceSy
 				}
 			}
 			if len(cached) > 0 {
-				warnings = append(warnings, fmt.Sprintf("实时同步 Emby 失败，已回退使用本地缓存 (%d 条): %v", len(cached), err))
+				warnings = append(warnings, fmt.Sprintf("实时同步媒体库失败，已回退使用本地缓存 (%d 条): %v", len(cached), err))
 				items = cached
 			} else {
 				return nil, false, nil, fmt.Errorf("embyaudit: sync emby library failed: %w", err)
@@ -1590,7 +1590,7 @@ func (s *Service) supplementSeriesWithContext(ctx context.Context, req Supplemen
 				Site:          "M-Team",
 				Status:        "downloading",
 				Source:        "emby_audit",
-				Note:          "Emby AI 分析手动确认通过馒头补全",
+				Note:          "媒体库 AI 分析手动确认通过馒头补全",
 				DownloadedAt:  time.Now(),
 			})
 		}
@@ -1647,7 +1647,7 @@ func (s *Service) supplementSeriesWithContext(ctx context.Context, req Supplemen
 				PreferFree:      preferFree,
 				State:           "active",
 				Source:          "emby_audit",
-				Note:            "由 Emby AI 媒体库缺集分析确认补充",
+				Note:            "由媒体库 AI 缺集分析确认补充",
 			}
 		} else {
 			subObj.State = "active"
@@ -1764,7 +1764,7 @@ func (s *Service) ApplyEducationTags(ctx context.Context, req ApplyEducationTags
 		return nil, err
 	}
 	if report == nil {
-		return nil, errors.New("embyaudit: no analysis report found; please run Emby AI analysis first")
+		return nil, errors.New("embyaudit: no analysis report found; please run media library AI analysis first")
 	}
 	if !req.DryRun && s.emby == nil {
 		return nil, errors.New("embyaudit: emby client is not configured")
@@ -1822,7 +1822,7 @@ func (s *Service) ApplyEducationTags(ctx context.Context, req ApplyEducationTags
 					Title:      it.Title,
 					Tags:       tags,
 					Status:     "dry_run",
-					Message:    "演练预览：将写入以上 Emby Tag",
+					Message:    "演练预览：将写入以上媒体标签",
 				})
 				continue
 			}
@@ -1897,7 +1897,7 @@ func (s *Service) ApplyEducationTags(ctx context.Context, req ApplyEducationTags
 			Title:      wItem.title,
 			Tags:       wr.merged,
 			Status:     "applied",
-			Message:    "已写入 Emby Tag",
+			Message:    "已写入媒体标签",
 		}
 	}
 
@@ -1941,7 +1941,7 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 		return nil, err
 	}
 	if report == nil {
-		return nil, errors.New("embyaudit: no analysis report found; please run Emby AI analysis first")
+		return nil, errors.New("embyaudit: no analysis report found; please run media library AI analysis first")
 	}
 
 	cfg := s.getConfig()
@@ -2048,7 +2048,7 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 					GroupTitle: grp.Title,
 					Subject:    grp.Subject,
 					Status:     "skipped",
-					Message:    "Emby 条目缺少本地路径信息",
+					Message:    "媒体库条目缺少本地路径信息",
 				})
 				continue
 			}
@@ -2218,10 +2218,16 @@ func (s *Service) OrganizeEducationResources(ctx context.Context, req OrganizeEd
 				}
 				addRecord(rec)
 				if status == "success" {
-					s.notifyMediaIndexed(ctx, *rec, model.AIAnalysisResult{
+					lessonTitle := strings.TrimSuffix(filepath.Base(dstFile), filepath.Ext(dstFile))
+					if strings.TrimSpace(lessonTitle) == "" {
+						lessonTitle = grp.Title
+					}
+					recCopy := *rec
+					recCopy.Title = lessonTitle
+					s.notifyMediaIndexed(ctx, recCopy, model.AIAnalysisResult{
 						IsMedia:           true,
 						MediaType:         model.MediaTypeOther,
-						Title:             grp.Title,
+						Title:             lessonTitle,
 						SecondaryCategory: grp.Subject,
 					})
 				}

@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -245,10 +251,120 @@ var _ organizer.QBProvider = (*organizerQBAdapter)(nil)
 
 type serverMTeamAdapter struct {
 	client *mteam.Client
+	cfgMgr *config.Manager
 }
 
 func (a *serverMTeamAdapter) TestConnection(ctx context.Context) (bool, string, error) {
 	return a.client.TestConnection(ctx)
+}
+
+// TestWithOverride verifies M-Team connectivity using unsaved domain/api_key/proxy overrides
+// from the settings form without persisting secrets or mutating the shared client.
+func (a *serverMTeamAdapter) TestWithOverride(ctx context.Context, domain, apiKey, proxy string) (bool, string, error) {
+	apiBase := mteam.APIBaseURL(domain)
+	parsedBase, err := url.Parse(apiBase)
+	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Host == "" {
+		return false, "连接失败：M-Team 域名格式无效", fmt.Errorf("invalid mteam domain %q", domain)
+	}
+
+	timeoutSec := 15
+	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	if a.cfgMgr != nil {
+		cfg := a.cfgMgr.ReadOnly().MTeam
+		if cfg.TimeoutSeconds > 0 {
+			timeoutSec = cfg.TimeoutSeconds
+		}
+		if strings.TrimSpace(cfg.UserAgent) != "" {
+			ua = strings.TrimSpace(cfg.UserAgent)
+		}
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if proxyStr := strings.TrimSpace(proxy); proxyStr != "" {
+		parsedProxy, pErr := url.Parse(proxyStr)
+		if pErr != nil || parsedProxy.Host == "" ||
+			(parsedProxy.Scheme != "http" && parsedProxy.Scheme != "https" && parsedProxy.Scheme != "socks5" && parsedProxy.Scheme != "socks5h") {
+			return false, "连接失败：代理地址格式无效", fmt.Errorf("invalid mteam proxy %q", proxyStr)
+		}
+		transport.Proxy = func(req *http.Request) (*url.URL, error) {
+			if req != nil && req.URL != nil {
+				host := strings.ToLower(req.URL.Hostname())
+				if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+					return nil, nil
+				}
+			}
+			return parsedProxy, nil
+		}
+	}
+
+	hc := &http.Client{
+		Timeout:   time.Duration(timeoutSec) * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req != nil && req.URL != nil && !strings.EqualFold(req.URL.Host, parsedBase.Host) {
+				req.Header.Del("x-api-key")
+			}
+			return nil
+		},
+	}
+	defer hc.CloseIdleConnections()
+
+	targetURL := apiBase + "/api/member/profile"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, nil)
+	if err != nil {
+		return false, "连接失败：" + err.Error(), err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req.Header.Set("Accept", "application/json")
+	if key := strings.TrimSpace(apiKey); key != "" {
+		req.Header.Set("x-api-key", key)
+	}
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return false, "连接失败：" + err.Error(), err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return false, "连接失败：" + err.Error(), err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("连接失败：%d", resp.StatusCode), nil
+	}
+
+	var env struct {
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return false, "连接失败：响应解析错误", err
+	}
+	codeStr := strings.Trim(strings.TrimSpace(string(env.Code)), `"`)
+	if codeStr != "" && codeStr != "0" && codeStr != "null" {
+		msg := strings.TrimSpace(env.Message)
+		if msg == "" {
+			msg = "code=" + codeStr
+		}
+		return false, "连接失败：" + msg, nil
+	}
+	dataTrim := bytes.TrimSpace(env.Data)
+	if len(dataTrim) == 0 || bytes.Equal(dataTrim, []byte("null")) || bytes.Equal(dataTrim, []byte("{}")) {
+		return false, "连接失败：未获取到用户信息", nil
+	}
+	var profile struct {
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(dataTrim, &profile); err == nil && strings.TrimSpace(profile.Username) != "" {
+		return true, fmt.Sprintf("连接成功 (%s)", strings.TrimSpace(profile.Username)), nil
+	}
+	return true, "连接成功", nil
 }
 
 func (a *serverMTeamAdapter) Search(ctx context.Context, keyword string, categories []string, page int) ([]model.MTeamTorrent, int, error) {
@@ -673,6 +789,7 @@ var (
 	_ server.AISubscriptionAuditService      = (*embyaudit.Service)(nil)
 	_ server.MTeamService                    = (*serverMTeamAdapter)(nil)
 	_ server.MTeamSearchWithSizeService      = (*serverMTeamAdapter)(nil)
+	_ server.MTeamCustomTester               = (*serverMTeamAdapter)(nil)
 	_ server.BrushService                    = (*serverBrushAdapter)(nil)
 	_ server.BrushPagedService               = (*serverBrushAdapter)(nil)
 	_ server.BrushDashboardService           = (*serverBrushAdapter)(nil)

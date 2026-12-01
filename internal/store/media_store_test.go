@@ -699,8 +699,8 @@ func TestCatalogAndEducationVideosMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAllMediaItemsForCatalog: %v", err)
 	}
-	if len(catalog) != 2 {
-		t.Fatalf("expected 2 catalog items (movie+series), got %d: %+v", len(catalog), catalog)
+	if len(catalog) != 3 {
+		t.Fatalf("expected 3 catalog items (movie+series+video), got %d: %+v", len(catalog), catalog)
 	}
 	byID := make(map[string]model.EmbyItem, len(catalog))
 	for _, it := range catalog {
@@ -713,6 +713,10 @@ func TestCatalogAndEducationVideosMapping(t *testing.T) {
 	ser := byID["s1"]
 	if ser.ItemType != "Series" || ser.Path != "/t/诛仙 (2022)" || ser.LibraryName != "动漫库" || ser.Status != "Continuing" {
 		t.Fatalf("unexpected catalog series: %+v", ser)
+	}
+	vid := byID["v1"]
+	if vid.ItemType != "Video" || vid.Path != "/edu/nce/lesson01.mp4" || vid.LibraryName != "教育课程" {
+		t.Fatalf("unexpected catalog video: %+v", vid)
 	}
 	wantEps := []string{"S01E01", "S01E12", "S02E03"}
 	if len(ser.Episodes) != len(wantEps) {

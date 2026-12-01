@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"velabox/internal/brush"
 	"velabox/internal/config"
 	"velabox/internal/download"
 	"velabox/internal/embyaudit"
@@ -240,6 +241,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// M-Team
 	mux.HandleFunc("GET /api/v1/mteam/test", s.handleMTeamTest)
+	mux.HandleFunc("POST /api/v1/mteam/test", s.handleMTeamTest)
 	mux.HandleFunc("POST /api/v1/mteam/search", s.handleMTeamSearch)
 	mux.HandleFunc("POST /api/v1/mteam/download", s.handleMTeamDownload)
 	mux.HandleFunc("GET /api/v1/mteam/large-packs", s.handleMTeamLargePacks)
@@ -766,6 +768,11 @@ func (s *Server) invalidateDashboardCache() {
 	s.dashCacheMu.Unlock()
 }
 
+// InvalidateDashboardCache clears the cached dashboard response so subsequent reads fetch fresh data.
+func (s *Server) InvalidateDashboardCache() {
+	s.invalidateDashboardCache()
+}
+
 // --- Health & Embedded UI ---
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -812,7 +819,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // --- Dashboard ---
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	if ttl := s.deps.DashboardCacheTTL; ttl > 0 {
+	forceRefresh := parseQueryBool(r, "refresh")
+	if ttl := s.deps.DashboardCacheTTL; ttl > 0 && !forceRefresh {
 		payload, err := s.getDashboardPayloadCached(r.Context(), ttl)
 		if err != nil {
 			if r.Context().Err() != nil {
@@ -825,6 +833,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)
 		return
+	}
+	if forceRefresh {
+		s.invalidateDashboardCache()
 	}
 	writeOK(w, s.buildDashboardData(r.Context()))
 }
@@ -1030,7 +1041,7 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 			summary := map[string]any{"configured": true, "enabled": true}
 			if countsErr != nil {
 				summary["connected"] = false
-				summary["error"] = countsErr.Error()
+				summary["error"] = neutralizeMediaLibraryError(countsErr)
 			} else {
 				summary["connected"] = true
 				summary["counts"] = counts
@@ -1251,6 +1262,32 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, maskConfigSecrets(*s.getConfigRO()))
 }
 
+func countKnownConfigSections(rawTop map[string]json.RawMessage) int {
+	known := map[string]struct{}{
+		"server":        {},
+		"mteam":         {},
+		"qbittorrent":   {},
+		"douban":        {},
+		"emby":          {},
+		"ai":            {},
+		"tmdb":          {},
+		"organizer":     {},
+		"brush":         {},
+		"subscribe":     {},
+		"auto_remove":   {},
+		"auto_update":   {},
+		"media":         {},
+		"storage_guard": {},
+	}
+	count := 0
+	for k := range rawTop {
+		if _, ok := known[k]; ok {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if s.cfgMgr == nil {
 		writeServiceUnavailable(w, "config")
@@ -1261,38 +1298,60 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid config payload: %v", err))
 		return
 	}
+	var rawTop map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawTop); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid config payload: %v", err))
+		return
+	}
+	fullReplace := countKnownConfigSections(rawTop) >= 4 || parseQueryBool(r, "replace")
+	feedURLProvided := false
+	if rawAU, ok := rawTop["auto_update"]; ok {
+		var auFields map[string]json.RawMessage
+		if json.Unmarshal(rawAU, &auFields) == nil {
+			_, feedURLProvided = auFields["feed_url"]
+		}
+	}
 
 	var badReqErr error
 	updated, err := s.cfgMgr.Modify(func(cfg *config.Config) error {
 		existing := *cfg
-		if uErr := json.Unmarshal(body, cfg); uErr != nil {
+		var next config.Config
+		if fullReplace {
+			next = *config.Default()
+		} else {
+			next = existing
+		}
+		if uErr := json.Unmarshal(body, &next); uErr != nil {
 			badReqErr = fmt.Errorf("invalid config payload: %w", uErr)
 			return badReqErr
 		}
-		restoreMaskedSecrets(cfg, existing)
-		if strings.TrimSpace(cfg.AutoUpdate.FeedURL) != strings.TrimSpace(existing.AutoUpdate.FeedURL) {
-			badReqErr = fmt.Errorf("auto_update.feed_url cannot be modified via Web API; configure it in config.yaml or via %s", updater.EnvUpdateURL)
-			return badReqErr
+		restoreMaskedSecrets(&next, existing)
+		if feedURLProvided {
+			if strings.TrimSpace(next.AutoUpdate.FeedURL) != strings.TrimSpace(existing.AutoUpdate.FeedURL) {
+				badReqErr = fmt.Errorf("auto_update.feed_url cannot be modified via Web API; configure it in config.yaml or via %s", updater.EnvUpdateURL)
+				return badReqErr
+			}
 		}
-		cfg.AutoUpdate.FeedURL = existing.AutoUpdate.FeedURL
-		ffmpegUnchanged := strings.TrimSpace(cfg.Media.FFmpegPath) == strings.TrimSpace(existing.Media.FFmpegPath)
-		ffprobeUnchanged := strings.TrimSpace(cfg.Media.FFprobePath) == strings.TrimSpace(existing.Media.FFprobePath)
+		next.AutoUpdate.FeedURL = existing.AutoUpdate.FeedURL
+		ffmpegUnchanged := strings.TrimSpace(next.Media.FFmpegPath) == strings.TrimSpace(existing.Media.FFmpegPath)
+		ffprobeUnchanged := strings.TrimSpace(next.Media.FFprobePath) == strings.TrimSpace(existing.Media.FFprobePath)
 		if ffmpegUnchanged {
-			cfg.Media.FFmpegPath = ""
+			next.Media.FFmpegPath = ""
 		}
 		if ffprobeUnchanged {
-			cfg.Media.FFprobePath = ""
+			next.Media.FFprobePath = ""
 		}
-		if vErr := validateConfigUpdate(cfg); vErr != nil {
+		if vErr := validateConfigUpdate(&next); vErr != nil {
 			badReqErr = vErr
 			return badReqErr
 		}
 		if ffmpegUnchanged {
-			cfg.Media.FFmpegPath = existing.Media.FFmpegPath
+			next.Media.FFmpegPath = existing.Media.FFmpegPath
 		}
 		if ffprobeUnchanged {
-			cfg.Media.FFprobePath = existing.Media.FFprobePath
+			next.Media.FFprobePath = existing.Media.FFprobePath
 		}
+		*cfg = next
 		return nil
 	})
 	if err != nil {
@@ -1390,8 +1449,8 @@ func validateConfigUpdate(cfg *config.Config) error {
 		if trigger == 0 {
 			trigger = 96
 		}
-		if cfg.StorageGuard.TargetPercent < 0 || cfg.StorageGuard.TargetPercent >= trigger {
-			return fmt.Errorf("invalid storage_guard.target_percent %.1f: must be between 0 and trigger_percent (%.1f)", cfg.StorageGuard.TargetPercent, trigger)
+		if cfg.StorageGuard.TargetPercent < 50 || cfg.StorageGuard.TargetPercent >= trigger {
+			return fmt.Errorf("invalid storage_guard.target_percent %.1f: must be between 50 and trigger_percent (%.1f)", cfg.StorageGuard.TargetPercent, trigger)
 		}
 	}
 	return nil
@@ -1470,7 +1529,59 @@ func (s *Server) handleMTeamTest(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "mteam")
 		return
 	}
-	ok, detail, err := s.deps.MTeam.TestConnection(r.Context())
+	var (
+		ok     bool
+		detail string
+		err    error
+	)
+	if r.Method == http.MethodPost {
+		var req struct {
+			Domain *string `json:"domain"`
+			APIKey *string `json:"api_key"`
+			Proxy  *string `json:"proxy"`
+		}
+		if decErr := decodeOptionalJSON(r, &req); decErr != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid mteam test payload: %v", decErr))
+			return
+		}
+		if req.Domain != nil || req.APIKey != nil || req.Proxy != nil {
+			saved := s.getConfigRO().MTeam
+			savedDomain := strings.TrimSpace(saved.Domain)
+			domain := savedDomain
+			if req.Domain != nil && strings.TrimSpace(*req.Domain) != "" {
+				domain = strings.TrimSpace(*req.Domain)
+			}
+			apiKey := strings.TrimSpace(saved.APIKey)
+			if req.APIKey != nil {
+				rawKey := strings.TrimSpace(*req.APIKey)
+				switch rawKey {
+				case secretMask:
+					apiKey = strings.TrimSpace(saved.APIKey)
+				case "":
+					if req.Domain == nil || strings.EqualFold(strings.TrimRight(domain, "/"), strings.TrimRight(savedDomain, "/")) {
+						apiKey = strings.TrimSpace(saved.APIKey)
+					} else {
+						apiKey = ""
+					}
+				default:
+					apiKey = rawKey
+				}
+			}
+			proxy := strings.TrimSpace(saved.Proxy)
+			if req.Proxy != nil {
+				proxy = strings.TrimSpace(*req.Proxy)
+			}
+			if tester, okTester := s.deps.MTeam.(MTeamCustomTester); okTester {
+				ok, detail, err = tester.TestWithOverride(r.Context(), domain, apiKey, proxy)
+			} else {
+				ok, detail, err = s.deps.MTeam.TestConnection(r.Context())
+			}
+		} else {
+			ok, detail, err = s.deps.MTeam.TestConnection(r.Context())
+		}
+	} else {
+		ok, detail, err = s.deps.MTeam.TestConnection(r.Context())
+	}
 	if err != nil {
 		errMsg := strings.TrimSpace(err.Error())
 		detail = strings.TrimSpace(detail)
@@ -1684,6 +1795,10 @@ func (s *Server) handleMTeamDownload(w http.ResponseWriter, r *http.Request) {
 	mediaType := resolveManualDownloadMediaType(req.MediaType, title, strings.TrimSpace(req.Category))
 	task, err := s.deps.Download.SubmitTorrentBytes(r.Context(), filename, data, title, mediaType, req.IsBrush)
 	if err != nil {
+		if isSpaceGuardCircuitOpenError(err) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("磁盘空间熔断保护已触发，无法提交下载: %v", err))
+			return
+		}
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("submit torrent to qbittorrent failed: %v", err))
 		return
 	}
@@ -1946,6 +2061,8 @@ func (s *Server) handleBrushRunTask(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		lowerMsg := strings.ToLower(err.Error())
 		switch {
+		case isSpaceGuardCircuitOpenError(err):
+			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("磁盘空间熔断保护已触发，无法启动刷流任务: %v", err))
 		case errors.Is(err, sql.ErrNoRows) || strings.Contains(lowerMsg, "not found"):
 			writeError(w, http.StatusNotFound, fmt.Sprintf("brush task %d not found: %v", id, err))
 		case strings.Contains(lowerMsg, "invalid include_regex") ||
@@ -2179,11 +2296,22 @@ func (s *Server) handleQBTorrents(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, list)
 }
 
+func canonicalQBState(st string) string {
+	switch st {
+	case "stoppedDL":
+		return "pausedDL"
+	case "stoppedUP":
+		return "pausedUP"
+	default:
+		return st
+	}
+}
+
 func matchesQBTorrentFilter(t *model.QBTorrent, categoryFilter, stateFilter, keyword string) bool {
 	if categoryFilter != "" && t.Category != categoryFilter {
 		return false
 	}
-	if stateFilter != "" && t.State != stateFilter {
+	if stateFilter != "" && canonicalQBState(t.State) != canonicalQBState(stateFilter) {
 		return false
 	}
 	if keyword != "" &&
@@ -2367,6 +2495,10 @@ func (s *Server) handleQBDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.deps.Download.SubmitURL(r.Context(), req.URL, strings.TrimSpace(req.Title), req.MediaType, req.IsBrush)
 	if err != nil {
+		if isSpaceGuardCircuitOpenError(err) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("磁盘空间熔断保护已触发，无法提交下载: %v", err))
+			return
+		}
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("submit download url failed: %v", err))
 		return
 	}
@@ -2502,6 +2634,7 @@ func (s *Server) handleDoubanSync(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "subscribe")
 		return
 	}
+	clearWriteDeadline(w)
 	res, err := s.deps.Subscribe.SyncDouban(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("douban sync failed: %v", err))
@@ -3038,6 +3171,7 @@ func (s *Server) handleSubSearchAll(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "subscribe")
 		return
 	}
+	clearWriteDeadline(w)
 	res, err := s.deps.Subscribe.SearchAll(r.Context())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("search all subscriptions failed: %v", err))
@@ -3048,11 +3182,11 @@ func (s *Server) handleSubSearchAll(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, res)
 }
 
-// --- Emby ---
+// --- Emby / Media Library ---
 
 func (s *Server) handleEmbyStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Emby == nil {
-		writeServiceUnavailable(w, "emby")
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
 	var (
@@ -3073,7 +3207,7 @@ func (s *Server) handleEmbyStatus(w http.ResponseWriter, r *http.Request) {
 	}()
 	wg.Wait()
 	if connErr != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("emby connection failed: %v", connErr))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("媒体库连接失败: %s", neutralizeMediaLibraryError(connErr)))
 		return
 	}
 	resp := map[string]any{
@@ -3081,7 +3215,7 @@ func (s *Server) handleEmbyStatus(w http.ResponseWriter, r *http.Request) {
 		"server_name": serverName,
 	}
 	if countErr != nil {
-		resp["counts_error"] = countErr.Error()
+		resp["counts_error"] = neutralizeMediaLibraryError(countErr)
 	} else {
 		resp["counts"] = counts
 	}
@@ -3090,12 +3224,12 @@ func (s *Server) handleEmbyStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEmbyLibraries(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Emby == nil {
-		writeServiceUnavailable(w, "emby")
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
 	libs, err := s.deps.Emby.GetLibraries(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("get emby libraries failed: %v", err))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("获取媒体库列表失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	if libs == nil {
@@ -3120,7 +3254,7 @@ func normalizeEmbyItemType(raw string) string {
 
 func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Emby == nil {
-		writeServiceUnavailable(w, "emby")
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
 	itemType := normalizeEmbyItemType(r.URL.Query().Get("type"))
@@ -3134,7 +3268,7 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 		if ps, ok := s.deps.Emby.(EmbyPagedService); ok {
 			list, total, err := ps.ListItemsPaged(itemType, rawQuery, pageSize, (page-1)*pageSize)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, fmt.Sprintf("list emby items failed: %v", err))
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("查询媒体库条目失败: %s", neutralizeMediaLibraryError(err)))
 				return
 			}
 			if total == 0 {
@@ -3143,7 +3277,7 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 				page = tp
 				list, total, err = ps.ListItemsPaged(itemType, rawQuery, pageSize, (page-1)*pageSize)
 				if err != nil {
-					writeError(w, http.StatusInternalServerError, fmt.Sprintf("list emby items failed: %v", err))
+					writeError(w, http.StatusInternalServerError, fmt.Sprintf("查询媒体库条目失败: %s", neutralizeMediaLibraryError(err)))
 					return
 				}
 				if total == 0 {
@@ -3158,7 +3292,7 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.deps.Emby.ListItems(itemType, 10000)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("list emby items failed: %v", err))
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("查询媒体库条目失败: %s", neutralizeMediaLibraryError(err)))
 			return
 		}
 		if query != "" {
@@ -3174,7 +3308,7 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 		if ps, ok := s.deps.Emby.(EmbyPagedService); ok {
 			items, _, err := ps.ListItemsPaged(itemType, rawQuery, limit, 0)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, fmt.Sprintf("list emby items failed: %v", err))
+				writeError(w, http.StatusInternalServerError, fmt.Sprintf("查询媒体库条目失败: %s", neutralizeMediaLibraryError(err)))
 				return
 			}
 			if items == nil {
@@ -3190,7 +3324,7 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := s.deps.Emby.ListItems(itemType, fetchLimit)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("list emby items failed: %v", err))
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("查询媒体库条目失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	if query != "" {
@@ -3204,12 +3338,13 @@ func (s *Server) handleEmbyItems(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEmbySync(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Emby == nil {
-		writeServiceUnavailable(w, "emby")
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
+	clearWriteDeadline(w)
 	items, err := s.deps.Emby.SyncLibrary(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("sync emby library failed: %v", err))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("同步媒体库失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	s.invalidateDashboardCache()
@@ -3230,11 +3365,11 @@ func (s *Server) handleEmbySync(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEmbyRefresh(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Emby == nil {
-		writeServiceUnavailable(w, "emby")
+		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
 	if err := s.deps.Emby.RefreshLibrary(r.Context()); err != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("refresh emby library failed: %v", err))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("刷新媒体库失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	s.invalidateDashboardCache()
@@ -3245,7 +3380,7 @@ func (s *Server) handleEmbyRefresh(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEmbyAnalysisLatest(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match"))
@@ -3253,7 +3388,7 @@ func (s *Server) handleEmbyAnalysisLatest(w http.ResponseWriter, r *http.Request
 	if etagSvc, ok := s.deps.EmbyAudit.(EmbyAuditETagService); ok && (ifNoneMatch != "" || !hasRawSvc) {
 		etag, err := etagSvc.GetLatestReportETag()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("load latest emby analysis failed: %v", err))
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("加载最新媒体库巡检报告失败: %s", neutralizeMediaLibraryError(err)))
 			return
 		}
 		if etag == "" {
@@ -3273,7 +3408,7 @@ func (s *Server) handleEmbyAnalysisLatest(w http.ResponseWriter, r *http.Request
 	if hasRawSvc {
 		rawETag, rawBytes, err := rawSvc.GetLatestReportRaw()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, fmt.Sprintf("load latest emby analysis failed: %v", err))
+			writeError(w, http.StatusInternalServerError, fmt.Sprintf("加载最新媒体库巡检报告失败: %s", neutralizeMediaLibraryError(err)))
 			return
 		}
 		if rawETag != "" && etagMatches(ifNoneMatch, rawETag) {
@@ -3300,7 +3435,7 @@ func (s *Server) handleEmbyAnalysisLatest(w http.ResponseWriter, r *http.Request
 	}
 	rep, err := s.deps.EmbyAudit.GetLatestReport()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load latest emby analysis failed: %v", err))
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("加载最新媒体库巡检报告失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-cache")
@@ -3309,7 +3444,7 @@ func (s *Server) handleEmbyAnalysisLatest(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleEmbyAnalysisStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	writeOK(w, s.deps.EmbyAudit.GetStatus())
@@ -3317,7 +3452,7 @@ func (s *Server) handleEmbyAnalysisStatus(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	cfg := s.getConfigRO()
@@ -3361,7 +3496,7 @@ func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 				writeOK(w, map[string]any{"started": false, "status": st})
 				return
 			}
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("start async emby analysis failed: %v", err))
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("启动异步媒体库巡检失败: %s", neutralizeMediaLibraryError(err)))
 			return
 		}
 		s.invalidateDashboardCache()
@@ -3369,6 +3504,7 @@ func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clearWriteDeadline(w)
 	rep, err := s.deps.EmbyAudit.AnalyzeLibrary(r.Context(), opts)
 	if err != nil {
 		lower := strings.ToLower(err.Error())
@@ -3376,7 +3512,7 @@ func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("emby library analysis failed: %v", err))
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("媒体库巡检分析失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	s.invalidateDashboardCache()
@@ -3385,7 +3521,7 @@ func (s *Server) handleEmbyAnalysisRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEmbyAnalysisMTeamCheck(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	var req embyaudit.MTeamCheckRequest
@@ -3407,7 +3543,7 @@ func (s *Server) handleEmbyAnalysisMTeamCheck(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleEmbyAnalysisSupplement(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	body, err := readJSONBody(r)
@@ -3460,7 +3596,7 @@ func (s *Server) handleEmbyAnalysisSupplement(w http.ResponseWriter, r *http.Req
 
 func (s *Server) handleEmbyEducationTag(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	var req embyaudit.ApplyEducationTagsRequest
@@ -3487,7 +3623,7 @@ func (s *Server) handleEmbyEducationTag(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleEmbyEducationOrganize(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	var req embyaudit.OrganizeEducationRequest
@@ -3499,6 +3635,9 @@ func (s *Server) handleEmbyEducationOrganize(w http.ResponseWriter, r *http.Requ
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	clearWriteDeadline(w)
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	res, err := s.deps.EmbyAudit.OrganizeEducationResources(r.Context(), req)
 	if err != nil {
 		lower := strings.ToLower(err.Error())
@@ -3518,12 +3657,12 @@ func (s *Server) handleEmbyEducationOrganize(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleEmbyUnrecognizedOrganize(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	svc, ok := s.deps.EmbyAudit.(EmbyAuditUnrecognizedService)
 	if !ok {
-		writeServiceUnavailable(w, "emby_audit_unrecognized")
+		writeError(w, http.StatusServiceUnavailable, "媒体库未识别整理服务未配置")
 		return
 	}
 	var req embyaudit.OrganizeUnrecognizedRequest
@@ -3535,6 +3674,9 @@ func (s *Server) handleEmbyUnrecognizedOrganize(w http.ResponseWriter, r *http.R
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	clearWriteDeadline(w)
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	res, err := svc.OrganizeUnrecognizedItems(r.Context(), req)
 	if err != nil {
 		lower := strings.ToLower(err.Error())
@@ -3554,7 +3696,7 @@ func (s *Server) handleEmbyUnrecognizedOrganize(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleAISubscriptionAuditLatest(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	svc, ok := s.deps.EmbyAudit.(AISubscriptionAuditService)
@@ -3576,7 +3718,7 @@ func (s *Server) handleAISubscriptionAuditLatest(w http.ResponseWriter, r *http.
 
 func (s *Server) handleAISubscriptionAuditRun(w http.ResponseWriter, r *http.Request) {
 	if s.deps.EmbyAudit == nil {
-		writeServiceUnavailable(w, "emby_audit")
+		writeError(w, http.StatusServiceUnavailable, "媒体库巡检服务未配置")
 		return
 	}
 	svc, ok := s.deps.EmbyAudit.(AISubscriptionAuditService)
@@ -3646,6 +3788,7 @@ func (s *Server) handleOrganizerSyncQB(w http.ResponseWriter, r *http.Request) {
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	clearWriteDeadline(w)
 	s.organizingInFlight.Add(1)
 	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.SyncCompletedDownloads(r.Context(), req.DryRun)
@@ -3677,6 +3820,7 @@ func (s *Server) handleOrganizerSyncDirs(w http.ResponseWriter, r *http.Request)
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	clearWriteDeadline(w)
 	s.organizingInFlight.Add(1)
 	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.SyncDirectories(r.Context(), strings.TrimSpace(req.SyncDirID), req.DryRun)
@@ -3712,6 +3856,7 @@ func (s *Server) handleOrganizerAIOrganize(w http.ResponseWriter, r *http.Reques
 		req.DryRun = true
 	}
 	req.DryRun = req.DryRun || s.getConfigRO().Organizer.DryRun
+	clearWriteDeadline(w)
 	s.organizingInFlight.Add(1)
 	defer s.organizingInFlight.Add(-1)
 	summary, err := s.deps.Organizer.RunAIOrganize(r.Context(), strings.TrimSpace(req.TargetDir), req.DryRun)
@@ -3819,6 +3964,9 @@ func (s *Server) handleOrganizerRetry(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "torrent_hash, source_path, or all_failed=true is required")
 		return
 	}
+	clearWriteDeadline(w)
+	s.organizingInFlight.Add(1)
+	defer s.organizingInFlight.Add(-1)
 	res, err := ctrl.RetryFailed(r.Context(), req)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "required") {
@@ -3888,6 +4036,33 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func writeServiceUnavailable(w http.ResponseWriter, serviceName string) {
 	writeError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s service is not configured", serviceName))
+}
+
+func isSpaceGuardCircuitOpenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, brush.ErrSpaceGuardCircuitOpen) ||
+		errors.Is(err, download.ErrSpaceGuardCircuitOpen) ||
+		strings.Contains(err.Error(), "熔断保护")
+}
+
+func neutralizeMediaLibraryError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return ""
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "emby and built-in media services are disabled") {
+		return "媒体库未启用（请在系统配置中开启内置影院或外部兼容服务）"
+	}
+	if strings.HasPrefix(lower, "emby ") {
+		return "外部媒体服务" + msg[4:]
+	}
+	return msg
 }
 
 func readJSONBody(r *http.Request) ([]byte, error) {
@@ -4055,6 +4230,10 @@ func filterDownloadTasksInMem(tasks []model.DownloadTask, keyword, organizedFilt
 			}
 		case "pending", "0", "false":
 			if t.Organized {
+				continue
+			}
+		case "failed", "error":
+			if t.Organized || (t.OrganizeRetryCount <= 0 && t.OrganizeError == "") {
 				continue
 			}
 		}

@@ -200,7 +200,7 @@ func TestUIContractInvariants(t *testing.T) {
 		"controlQBByIdx(${idx},'recheck')",
 		"controlQBByIdx(${idx},'delete',false)",
 		"controlQBByIdx(${idx},'delete',true)",
-		"该种子受防误删保护（尚未入库 Emby），确定要强制删除吗？",
+		"该种子受防误删保护（尚未入库媒体库），确定要强制删除吗？",
 	} {
 		if !strings.Contains(script, needle) {
 			t.Errorf("[H1/H2] expected %q in script", needle)
@@ -321,6 +321,58 @@ func TestUIContractInvariants(t *testing.T) {
 	}
 	if strings.Count(htmlDoc, "--rp-underlay: rgba(0, 0, 0, 0.58);") < 2 {
 		t.Error("[AutoUpdate] expected dark underlay/shadow tokens in both vela and catppuccin dark palettes")
+	}
+
+	// [Branding] Ensure visible HTML text, user-facing HTML attributes, and user-facing JS copy contain ZERO legacy "Emby" branding.
+	styleRe := regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`)
+	commentRe := regexp.MustCompile(`(?s)<!--.*?-->`)
+	tagRe := regexp.MustCompile(`<[^>]+>`)
+	markupNoStyleOrComments := commentRe.ReplaceAllString(styleRe.ReplaceAllString(markup, ""), "")
+	visibleText := tagRe.ReplaceAllString(markupNoStyleOrComments, "\n")
+	if strings.Contains(strings.ToLower(visibleText), "emby") {
+		for _, line := range strings.Split(visibleText, "\n") {
+			if strings.Contains(strings.ToLower(line), "emby") {
+				t.Errorf("[Branding] found legacy Emby text in visible HTML markup: %q", strings.TrimSpace(line))
+			}
+		}
+	}
+	userAttrRe := regexp.MustCompile(`(?i)\b(?:title|placeholder|alt|aria-label)="([^"]*)"`)
+	for _, m := range userAttrRe.FindAllStringSubmatch(markupNoStyleOrComments, -1) {
+		if strings.Contains(strings.ToLower(m[1]), "emby") {
+			t.Errorf("[Branding] found legacy Emby text in user-facing HTML attribute %s", m[0])
+		}
+	}
+	standaloneEmbyRe := regexp.MustCompile(`\bEmby\b`)
+	for i, line := range strings.Split(script, "\n") {
+		if standaloneEmbyRe.MatchString(line) {
+			t.Errorf("[Branding] found legacy standalone 'Emby' in script line %d: %s", i+1, strings.TrimSpace(line))
+		}
+	}
+	for _, needle := range []string{
+		"VelaBox 媒体库索引",
+		"TMDB 与外部兼容",
+		"TMDB 元数据与刮削配置",
+		"外部媒体服务兼容桥接",
+		"triggerMediaScanFromAnywhere(false)",
+		"emby: '外部兼容桥接'",
+		"#cmd-modal { z-index: 120; }",
+		"rp-mobile-cmd-btn",
+		"handleCmdInputKeydown(event)",
+		"pausedDL/stoppedDL",
+		"pausedUP/stoppedUP",
+		`<option value="Video">教育 / 视频</option>`,
+		`<option value="rc">rc (候选版)</option>`,
+		`<option value="nightly">nightly (每日构建)</option>`,
+		`id="cfg-srv-port" step="1" min="1" max="65535"`,
+		`id="cfg-sg-target" step="0.5" min="50" max="98"`,
+		`id="audit-edu-checkall"`,
+		`id="audit-edu-sel-cnt"`,
+		`onclick="testMTeamFromConfig()"`,
+		`onclick="loadCinemaCapabilities(true)"`,
+	} {
+		if !strings.Contains(htmlDoc, needle) {
+			t.Errorf("[Branding/Audit4] expected %q in index.html", needle)
+		}
 	}
 }
 
@@ -718,7 +770,7 @@ const state = vm.runInContext('state', ctx);
   assert(toasts.some(x => x.cls.includes('err') && x.text.includes('mteam 502')), 'M5 searchOneSub error toast');
   resetLogs();
   await ctx.loadEmbyItems();
-  assert(elements['emby-items-body'].innerHTML.includes('加载 Emby 索引失败'), 'M5 loadEmbyItems renders error');
+  assert(elements['emby-items-body'].innerHTML.includes('加载媒体库索引失败'), 'M5 loadEmbyItems renders error');
   assert(toasts.some(x => x.cls.includes('err')), 'M5 loadEmbyItems toasts error');
 
   // 13. [M8 + M9] formatEpisodeTag, analyzePreview, loadOrganizeRecords, runOrganize, loadQBTasks
@@ -1194,7 +1246,7 @@ const state = vm.runInContext('state', ctx);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/subscriptions/unavailable').length, 1, 'switchSubPane(unavailable) reloads when dirty');
 
-  // 18c. EmbyAudit lazy fetch when on AI records + concurrent Promise.all + gated hidden-pane mutation refreshes
+  // 18c. EmbyAudit overview KPI hydration on AI records when unloaded/dirty + concurrent Promise.all + gated hidden-pane mutation refreshes
   resetLogs();
   state.activeTab = 'ai';
   state.embySub = 'records';
@@ -1204,12 +1256,22 @@ const state = vm.runInContext('state', ctx);
   fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) });
   ctx.loadAITab();
   await new Promise(r => setImmediate(r));
-  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadAITab on records skips /api/v1/emby/analysis');
-  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis/status'), 'loadAITab on records skips /api/v1/emby/analysis/status');
-  assert.strictEqual(state.embyAuditDirty, true, 'loadAITab on records marks embyAuditDirty=true');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadAITab on records hydrates Overview KPIs when !embyAuditLoaded');
+  assert(fetchCalls.some(c => c.url === '/api/v1/emby/analysis/status'), 'loadAITab on records fetches analysis status when !embyAuditLoaded');
+  assert.strictEqual(state.embyAuditLoaded, true, 'loadAITab marks embyAuditLoaded=true after loading');
+
+  // When already loaded and clean on records, loadAITab skips duplicate /emby/analysis
+  resetLogs();
+  state.embyAuditLoaded = true;
+  state.embyAuditDirty = false;
+  ctx.loadAITab();
+  await new Promise(r => setImmediate(r));
+  assert(!fetchCalls.some(c => c.url === '/api/v1/emby/analysis'), 'loadAITab on records skips /api/v1/emby/analysis when already loaded and clean');
 
   // Verify loadEmbyAudit issues analysis and status CONCURRENTLY via Promise.all
   resetLogs();
+  state.embyAuditLoaded = false;
+  state.embyAuditDirty = true;
   let resolveRep, resolveSt;
   const startedUrls = [];
   fetchHandler = async (url) => {
@@ -1778,8 +1840,8 @@ const state = vm.runInContext('state', ctx);
   assert(elements['audit-kpi-unrec'].textContent.includes('2 项'), 'unrecognized KPI count rendered');
   assert.strictEqual(elements['emby-unrec-cnt'].textContent, '(2)', 'unrecognized subtab badge rendered');
   assert(elements['audit-unrec-body'].innerHTML.includes('剧场版 X医生'), 'recognized target title rendered');
-  assert(elements['audit-unrec-body'].innerHTML.includes('/mnt/外语电影/剧场版 X医生 (2024)'), 'planned Emby target path rendered');
-  assert(elements['audit-unrec-body'].innerHTML.includes('归位到 Emby'), 'organize button rendered');
+  assert(elements['audit-unrec-body'].innerHTML.includes('/mnt/外语电影/剧场版 X医生 (2024)'), 'planned media library target path rendered');
+  assert(elements['audit-unrec-body'].innerHTML.includes('归位到媒体库'), 'organize button rendered');
 
   let unrecOrgBody = null;
   fetchHandler = async (url, opts) => {
@@ -1943,6 +2005,8 @@ const state = vm.runInContext('state', ctx);
   await ctx.openSubDetailModal(43);
   assert(elements['sub-detail-body'].innerHTML.includes('第 1 季') && elements['sub-detail-body'].innerHTML.includes('第 2 季'), 'Detail modal renders multi-season tabs');
   assert(elements['sub-detail-body'].innerHTML.includes('toggleDetailEpisode(5)'), 'Detail modal renders interactive episode chips');
+  assert(elements['sub-detail-body'].innerHTML.includes('媒体库已入库'), 'Detail modal uses VelaBox media library copy');
+  assert(!elements['sub-detail-body'].innerHTML.includes('Emby'), 'Detail modal contains no legacy Emby branding');
   ctx.toggleDetailEpisode(5);
   await ctx.saveDetailSeasonEpisodes();
   assert(savedEpPut && Array.isArray(savedEpPut.missing_episodes) && savedEpPut.missing_episodes.includes(5), 'saveDetailSeasonEpisodes sends updated missing_episodes');
@@ -2162,6 +2226,7 @@ const state = vm.runInContext('state', ctx);
   // Styled modal confirm flow (no raw window.confirm()) showing authoritative backend active_tasks.
   confirmPrompts.length = 0;
   const applyPromiseCancel = ctx.applySystemUpdate();
+  await new Promise(r => setImmediate(r));
   assert.strictEqual(confirmPrompts.length, 0, 'applySystemUpdate must use styled modal, not raw window.confirm()');
   assert(elements['upd-confirm-modal'].classList.contains('open'), 'styled update confirm modal opened');
   assert(elements['upd-confirm-body'].innerHTML.includes('活跃刷流 2 项'), 'confirm modal displays backend active_tasks');
@@ -2173,6 +2238,7 @@ const state = vm.runInContext('state', ctx);
   state.updateStatus.running_in_docker = true;
   state.updateStatus.can_self_update = true;
   const applyPromiseOk = ctx.applySystemUpdate();
+  await new Promise(r => setImmediate(r));
   assert(elements['upd-confirm-body'].innerHTML.includes('Docker 容器提示'), 'confirm modal displays Docker warning');
   assert(elements['upd-confirm-body'].innerHTML.includes('下载中 1 项'), 'confirm modal displays active_tasks alongside Docker warning');
   ctx.resolveUpdateConfirm(true);
@@ -2695,7 +2761,7 @@ const state = vm.runInContext('state', ctx);
     return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
   };
   await ctx.triggerMediaScan(true);
-  assert.deepStrictEqual(scanBodySent, { async: true, hydrate: true, force: true }, 'triggerMediaScan(true) sends async=true, hydrate=true, force=true');
+  assert.deepStrictEqual(scanBodySent, { async: true, hydrate: true, force: false }, 'triggerMediaScan(true) sends async=true, hydrate=true, force=false');
   assert(state.cinemaScanPollTimer !== null, 'triggerMediaScan starts scan poll');
   ctx.stopCinemaScanPoll();
 
@@ -2907,7 +2973,8 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(hubFetchedDuringTeardown, true, 'Hub fetched after progress flush resolved');
   delete elements['cinema-video'].canPlayType;
 
-  // 32. Dashboard Emby-free builtin mode (d.emby.mode === 'builtin') renders VelaCinema cleanly instead of alarming 离线/未连接.
+  // 32. Dashboard always prefers VelaBox built-in media library stats in KPI Card #2 when d.media.enabled is true
+  //     (even if legacy external bridge is also connected), and labels the optional module as 外部兼容桥接.
   resetLogs();
   fetchHandler = async (url) => {
     if (url === '/api/v1/dashboard') {
@@ -2917,9 +2984,9 @@ const state = vm.runInContext('state', ctx);
           code: 0,
           data: {
             uptime_sec: 1200,
-            modules: { media: true, emby: false },
-            emby: { mode: 'builtin', enabled: false, connected: false },
-            media: { enabled: true, stats: { movie_count: 12, series_count: 4, episode_count: 48, video_count: 2 } }
+            modules: { media: true, emby: true },
+            emby: { enabled: true, connected: true, library_count: 5, counts: { MovieCount: 99, SeriesCount: 88, EpisodeCount: 777 } },
+            media: { enabled: true, stats: { movie_count: 12, series_count: 4, episode_count: 48, video_count: 2, total_bytes: 1073741824 } }
           }
         })
       };
@@ -2927,9 +2994,35 @@ const state = vm.runInContext('state', ctx);
     return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
   };
   await ctx.loadDashboard();
-  assert.strictEqual(elements['stat-emby'].textContent, '12 影 · 4 剧', 'Builtin mode renders built-in media counts in #stat-emby');
-  assert(elements['stat-emby-meta'].textContent.includes('VelaCinema (内置媒体中心)'), 'Builtin mode labels #stat-emby-meta as VelaCinema (内置媒体中心)');
+  assert.strictEqual(elements['stat-emby-title'].textContent, 'VelaBox 媒体库', 'KPI Card #2 title uses VelaBox 媒体库');
+  assert.strictEqual(elements['stat-emby'].textContent, '12 影 · 4 剧', 'Built-in media counts take precedence over external bridge when d.media.enabled');
+  assert.strictEqual(elements['stat-emby-meta'].textContent, '48 集 · 1.00 GB', 'Built-in media meta shows episodes and formatted bytes');
   assert.strictEqual(elements['dock-emby'].textContent, '内置模式', 'Builtin mode renders 内置模式 in #dock-emby instead of 离线');
+  assert(elements['dash-modules'].innerHTML.includes('外部兼容桥接') && !elements['dash-modules'].innerHTML.includes('Emby'), 'Module status grid uses 外部兼容桥接');
+
+  // Fallback to external bridge stats only when !d.media?.enabled
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/dashboard') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            uptime_sec: 1201,
+            modules: { media: false, emby: true },
+            emby: { enabled: true, connected: true, library_count: 3, counts: { MovieCount: 9, SeriesCount: 2, EpisodeCount: 24 } },
+            media: { enabled: false }
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.loadDashboard();
+  assert.strictEqual(elements['stat-emby-title'].textContent, 'VelaBox 媒体库', 'External fallback still avoids Emby branding');
+  assert.strictEqual(elements['stat-emby'].textContent, '9 影 · 2 剧', 'Falls back to external bridge counts when !d.media.enabled');
+  assert.strictEqual(elements['stat-emby-meta'].textContent, '24 集 · 3 个库', 'Falls back to external bridge meta when !d.media.enabled');
 
   // 33. Empty library onboarding card, disabled notice, and toggleCinemaHeroWatchlist rollback on API error.
   ctx.renderCinemaHub({ stats: { movie_count: 0, series_count: 0, video_count: 0 }, hero: [], continue_watching: [], next_up: [], recently_added: [], top_rated: [], watchlist: [] });
@@ -2947,6 +3040,394 @@ const state = vm.runInContext('state', ctx);
   fetchHandler = async () => ({ ok: false, status: 500, text: async () => JSON.stringify({ code: 500, message: 'db locked' }) });
   await ctx.toggleCinemaHeroWatchlist();
   assert.strictEqual(state.cinemaHeroItems[0].watch_state.in_watchlist, false, 'toggleCinemaHeroWatchlist does NOT optimistically flip on API error');
+
+  // =========================================================================
+  // 4-Area Button & Closed-Loop Audit Regression Suite (Sections 34–37)
+  // =========================================================================
+
+  // 34. Area 1: Disk Space Guard global dry_run, confirm prompt details, 409 toast, toggleSidebarFlag on config tab,
+  //     quickAction Chinese labels & dry_run, API Key legacy cleanup, openStorageSettings on config, Escape topmost modal.
+  resetLogs();
+  ctx.renderStorageGuard({
+    enabled: false, dry_run: true, trigger_percent: 96, target_percent: 88, warn_percent: 90,
+    mounts: [{ mount_point: '/mnt/user', total_bytes: 1000, used_bytes: 970, free_bytes: 30, used_percent: 97.0, status: 'critical' }]
+  });
+  assert.strictEqual(elements['storage-dryrun-mode-pill'].style.display, 'inline-flex', 'A1-P0-1 dry_run pill visible');
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/storage/cleanup' && opts && opts.method === 'POST') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: { dry_run: true, total_freed_bytes: 1073741824, deleted_count: 0, would_delete_count: 1, skipped_count: 0, items: [{ tier: 2, category: 'brush', title: 'P1', path: '/dl/p1', size_bytes: 1073741824, action: 'would_delete' }] }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  confirmResponses.push(true);
+  await ctx.runStorageCleanup(false);
+  assert(confirmPrompts.length === 1 && confirmPrompts[0].includes('97.0%') && confirmPrompts[0].includes('88%') && confirmPrompts[0].includes('Tier 2') && confirmPrompts[0].includes('磁盘空间守卫当前未启用') && confirmPrompts[0].includes('全局演练模式'),
+    'A1-P0-2 confirm includes usage %, target %, Tiers 2-5, disabled & dry_run notices');
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('全局磁盘守卫处于演练模式，未实际删除文件')),
+    'A1-P0-1 warns when backend returned dry_run=true for live cleanup click');
+  assert(elements['storage-dryrun-box'].innerHTML.includes('前往关闭演练模式') && !elements['storage-dryrun-box'].innerHTML.includes('确认执行清理'),
+    'A1-P0-1 renders openStorageSettings button instead of infinite confirm loop');
+
+  // 409 handling on storage cleanup
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/storage/cleanup') return { ok: false, status: 409, text: async () => JSON.stringify({ code: 409, message: 'already running' }) };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.runStorageCleanup(true);
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('磁盘空间清理已在运行中，请稍候')), 'A1-P1-3 409 clean Chinese toast');
+
+  // toggleSidebarFlag while on #tab-config preserves unsaved form/JSON edits and warns on disabled prerequisite
+  resetLogs();
+  state.activeTab = 'config';
+  state.configObj = { server: { host: '0.0.0.0', port: 3000 }, mteam: { enabled: false }, qbittorrent: { enabled: true }, brush: { enabled: false } };
+  elements['cfg-srv-host'].value = '127.0.0.1-unsaved';
+  elements['cfg-json-text'].value = '{"unsaved":true}';
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/config' && (!opts || !opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { server: { host: '0.0.0.0', port: 3000 }, mteam: { enabled: false }, qbittorrent: { enabled: true }, brush: { enabled: false } } }) };
+    }
+    if (url === '/api/v1/config' && opts && opts.method === 'PUT') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: JSON.parse(opts.body) }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.toggleSidebarFlag('brush');
+  assert.strictEqual(elements['cfg-srv-host'].value, '127.0.0.1-unsaved', 'A1-P1-4 toggleSidebarFlag on config tab preserves unsaved form edits');
+  assert.strictEqual(elements['cfg-json-text'].value, '{"unsaved":true}', 'A1-P1-4 toggleSidebarFlag on config tab preserves unsaved JSON edits');
+  assert.strictEqual(elements['cfg-br-enabled'].checked, true, 'A1-P1-4 updates single brush checkbox in place');
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('M-Team')), 'A1-P1-4 warns when prerequisite mteam.enabled is false');
+
+  // openStorageSettings & openUpdateSettings when already on #tab-config skip loadConfig()
+  resetLogs();
+  state.activeTab = 'config';
+  state.cfgPanel = 'server';
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
+  ctx.openStorageSettings();
+  assert.strictEqual(state.cfgPanel, 'storage', 'A1-P1-7 openStorageSettings switches panel directly');
+  assert(!fetchCalls.some(c => c.url === '/api/v1/config'), 'A1-P1-7 openStorageSettings on config tab does NOT reload config');
+
+  // quickAction formats emby_refreshed -> 刷新媒体库, dry_run prefix, off-dashboard summary toast
+  resetLogs();
+  state.activeTab = 'qb';
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/organizer/sync-qb') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { dry_run: true, organized: 2, skipped: 1, emby_refreshed: true } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.quickAction('/api/v1/organizer/sync-qb', '整理完成', { dry_run: false });
+  assert(!elements['dash-action-result'].innerHTML.includes('emby_refreshed'), 'A1-P1-2 no raw emby_refreshed key');
+  assert(elements['dash-action-result'].innerHTML.includes('刷新媒体库') && elements['dash-action-result'].innerHTML.includes('[演练模式]'), 'A1-P1-2 Chinese labels & dry_run prefix');
+  assert(toasts.some(x => x.text.includes('[演练模式]') && x.text.includes('已入库 2')), 'A1-P1-2 off-dashboard toast includes concise summary');
+
+  // saveApiKeyModal empty removes BOTH velabox_api_key and legacy nastools_api_key
+  resetLogs();
+  localStorage.setItem('velabox_api_key', 'k1');
+  localStorage.setItem('nastools_api_key', 'k2');
+  elements['modal-apikey-input'].value = '';
+  state.activeTab = 'dashboard';
+  ctx.saveApiKeyModal();
+  assert.strictEqual(localStorage.getItem('velabox_api_key'), null, 'A1-P1-5 removes velabox_api_key');
+  assert.strictEqual(localStorage.getItem('nastools_api_key'), null, 'A1-P1-5 removes legacy nastools_api_key');
+  assert(fetchCalls.some(c => c.url === '/healthz'), 'A1-P1-5 calls checkHealth()');
+  assert(fetchCalls.some(c => c.url === '/api/v1/dashboard?refresh=1'), 'A1-P1-6 explicit refresh sends ?refresh=1');
+
+  // Escape closes ONLY topmost open modal (cmd-modal above cinema-player-modal)
+  resetLogs();
+  state.playerActive = false;
+  elements['cinema-detail-modal'].classList.add('open');
+  elements['cinema-player-modal'].classList.add('open');
+  elements['cmd-modal'].classList.add('open');
+  (docListeners['keydown'] || []).forEach(fn => fn({ key: 'Escape', preventDefault: () => {} }));
+  assert(!elements['cmd-modal'].classList.contains('open'), 'A1-P2 Escape closes topmost cmd-modal');
+  assert(elements['cinema-player-modal'].classList.contains('open'), 'A1-P2 Escape leaves player modal underneath open');
+  assert(elements['cinema-detail-modal'].classList.contains('open'), 'A1-P2 Escape leaves detail modal underneath open');
+  elements['cinema-player-modal'].classList.remove('open');
+  elements['cinema-detail-modal'].classList.remove('open');
+
+  // pickPalette Chinese display name
+  resetLogs();
+  ctx.pickPalette('vela/teal');
+  assert(toasts.some(x => x.text.includes('Vela · 海青')), 'A1-P2 pickPalette shows Chinese display name');
+
+  // 35. Area 2: Remux offset/Infinity duration/start_sec subtitles, mov_text+capabilities lazy load,
+  //     detail version file_id match, hydrate merge ID + art nonce, capabilities?refresh=1, global scan poll retry+warnings.
+  resetLogs();
+  state.cinemaCapabilities = null;
+  state.playerInfo = null;
+  state.playerMode = 'direct';
+  state.playerRemuxOffsetSec = 0;
+  let remuxProgressBody = null;
+  let remuxMarkerBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/media/capabilities') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ffmpeg_available: true, hw_accels: ['vaapi'] } }) };
+    }
+    if (url === '/api/v1/media/capabilities?refresh=1') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ffmpeg_available: true, hw_accels: ['vaapi'] } }) };
+    }
+    if (url.startsWith('/api/v1/media/items/ep-rmx/playinfo')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-rmx', item_type: 'episode', title: '第1集', season_number: 0, episode_number: 1, runtime_ms: 3600000 },
+            selected_file: { id: 'f-rmx', duration_ms: 3600000 },
+            files: [{ id: 'f-rmx', version_label: '4K' }],
+            subtitles: [{ id: 'sub-mt', format: 'mov_text', language: 'zh', title: '内封MP4', source: 'embedded', is_default: true }],
+            markers: [{ item_id: 'ep-rmx', kind: 'intro', start_ms: 100000, end_ms: 180000 }],
+            next_episode: { id: 'ep-rmx-2', season_number: 0, episode_number: 2, title: '第2集' },
+            watch_state: { position_ms: 120000, duration_ms: 3600000, watched: false },
+            direct_play_url: '/api/v1/media/stream/f-rmx?token=t2',
+            direct_remux_url: '/api/v1/media/remux/f-rmx.mp4?token=t2',
+            stream_token: 't2',
+            can_remux: true
+          }
+        })
+      };
+    }
+    if (url === '/api/v1/media/progress' && opts && opts.method === 'POST') {
+      remuxProgressBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    if (url.endsWith('/markers') && opts && opts.method === 'POST') {
+      remuxMarkerBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.openCinemaPlayer('ep-rmx', '', 'remux');
+  assert(fetchCalls.some(c => c.url === '/api/v1/media/capabilities'), 'A2-P1-6 openCinemaPlayer lazily fetched capabilities');
+  assert.strictEqual(state.playerSubId, 'sub-mt', 'A2-P1-6 mov_text embedded subtitle enabled once capabilities loaded');
+  assert.strictEqual(state.playerRemuxOffsetSec, 120, 'A2-P0-1 playerRemuxOffsetSec set to resumeSec=120');
+  assert(state.playerActiveSubUrl.includes('start_sec=120'), 'A2-P0-1 WebVTT subtitle appends start_sec=120 in Remux mode');
+  elements['cinema-video'].currentTime = 15;
+  elements['cinema-video'].duration = Infinity;
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'A2-P0-1 Infinity duration does not falsely trigger Auto-Next');
+  assert.strictEqual(elements['player-skip-btn'].style.display, 'inline-flex', 'A2-P0-1 absolute time 135s triggers intro skip window 100s..180s');
+  await ctx.markPlayerIntroEnd();
+  assert.strictEqual(remuxMarkerBody && remuxMarkerBody.end_ms, 135000, 'A2-P0-1 markPlayerIntroEnd uses absolute time 135s');
+  await ctx.reportPlayerProgress('heartbeat', true);
+  assert.strictEqual(remuxProgressBody && remuxProgressBody.position_ms, 135000, 'A2-P0-1 reportPlayerProgress reports absolute 135s');
+  assert.strictEqual(remuxProgressBody && remuxProgressBody.duration_ms, 3600000, 'A2-P0-1 reportPlayerProgress falls back to metadata duration instead of Infinity');
+  await ctx.closeCinemaPlayer();
+  assert.strictEqual(state.playerRemuxOffsetSec, 0, 'A2-P0-1 teardown resets playerRemuxOffsetSec to 0');
+
+  // loadCinemaCapabilities(true) uses ?refresh=1 and toasts
+  resetLogs();
+  await ctx.loadCinemaCapabilities(true);
+  assert(fetchCalls.some(c => c.url === '/api/v1/media/capabilities?refresh=1'), 'A2-P1-1 loadCinemaCapabilities(true) sends ?refresh=1');
+  assert(toasts.some(x => x.text.includes('FFmpeg 已就绪')), 'A2-P1-1 loadCinemaCapabilities(true) emits toast');
+
+  // openCinemaDetail matches watch_state.file_id; hydrateCinemaItem uses updated.id & art cache bust
+  resetLogs();
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/media/items/m-v/hydrate') && opts && opts.method === 'POST') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 'm-v-merged' } }) };
+    }
+    if (url.startsWith('/api/v1/media/items/m-v?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: {
+              id: 'm-v', item_type: 'episode', series_id: 'ser-parent', title: '多版本测试',
+              watch_state: { file_id: 'f-2' },
+              files: [{ id: 'f-1', version_label: '1080p' }, { id: 'f-2', version_label: '4K' }]
+            }
+          }
+        })
+      };
+    }
+    if (url.startsWith('/api/v1/media/items/m-v-merged?')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { item: { id: 'm-v-merged', item_type: 'episode', series_id: 'ser-parent', title: '合并后' } } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.openCinemaDetail('m-v', 'ser-parent');
+  assert.strictEqual(state.cinemaDetailVersionIdx, 1, 'A2-P1-7 detail initializes version index from watch_state.file_id');
+  await ctx.hydrateCinemaItem('m-v');
+  assert.strictEqual(state.cinemaDetail.item.id, 'm-v-merged', 'A2-P1-5 hydrateCinemaItem reloads merged updated.id');
+  assert.strictEqual(state.cinemaDetailParentSeriesId, 'ser-parent', 'A2-P1-5 preserves cinemaDetailParentSeriesId');
+  assert(ctx.cinemaArtworkUrl('m-v-merged', 'poster', 'w342').includes('v='), 'A2-P1-5 artwork URL includes cache-busting v=');
+  ctx.closeModal('cinema-detail-modal');
+
+  // 36. Area 3: 0-episode save confirm, openSubModalFromDetail related_subscriptions + GET fallback,
+  //     Douban duplicate guard, sub-search season & button state, history media badge, brush delete active warning.
+  resetLogs();
+  let subPutBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/subscriptions/999' && (!opts || !opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 999, title: '远端订阅', media_type: 'tv', state: 'active' } }) };
+    }
+    if (url === '/api/v1/subscriptions/55' && opts && opts.method === 'PUT') {
+      subPutBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { id: 55, title: '零集测试' } }) };
+    }
+    if (url === '/api/v1/subscriptions/55/detail') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { subscription: { id: 55, title: '零集测试', media_type: 'tv', season: 1, state: 'active' }, seasons: [{ season: 1, episode_count: 10, subscription_id: 55 }] } }) };
+    }
+    if (url.startsWith('/api/v1/subscriptions/history?')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { items: [{ id: 1, title: '媒体片', media_type: 'movie', status: 'organized', source: 'emby' }], total: 1, page: 1, page_size: 20, total_pages: 1 } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  state.subDetail = {
+    subscription: { id: 55, title: '零集测试', media_type: 'tv', season: 1, state: 'active' },
+    seasons: [{ season: 1, episode_count: 10, subscription_id: 55 }],
+    related_subscriptions: [{ id: 56, title: '关联第2季', media_type: 'tv', season: 2, state: 'active' }]
+  };
+  state.subDetailSeason = 1;
+  state.subDetailTotalEps = 10;
+  state.subDetailSelectedEps = {};
+  confirmResponses.push(true);
+  await ctx.saveDetailSeasonEpisodes();
+  assert(confirmPrompts.some(p => p.includes('未勾选任何缺失集数')), 'A3-P1-1 confirms before saving 0 missing episodes');
+  assert(subPutBody && Array.isArray(subPutBody.missing_episodes) && subPutBody.missing_episodes.length === 0, 'A3-P1-1 sends explicit missing_episodes: []');
+
+  // openSubModalFromDetail preserves related_subscriptions before closing modal
+  state.subDetail = {
+    subscription: { id: 55, title: '主订阅', media_type: 'tv', season: 1, state: 'active' },
+    related_subscriptions: [{ id: 56, title: '关联第2季', media_type: 'tv', season: 2, state: 'active' }]
+  };
+  ctx.openSubModalFromDetail(56);
+  assert.strictEqual(elements['sub-title'].value, '关联第2季', 'A3-P1-2 captures related_subscriptions before closeModal clears subDetail');
+  ctx.closeModal('sub-add-modal');
+
+  // openSubModal async GET fallback
+  ctx.openSubModal(999);
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(elements['sub-title'].value, '远端订阅', 'A3-P1-2 async GET /api/v1/subscriptions/{id} fallback populates form');
+  ctx.closeModal('sub-add-modal');
+
+  // Douban duplicate guard
+  state.subscriptions = [{ id: 77, title: '沙丘', douban_id: '3001114', state: 'active' }];
+  state.doubanItems = [{ title: '沙丘', year: '2021', media_type: 'movie', douban_id: '3001114', rating: 8.0 }];
+  ctx.renderDoubanResults();
+  assert(elements['db-results-wall'].innerHTML.includes('已订阅') && elements['db-results-wall'].innerHTML.includes('openSubDetailModal(77)'), 'A3-P1-4 Douban card shows 已订阅 and opens existing detail');
+
+  // History source badge maps emby -> 媒体库
+  await ctx.loadSubHistory(false);
+  assert(elements['sub-hist-body'].innerHTML.includes('媒体库') && !elements['sub-hist-body'].innerHTML.includes('>emby<'), 'A3-P1-8 history maps source emby to 媒体库');
+
+  // deleteBrushTask active torrents warning
+  resetLogs();
+  state.brushStats = { tasks: [{ task_id: 9, active_count: 3 }] };
+  confirmResponses.push(false);
+  await ctx.deleteBrushTask(9);
+  assert(confirmPrompts.some(p => p.includes('3 个活跃刷流种子') && p.includes('1B/s')), 'A3-P1-9 deleteBrushTask warns about active torrents');
+
+  // jumpSubPane('history', 'downloading') pre-sets #sub-hist-status
+  ctx.jumpSubPane('history', 'downloading');
+  assert.strictEqual(elements['sub-hist-status'].value, 'downloading', 'A3-P2-4 jumpSubPane pre-sets #sub-hist-status');
+
+  // 37. Area 4: Auto-Update checking+apply_running polling, web_self_update_blocked_reason guard, cancel canceled=false,
+  //     pollServerBackOnline old-version timeout, supplementModalSeries season, filtered batch scope, testMTeamFromConfig, saveConfig restart hint.
+  resetLogs();
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0', platform: 'linux-amd64', running_in_docker: false, can_self_update: true,
+    web_self_update_blocked_reason: '请先配置 server.api_key',
+    status: 'available', update_available: true,
+    latest: { version: '1.3.0', release_notes: { zh: '更新' } }, progress: {}
+  });
+  assert(elements['upd-release-box'].innerHTML.includes('需先配置 API Key') && elements['upd-release-box'].innerHTML.includes("switchCfgPanel('server')"),
+    'A4-P1-6 web_self_update_blocked_reason disables apply and renders 去设置 API Key');
+
+  ctx.renderUpdateStatus({
+    current_version: 'v1.2.0', platform: 'linux-amd64', running_in_docker: false, can_self_update: true,
+    status: 'checking', apply_running: true, latest: { version: '1.3.0' }, progress: { percent: 0 }
+  });
+  assert(elements['upd-release-box'].innerHTML.includes('cancelSystemUpdate()'), 'A4-P0-1 checking + apply_running renders Cancel button');
+
+  // cancelSystemUpdate handles canceled=false
+  resetLogs();
+  fetchHandler = async (url) => {
+    if (url === '/api/v1/system/update/cancel') return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'verifying', canceled: false } }) };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.cancelSystemUpdate();
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('更新已进入替换阶段，无法取消')), 'A4-P2 cancelSystemUpdate warns when canceled=false');
+  ctx.stopUpdatePoll();
+
+  // pollServerBackOnline does NOT succeed at attempt 10 when version still mismatches
+  resetLogs();
+  activeTimers.clear();
+  let healthCalls = 0;
+  fetchHandler = async () => {
+    healthCalls++;
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'ok', version: 'v1.2.0' } }) };
+  };
+  ctx.pollServerBackOnline('1.3.0');
+  for (let i = 0; i < 45 && state.updateReconnectTimer; i++) {
+    const id = state.updateReconnectTimer;
+    const entry = activeTimers.get(id);
+    activeTimers.delete(id);
+    await entry.fn();
+  }
+  assert(healthCalls >= 40, 'A4-P1-10 pollServerBackOnline does not exit early at attempt 10 on old version');
+  assert.strictEqual(state.updateReconnectTimedOut, true, 'A4-P1-10 marks timeout when old version persists');
+  assert(toasts.some(x => x.cls.includes('warn') && x.text.includes('v1.2.0')), 'A4-P1-10 warns explicitly about old version on timeout');
+
+  // supplementModalSeries passes selected #audit-mt-season before closing modal
+  resetLogs();
+  let suppModalBody = null;
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/emby/analysis/supplement') {
+      suppModalBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { status: 'subscribed', message: 'ok' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  state.embyAuditReport = {
+    id: 'rep-s', summary: {},
+    missing_series: [{ emby_item_id: 'ms-s', title: '多季剧', media_type: 'tv', seasons: [{ season: 1, missing_episodes: [1] }, { season: 3, missing_episodes: [2] }] }],
+    education_groups: []
+  };
+  state.auditModalSeriesId = 'ms-s';
+  elements['audit-mt-season'].value = '3';
+  await ctx.supplementModalSeries('subscribe_only');
+  assert.strictEqual(suppModalBody && suppModalBody.season, 3, 'A4-P1-7 supplementModalSeries reads #audit-mt-season=3 before closing modal');
+
+  // testMTeamFromConfig sends unsaved form inputs via POST
+  resetLogs();
+  let mtCfgBody = null;
+  elements['cfg-mt-domain'].value = 'api.m-team.test';
+  elements['cfg-mt-apikey'].value = 'unsaved-key';
+  elements['cfg-mt-proxy'].value = 'http://127.0.0.1:7890';
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/mteam/test' && opts && opts.method === 'POST') {
+      mtCfgBody = JSON.parse(opts.body);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { ok: true, detail: 'connected' } }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.testMTeamFromConfig();
+  assert.deepStrictEqual(mtCfgBody, { domain: 'api.m-team.test', api_key: 'unsaved-key', proxy: 'http://127.0.0.1:7890' }, 'A4-P2-1 testMTeamFromConfig POSTs unsaved form fields');
+
+  // saveConfig restart hint when port changes
+  resetLogs();
+  state.cfgPanel = 'server';
+  state.configObj = { server: { host: '0.0.0.0', port: 3000, api_key: '', log_level: 'info', data_dir: '/data', tz: 'Asia/Shanghai' } };
+  ctx.fillConfigForm(state.configObj);
+  elements['cfg-srv-port'].value = '8080';
+  fetchHandler = async (url, opts) => {
+    if (url === '/api/v1/config' && opts && opts.method === 'PUT') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: JSON.parse(opts.body) }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.saveConfig();
+  assert(toasts.some(x => x.text.includes('部分基础服务参数需重启后生效')), 'A4-P2-2 saveConfig appends restart hint on port change');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

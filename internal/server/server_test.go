@@ -733,7 +733,8 @@ func TestHealthzAndEmbeddedUI(t *testing.T) {
 		"馒头搜索与刷流",
 		"qBittorrent 下载管理",
 		"豆瓣与订阅",
-		"Emby 媒体库",
+		"媒体影院",
+		"媒体库索引",
 		"AI 整理",
 		"系统配置",
 	} {
@@ -751,6 +752,12 @@ func TestHealthzAndEmbeddedUI(t *testing.T) {
 
 func TestDashboard(t *testing.T) {
 	env := newTestEnv(t)
+	if _, err := env.cfgMgr.Modify(func(c *config.Config) error {
+		c.Emby.Enabled = true
+		return nil
+	}); err != nil {
+		t.Fatalf("enable emby for dashboard test: %v", err)
+	}
 
 	rec := doReq(t, env.srv.Handler(), http.MethodGet, "/api/v1/dashboard", nil, nil)
 	if rec.Code != http.StatusOK {
@@ -1797,6 +1804,12 @@ func TestPutConfigValidationAtomicConcurrencyAndSecrets(t *testing.T) {
 
 func TestDashboardDisabledModulesConcurrencyAndBrushExclusion(t *testing.T) {
 	env := newTestEnv(t)
+	if _, err := env.cfgMgr.Modify(func(c *config.Config) error {
+		c.Emby.Enabled = true
+		return nil
+	}); err != nil {
+		t.Fatalf("enable emby for concurrency test: %v", err)
+	}
 
 	// Add a completed brush download task; it must NOT be counted in pending_organize.
 	env.dl.tasks = []model.DownloadTask{
