@@ -432,8 +432,10 @@ func (s *Service) GetCollection(id, profileID string) (*model.MediaCollection, e
 func (s *Service) evaluateSmartCollection(id, profileID string, includeItems bool) (*model.MediaCollection, error) {
 	now := time.Now().UTC()
 	fetchLimit := 200
+	skipEnrich := false
 	if !includeItems {
-		fetchLimit = 5
+		fetchLimit = 1
+		skipEnrich = true
 	}
 
 	var col model.MediaCollection
@@ -447,6 +449,7 @@ func (s *Service) evaluateSmartCollection(id, profileID string, includeItems boo
 			Sort:       "added_desc",
 			ProfileID:  profileID,
 			Limit:      fetchLimit,
+			SkipEnrich: skipEnrich,
 		})
 		if err != nil {
 			return nil, err
@@ -464,10 +467,11 @@ func (s *Service) evaluateSmartCollection(id, profileID string, includeItems boo
 
 	case smartColTopRated:
 		res, total, err := s.store.QueryMediaItems(store.MediaItemQuery{
-			MinRating: 8.0,
-			Sort:      "rating_desc",
-			ProfileID: profileID,
-			Limit:     fetchLimit,
+			MinRating:  8.0,
+			Sort:       "rating_desc",
+			ProfileID:  profileID,
+			Limit:      fetchLimit,
+			SkipEnrich: skipEnrich,
 		})
 		if err != nil {
 			return nil, err
@@ -489,6 +493,7 @@ func (s *Service) evaluateSmartCollection(id, profileID string, includeItems boo
 			Sort:        "added_desc",
 			ProfileID:   profileID,
 			Limit:       fetchLimit,
+			SkipEnrich:  skipEnrich,
 		})
 		if err != nil {
 			return nil, err
@@ -505,10 +510,15 @@ func (s *Service) evaluateSmartCollection(id, profileID string, includeItems boo
 		count = total
 
 	case smartColLargest:
-		res, _, err := s.store.QueryMediaItems(store.MediaItemQuery{
-			Sort:      "size_desc",
-			ProfileID: profileID,
-			Limit:     20,
+		largestLimit := 20
+		if !includeItems {
+			largestLimit = 1
+		}
+		res, total, err := s.store.QueryMediaItems(store.MediaItemQuery{
+			Sort:       "size_desc",
+			ProfileID:  profileID,
+			Limit:      largestLimit,
+			SkipEnrich: skipEnrich,
 		})
 		if err != nil {
 			return nil, err
@@ -522,13 +532,19 @@ func (s *Service) evaluateSmartCollection(id, profileID string, includeItems boo
 			UpdatedAt: now,
 		}
 		items = res
-		count = len(res)
+		if total > 20 {
+			count = 20
+		} else {
+			count = total
+		}
 
 	default:
 		return nil, sql.ErrNoRows
 	}
 
-	s.overlayPendingWatchStates(profileID, items)
+	if includeItems {
+		s.overlayPendingWatchStates(profileID, items)
+	}
 	col.ItemCount = count
 	populateCollectionArtFromItems(&col, items)
 	if includeItems {

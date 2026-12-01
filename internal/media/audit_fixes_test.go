@@ -1086,3 +1086,90 @@ func TestProbeMKV_SharedEBMLBudget(t *testing.T) {
 		t.Fatalf("expected budget to saturate cleanly at %d, got %d", mkvMaxElements, budget)
 	}
 }
+
+func TestSharedRootSecondaryCategoryAutoPartitionAndSelfHeal(t *testing.T) {
+	tmp := t.TempDir()
+	sharedRoot := filepath.Join(tmp, "media")
+	movieFile := filepath.Join(sharedRoot, "华语电影", "流浪地球2 (2023)", "流浪地球2 (2023).mp4")
+	tvFile := filepath.Join(sharedRoot, "国产剧", "三体 (2023)", "Season 1", "三体 - S01E01.mp4")
+	animeFile := filepath.Join(sharedRoot, "动漫", "全职法师 (2016)", "Season 1", "全职法师 - S01E01.mp4")
+	eduFile := filepath.Join(sharedRoot, "教育", "数学课", "01.mp4")
+	unknownFile := filepath.Join(sharedRoot, "未识别", "random.mp4")
+	for _, f := range []string{movieFile, tvFile, animeFile, eduFile, unknownFile} {
+		writeSyntheticMP4(t, f, 1920, 1080, 120, 256)
+	}
+
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	cfgMgr, err := config.NewManager(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfgMgr.Modify(func(c *config.Config) error {
+		c.Server.DataDir = filepath.Join(tmp, "data")
+		c.Organizer.MoviePath = sharedRoot
+		c.Organizer.TVPath = sharedRoot
+		c.Organizer.AnimePath = sharedRoot
+		c.Organizer.EducationPath = filepath.Join(sharedRoot, "教育")
+		c.Organizer.UnknownPath = filepath.Join(sharedRoot, "未识别")
+		c.Media.Enabled = true
+		c.Media.WriteNFO = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(tmp, "data", "velabox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Seed a stale phantom movie item with zero media_files (simulating pre-partition DB state).
+	if err := st.UpsertMediaLibrary(&model.MediaLibrary{
+		ID: "lib-movies", Name: "电影", MediaType: "movie", Paths: []string{sharedRoot}, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertMediaItem(&model.MediaItem{
+		ID: "phantom-mov-1", LibraryID: "lib-movies", ItemType: "movie", Title: "三体", Year: "2023",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(cfgMgr, st, nil, nil)
+	defer func() { _ = svc.Close() }()
+
+	status, err := svc.ScanAll(context.Background(), false)
+	if err != nil {
+		t.Fatalf("ScanAll failed: %v", err)
+	}
+	// Exactly 4 valid files scanned (movie + tv + anime + edu); unknown skipped; NO 3x scanning!
+	if status.ScannedFiles != 4 {
+		t.Fatalf("expected exactly 4 scanned files across partitioned roots, got %d", status.ScannedFiles)
+	}
+
+	libs, err := st.ListMediaLibraries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]model.MediaLibrary, len(libs))
+	for _, l := range libs {
+		byID[l.ID] = l
+	}
+	if byID["lib-movies"].ItemCount != 1 || byID["lib-tv"].ItemCount != 1 || byID["lib-anime"].ItemCount != 1 || byID["lib-education"].ItemCount != 1 {
+		t.Fatalf("expected exact 1 item per partitioned library, got libs=%+v", byID)
+	}
+	// Phantom zero-file movie row must be self-healed!
+	if _, err := st.GetMediaItem("phantom-mov-1", "default"); err == nil {
+		t.Fatalf("expected phantom zero-file item to be pruned on self-heal")
+	}
+
+	// Verify fast CTE size_desc & smart collections work cleanly!
+	cols, err := svc.ListCollections("default")
+	if err != nil {
+		t.Fatalf("ListCollections failed: %v", err)
+	}
+	if len(cols) < 4 {
+		t.Fatalf("expected 4 smart collections, got %d", len(cols))
+	}
+}

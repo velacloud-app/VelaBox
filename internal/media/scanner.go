@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +40,25 @@ var (
 
 	knownSecondaryCategoryDirs = map[string]bool{
 		"华语电影": true, "外语电影": true, "动画电影": true, "演唱会": true,
-		"国产剧": true, "欧美剧": true, "日韩剧": true, "纪录片": true,
-		"儿童": true, "综艺": true, "未分类": true, "国漫": true, "动漫": true,
+		"国产剧": true, "欧美剧": true, "日韩剧": true, "港台剧": true, "纪录片": true,
+		"儿童": true, "综艺": true, "短剧": true, "未分类": true, "国漫": true, "动漫": true,
 		"movies": true, "movie": true, "tv": true, "tvshows": true,
 		"anime": true, "education": true, "videos": true, "video": true,
+	}
+
+	sharedRootCategoryOwnership = map[string]string{
+		// Movies
+		"华语电影": "lib-movies", "外语电影": "lib-movies", "动画电影": "lib-movies",
+		"演唱会": "lib-movies", "电影": "lib-movies", "movies": "lib-movies",
+		"movie": "lib-movies", "films": "lib-movies",
+		// TV & Shows
+		"国产剧": "lib-tv", "欧美剧": "lib-tv", "日韩剧": "lib-tv", "港台剧": "lib-tv",
+		"纪录片": "lib-tv", "儿童": "lib-tv", "综艺": "lib-tv", "短剧": "lib-tv",
+		"未分类": "lib-tv", "剧集": "lib-tv", "电视剧": "lib-tv",
+		"tv": "lib-tv", "tvshows": "lib-tv", "series": "lib-tv",
+		// Anime
+		"动漫": "lib-anime", "国漫": "lib-anime", "日漫": "lib-anime",
+		"番剧": "lib-anime", "动画": "lib-anime", "anime": "lib-anime",
 	}
 
 	reScannerSeasonDir   = regexp.MustCompile(`(?i)^(?:season[\s._-]*0*(\d+)|s0*(\d+)|specials|第\s*0*(\d+)\s*季)$`)
@@ -83,6 +99,12 @@ func (s *Service) buildConfiguredLibraries() []model.MediaLibrary {
 	addStd("lib-tv", "剧集", "tv", cfg.Organizer.TVPath)
 	addStd("lib-anime", "动漫", "anime", cfg.Organizer.AnimePath)
 	addStd("lib-education", "教育", "education", cfg.Organizer.EducationPath)
+
+	// When MoviePath/TVPath/AnimePath point to the SAME shared root (common with
+	// EnableSecondaryCategory=true, e.g. /mnt containing /mnt/华语电影, /mnt/国产剧, /mnt/动漫),
+	// auto-partition secondary-category subdirectories across standard libraries so the shared
+	// root is never scanned 2-3x or cross-classified as duplicate movies & shows.
+	libs = partitionSharedStandardLibraries(libs, cfg.Organizer.EducationPath, cfg.Organizer.UnknownPath, cfg.Organizer.QuarantineDir)
 
 	seenIDs := make(map[string]bool, len(libs))
 	for _, l := range libs {
@@ -137,30 +159,147 @@ func isStandardLibraryID(id string) bool {
 	}
 }
 
+func partitionSharedStandardLibraries(libs []model.MediaLibrary, eduPath, unknownPath, quarantineDir string) []model.MediaLibrary {
+	// Count how many of lib-movies / lib-tv / lib-anime share each cleaned root path.
+	sharedMembers := make(map[string][]int)
+	for i := range libs {
+		switch libs[i].ID {
+		case "lib-movies", "lib-tv", "lib-anime":
+			if len(libs[i].Paths) == 1 {
+				root := filepath.Clean(libs[i].Paths[0])
+				sharedMembers[root] = append(sharedMembers[root], i)
+			}
+		}
+	}
+
+	cleanEdu := ""
+	if p := strings.TrimSpace(eduPath); p != "" {
+		cleanEdu = filepath.Clean(p)
+	}
+	cleanUnknown := ""
+	if p := strings.TrimSpace(unknownPath); p != "" {
+		cleanUnknown = filepath.Clean(p)
+	}
+	cleanQuarantine := strings.ToLower(strings.TrimSpace(filepath.Base(quarantineDir)))
+
+	for sharedRoot, indices := range sharedMembers {
+		if len(indices) < 2 {
+			continue
+		}
+		memberByID := make(map[string]int, len(indices))
+		for _, idx := range indices {
+			memberByID[libs[idx].ID] = idx
+		}
+
+		entries, err := os.ReadDir(sharedRoot)
+		if err != nil {
+			// Directory absent or unreadable: keep only first member enabled to prevent duplicate scans.
+			for k := 1; k < len(indices); k++ {
+				libs[indices[k]].Paths = nil
+				libs[indices[k]].Enabled = false
+			}
+			continue
+		}
+
+		buckets := make(map[string][]string, len(indices))
+		matchedAny := false
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			name := ent.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			lower := strings.ToLower(strings.TrimSpace(name))
+			if lower == ".ai-organize-quarantine" || lower == ".nastools-quarantine" || (cleanQuarantine != "" && lower == cleanQuarantine) {
+				continue
+			}
+			full := filepath.Clean(filepath.Join(sharedRoot, name))
+			if (cleanEdu != "" && full == cleanEdu) || (cleanUnknown != "" && full == cleanUnknown) {
+				continue
+			}
+			if ownerID, ok := sharedRootCategoryOwnership[lower]; ok {
+				if _, present := memberByID[ownerID]; present {
+					buckets[ownerID] = append(buckets[ownerID], full)
+					matchedAny = true
+				}
+			}
+		}
+
+		if matchedAny {
+			for _, idx := range indices {
+				id := libs[idx].ID
+				matched := buckets[id]
+				sort.Strings(matched)
+				libs[idx].Paths = matched
+				libs[idx].Enabled = len(matched) > 0
+			}
+		} else {
+			// Flat shared root with no recognized category subdirs: avoid scanning 2-3x by keeping
+			// a single mixed library on the first entry and disabling duplicate root bindings.
+			libs[indices[0]].MediaType = "mixed"
+			for k := 1; k < len(indices); k++ {
+				libs[indices[k]].Paths = nil
+				libs[indices[k]].Enabled = false
+			}
+		}
+	}
+	return libs
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if filepath.Clean(a[i]) != filepath.Clean(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // SyncConfiguredLibraries auto-creates and updates standard organizer libraries
 // (lib-movies, lib-tv, lib-anime, lib-education) plus cfg.Media.CustomLibraries in SQLite,
-// prunes removed custom library IDs that are no longer in config, and invalidates cached WebDAV roots.
+// prunes removed custom library IDs that are no longer in config, cleans out-of-scope records
+// when shared roots are partitioned, and invalidates cached WebDAV roots.
 func (s *Service) SyncConfiguredLibraries() ([]model.MediaLibrary, error) {
 	if s == nil || s.store == nil {
 		return nil, errors.New("media service store unavailable")
 	}
+	prevByID := make(map[string]model.MediaLibrary)
+	if existing, err := s.store.ListMediaLibraryConfigs(); err == nil {
+		for _, ex := range existing {
+			prevByID[ex.ID] = ex
+		}
+	}
+
 	libs := s.buildConfiguredLibraries()
 	desiredIDs := make(map[string]struct{}, len(libs))
+	pathsChanged := false
 	for i := range libs {
 		desiredIDs[libs[i].ID] = struct{}{}
 		if err := s.store.UpsertMediaLibrary(&libs[i]); err != nil {
 			return nil, err
 		}
-	}
-	if existing, err := s.store.ListMediaLibraryConfigs(); err == nil {
-		for _, ex := range existing {
-			if _, keep := desiredIDs[ex.ID]; keep {
-				continue
+		if prev, ok := prevByID[libs[i].ID]; ok && !stringSlicesEqual(prev.Paths, libs[i].Paths) {
+			pathsChanged = true
+			if _, pErr := s.store.PruneLibraryOutOfScopeFiles(libs[i].ID, libs[i].Paths); pErr != nil && s.logger != nil {
+				s.logger.Warn("prune out-of-scope library files failed", "library_id", libs[i].ID, "err", pErr)
 			}
-			if !isStandardLibraryID(ex.ID) {
-				if delErr := s.store.DeleteMediaLibrary(ex.ID); delErr != nil && s.logger != nil {
-					s.logger.Warn("prune removed custom media library failed", "library_id", ex.ID, "err", delErr)
-				}
+		}
+	}
+	if pathsChanged {
+		_, _ = s.store.PruneZeroFileMediaItems()
+	}
+	for _, ex := range prevByID {
+		if _, keep := desiredIDs[ex.ID]; keep {
+			continue
+		}
+		if !isStandardLibraryID(ex.ID) {
+			if delErr := s.store.DeleteMediaLibrary(ex.ID); delErr != nil && s.logger != nil {
+				s.logger.Warn("prune removed custom media library failed", "library_id", ex.ID, "err", delErr)
 			}
 		}
 	}
@@ -599,6 +738,25 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 		})
 	}
 
+	// Collect all enabled library roots so parent libraries automatically skip child library subtrees.
+	var allLibRoots []struct {
+		libID string
+		path  string
+	}
+	for _, l := range libs {
+		if !l.Enabled {
+			continue
+		}
+		for _, rp := range l.Paths {
+			if c := filepath.Clean(strings.TrimSpace(rp)); c != "" && c != "." {
+				allLibRoots = append(allLibRoots, struct {
+					libID string
+					path  string
+				}{libID: l.ID, path: c})
+			}
+		}
+	}
+
 	for _, lib := range libs {
 		if !lib.Enabled {
 			continue
@@ -638,6 +796,17 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 			}
 			walkedRoots = append(walkedRoots, root)
 
+			// Subtrees owned by another library strictly beneath root must be skipped during WalkDir.
+			var otherLibSubtrees []string
+			for _, other := range allLibRoots {
+				if other.libID == lib.ID {
+					continue
+				}
+				if other.path != root && isPathUnderDir(root, other.path) {
+					otherLibSubtrees = append(otherLibSubtrees, other.path)
+				}
+			}
+
 			wErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -657,6 +826,11 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 						}
 						if unknownPath != "" && (cleanPath == unknownPath || isPathUnderDir(unknownPath, cleanPath)) {
 							return filepath.SkipDir
+						}
+						for _, sub := range otherLibSubtrees {
+							if cleanPath == sub || isPathUnderDir(sub, cleanPath) {
+								return filepath.SkipDir
+							}
 						}
 					}
 					return nil
@@ -760,6 +934,12 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 				}
 			}
 			_ = s.store.UpdateMediaLibraryScanTime(lib.ID, time.Now().UTC())
+		}
+	}
+
+	if ctx.Err() == nil {
+		if prunedZero, zErr := s.store.PruneZeroFileMediaItems(); zErr == nil && prunedZero > 0 {
+			mutatedCount += prunedZero
 		}
 	}
 

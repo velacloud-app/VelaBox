@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ type MediaItemQuery struct {
 	ProfileID   string
 	Limit       int
 	Offset      int
+	SkipEnrich  bool // skips file/episode/watch-state enrichment when only lightweight summary rows are needed
 }
 
 // MediaEvictionCandidate describes a media file evaluated by Disk Space Guard eviction planning.
@@ -1302,6 +1304,190 @@ func (s *Store) DeleteMediaItem(id string) error {
 	return tx.Commit()
 }
 
+// PruneZeroFileMediaItems removes completely file-less orphan items (zero rows in media_files,
+// preserving soft-missing rows that still have a missing=1 grace record), then cleans empty seasons/series.
+func (s *Store) PruneZeroFileMediaItems() (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	totalPruned := 0
+
+	// 1. Delete movies, videos, and episodes that have zero rows in media_files.
+	leafRows, err := tx.Query(`SELECT id FROM media_items i
+		WHERE i.item_type IN ('movie', 'video', 'episode')
+		  AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = i.id)`)
+	if err != nil {
+		return 0, err
+	}
+	var leafIDs []string
+	for leafRows.Next() {
+		var id string
+		if err := leafRows.Scan(&id); err != nil {
+			_ = leafRows.Close()
+			return 0, err
+		}
+		leafIDs = append(leafIDs, id)
+	}
+	if err := leafRows.Err(); err != nil {
+		_ = leafRows.Close()
+		return 0, err
+	}
+	if err := leafRows.Close(); err != nil {
+		return 0, err
+	}
+	if len(leafIDs) > 0 {
+		if err := deleteMediaItemsCascadeTx(tx, leafIDs); err != nil {
+			return 0, err
+		}
+		totalPruned += len(leafIDs)
+	}
+
+	// 2. Delete seasons that have no remaining episodes.
+	seasonRows, err := tx.Query(`SELECT id FROM media_items s
+		WHERE s.item_type = 'season'
+		  AND NOT EXISTS (SELECT 1 FROM media_items e WHERE e.parent_id = s.id AND e.item_type = 'episode')`)
+	if err != nil {
+		return 0, err
+	}
+	var seasonIDs []string
+	for seasonRows.Next() {
+		var id string
+		if err := seasonRows.Scan(&id); err != nil {
+			_ = seasonRows.Close()
+			return 0, err
+		}
+		seasonIDs = append(seasonIDs, id)
+	}
+	if err := seasonRows.Err(); err != nil {
+		_ = seasonRows.Close()
+		return 0, err
+	}
+	if err := seasonRows.Close(); err != nil {
+		return 0, err
+	}
+	if len(seasonIDs) > 0 {
+		if err := deleteMediaItemsCascadeTx(tx, seasonIDs); err != nil {
+			return 0, err
+		}
+		totalPruned += len(seasonIDs)
+	}
+
+	// 3. Delete series that have no remaining episodes.
+	seriesRows, err := tx.Query(`SELECT id FROM media_items s
+		WHERE s.item_type = 'series'
+		  AND NOT EXISTS (SELECT 1 FROM media_items e WHERE e.series_id = s.id AND e.item_type = 'episode')`)
+	if err != nil {
+		return 0, err
+	}
+	var seriesIDs []string
+	for seriesRows.Next() {
+		var id string
+		if err := seriesRows.Scan(&id); err != nil {
+			_ = seriesRows.Close()
+			return 0, err
+		}
+		seriesIDs = append(seriesIDs, id)
+	}
+	if err := seriesRows.Err(); err != nil {
+		_ = seriesRows.Close()
+		return 0, err
+	}
+	if err := seriesRows.Close(); err != nil {
+		return 0, err
+	}
+	if len(seriesIDs) > 0 {
+		if err := deleteMediaItemsCascadeTx(tx, seriesIDs); err != nil {
+			return 0, err
+		}
+		totalPruned += len(seriesIDs)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return totalPruned, nil
+}
+
+// PruneLibraryOutOfScopeFiles removes media_files in libraryID whose paths no longer reside under
+// any of allowedPaths (e.g. after shared-root library path partitioning) and prunes resulting empty items.
+func (s *Store) PruneLibraryOutOfScopeFiles(libraryID string, allowedPaths []string) (int, error) {
+	libraryID = strings.TrimSpace(libraryID)
+	if libraryID == "" {
+		return 0, nil
+	}
+	cleanAllowed := make([]string, 0, len(allowedPaths))
+	for _, p := range allowedPaths {
+		if c := filepath.Clean(strings.TrimSpace(p)); c != "" && c != "." {
+			cleanAllowed = append(cleanAllowed, c)
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.Query(`SELECT mf.id, mf.path
+		FROM media_files mf
+		JOIN media_items mi ON mi.id = mf.item_id
+		WHERE mi.library_id = ?`, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	var dropFileIDs []string
+	for rows.Next() {
+		var fid, fpath string
+		if err := rows.Scan(&fid, &fpath); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		cp := filepath.Clean(fpath)
+		inScope := false
+		for _, root := range cleanAllowed {
+			if cp == root || strings.HasPrefix(cp, root+string(filepath.Separator)) {
+				inScope = true
+				break
+			}
+		}
+		if !inScope {
+			dropFileIDs = append(dropFileIDs, fid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+
+	for start := 0; start < len(dropFileIDs); start += mediaInClauseChunkSize {
+		end := min(len(dropFileIDs), start+mediaInClauseChunkSize)
+		chunk := dropFileIDs[start:end]
+		ph := placeholders(len(chunk))
+		args := stringSliceToAny(chunk)
+		if _, err := tx.Exec(`DELETE FROM media_subtitles WHERE file_id IN (`+ph+`)`, args...); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM media_files WHERE id IN (`+ph+`)`, args...); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	prunedItems, err := s.PruneZeroFileMediaItems()
+	if err != nil {
+		return len(dropFileIDs), err
+	}
+	return len(dropFileIDs) + prunedItems, nil
+}
+
 func deleteMediaItemsCascadeTx(tx *sql.Tx, itemIDs []string) error {
 	if len(itemIDs) == 0 {
 		return nil
@@ -1396,13 +1582,11 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 	if resFilter := strings.ToLower(strings.TrimSpace(q.Resolution)); resFilter != "" && resFilter != "all" {
 		resCond := buildResolutionFilterSQL(resFilter)
 		if resCond != "" {
-			conds = append(conds, `(
-				EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = i.id AND mf.missing = 0 AND (`+resCond+`))
-				OR (i.item_type = 'series' AND EXISTS (
-					SELECT 1 FROM media_files mf
-					JOIN media_items ep ON ep.id = mf.item_id
-					WHERE ep.series_id = i.id AND mf.missing = 0 AND (`+resCond+`)
-				))
+			conds = append(conds, `i.id IN (
+				SELECT DISTINCT COALESCE(NULLIF(mi.series_id, ''), mi.id)
+				FROM media_files mf
+				JOIN media_items mi ON mi.id = mf.item_id
+				WHERE mf.missing = 0 AND (`+resCond+`)
 			)`)
 		}
 	}
@@ -1434,16 +1618,33 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 		return []model.MediaItem{}, total, nil
 	}
 
-	orderBy := buildMediaSortSQL(q.Sort)
-	selectSQL := `SELECT ` + mediaItemSelectCols + ` FROM media_items i` + joins + whereClause + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
+	sortKey := strings.ToLower(strings.TrimSpace(q.Sort))
+	ctePrefix := ""
+	selectJoins := joins
+	if sortKey == "size_desc" {
+		// Single-pass aggregate CTE avoids O(N^2) per-row correlated SUM(mf.size) subqueries.
+		ctePrefix = `WITH item_size_rollups AS (
+			SELECT COALESCE(NULLIF(mi.series_id, ''), mi.id) AS root_id, COALESCE(SUM(mf.size), 0) AS total_bytes
+			FROM media_files mf
+			JOIN media_items mi ON mi.id = mf.item_id
+			WHERE mf.missing = 0
+			GROUP BY root_id
+		) `
+		selectJoins += ` LEFT JOIN item_size_rollups sr ON sr.root_id = i.id`
+	}
+
+	orderBy := buildMediaSortSQL(sortKey)
+	selectSQL := ctePrefix + `SELECT ` + mediaItemSelectCols + ` FROM media_items i` + selectJoins + whereClause + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any(nil), args...), limit, offset)
 
 	items, err := s.queryMediaItemsRaw(selectSQL, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := s.enrichMediaItems(items, profileID); err != nil {
-		return nil, 0, err
+	if !q.SkipEnrich {
+		if err := s.enrichMediaItems(items, profileID); err != nil {
+			return nil, 0, err
+		}
 	}
 	return items, total, nil
 }
@@ -1516,11 +1717,7 @@ func buildMediaSortSQL(sortBy string) string {
 	case "title_asc":
 		return `LOWER(CASE WHEN i.sort_title != '' THEN i.sort_title ELSE i.title END) ASC, i.id ASC`
 	case "size_desc":
-		return `CASE WHEN i.item_type = 'series' THEN
-			COALESCE((SELECT SUM(mf.size) FROM media_files mf JOIN media_items ep ON ep.id = mf.item_id WHERE ep.series_id = i.id AND mf.missing = 0), 0)
-		ELSE
-			COALESCE((SELECT SUM(mf.size) FROM media_files mf WHERE mf.item_id = i.id AND mf.missing = 0), 0)
-		END DESC, i.added_at DESC, i.id ASC`
+		return `COALESCE(sr.total_bytes, 0) DESC, i.added_at DESC, i.id ASC`
 	default: // added_desc
 		return `i.added_at DESC, i.id ASC`
 	}

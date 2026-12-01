@@ -487,6 +487,11 @@ func (s *Service) WebDAVRoots() []webdav.Root {
 			seenDirs[cleanDir] = struct{}{}
 
 			name := baseName
+			if len(lib.Paths) > 1 {
+				if sub := sanitizeWebDAVRootName(filepath.Base(cleanDir)); sub != "" {
+					name = sub
+				}
+			}
 			if usedNames[name] > 0 {
 				suffix := sanitizeWebDAVRootName(filepath.Base(cleanDir))
 				if suffix != "" && suffix != name {
