@@ -82,6 +82,12 @@ func (a *testMediaServiceAdapter) StartScanAsyncWithOptions(hydrate, force bool)
 func (a *testMediaServiceAdapter) ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (model.MediaReconcileResult, error) {
 	return a.svc.ReconcileDisk(ctx, triggerScanOnNew)
 }
+func (a *testMediaServiceAdapter) ListEmbyUsers(ctx context.Context) ([]model.EmbyUserInfo, error) {
+	return a.svc.ListEmbyUsers(ctx)
+}
+func (a *testMediaServiceAdapter) SyncEmbyWatchHistory(ctx context.Context, embyUserID, profileID string) (*model.EmbyWatchSyncResult, error) {
+	return a.svc.SyncEmbyWatchHistory(ctx, embyUserID, profileID)
+}
 func (a *testMediaServiceAdapter) GetScanStatus() model.MediaScanStatus {
 	return a.svc.GetScanStatus()
 }
@@ -1631,5 +1637,87 @@ func TestMediaReconcileEndpoint_HidesDeletedFileImmediately(t *testing.T) {
 		if m, ok := raw.(map[string]any); ok && m["title"] == "Dune Part Two" {
 			t.Fatalf("expected deleted Dune Part Two hidden from recently_added after reconcile, got %#v", recent)
 		}
+	}
+}
+
+type serverStubEmbyWatchSource struct {
+	users   []model.EmbyUserInfo
+	history *model.EmbyUserWatchHistory
+}
+
+func (s *serverStubEmbyWatchSource) ListUsers(context.Context) ([]model.EmbyUserInfo, error) {
+	return s.users, nil
+}
+func (s *serverStubEmbyWatchSource) FetchUserWatchHistory(context.Context, string) (*model.EmbyUserWatchHistory, error) {
+	return s.history, nil
+}
+
+func TestMediaEmbyWatchSyncEndpoints(t *testing.T) {
+	env := newMediaStorageTestEnv(t, "")
+	h := env.srv.Handler()
+
+	if _, err := env.mediaSvc.ScanAll(context.Background(), false); err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+
+	// When Emby is disabled, GET /api/v1/media/emby/users returns configured=false cleanly.
+	recOff := doReq(t, h, http.MethodGet, "/api/v1/media/emby/users", nil, nil)
+	if recOff.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/media/emby/users (disabled) failed: %d %s", recOff.Code, recOff.Body.String())
+	}
+	offData := decodeAPIResp(t, recOff).Data.(map[string]any)
+	if offData["configured"] != false {
+		t.Fatalf("expected configured=false when Emby disabled, got %#v", offData)
+	}
+
+	// Enable Emby in config and attach stub watch source.
+	if _, err := env.cfgMgr.Modify(func(c *config.Config) error {
+		c.Emby.Enabled = true
+		c.Emby.Host = "http://127.0.0.1:8096"
+		c.Emby.APIKey = "test-emby-key"
+		return nil
+	}); err != nil {
+		t.Fatalf("enable emby: %v", err)
+	}
+	now := time.Now().UTC()
+	env.mediaSvc.SetEmbyWatchSource(&serverStubEmbyWatchSource{
+		users: []model.EmbyUserInfo{{ID: "u-admin", Name: "Admin", IsAdministrator: true}},
+		history: &model.EmbyUserWatchHistory{
+			UserID:   "u-admin",
+			UserName: "Admin",
+			Records: []model.EmbyWatchRecord{
+				{
+					EmbyItemID:   "e-dune",
+					ItemType:     "Movie",
+					Name:         "Dune Part Two",
+					Path:         env.movieFile,
+					Watched:      true,
+					PlayCount:    1,
+					Favorited:    true,
+					LastPlayedAt: &now,
+				},
+			},
+		},
+	})
+
+	recUsers := doReq(t, h, http.MethodGet, "/api/v1/media/emby/users", nil, nil)
+	if recUsers.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/media/emby/users failed: %d %s", recUsers.Code, recUsers.Body.String())
+	}
+	usersData := decodeAPIResp(t, recUsers).Data.(map[string]any)
+	if usersData["configured"] != true || len(usersData["users"].([]any)) != 1 {
+		t.Fatalf("unexpected emby users payload: %#v", usersData)
+	}
+
+	recSync := doReq(t, h, http.MethodPost, "/api/v1/media/emby/sync-watch", map[string]any{
+		"emby_user_id": "u-admin",
+		"profile_id":   "default",
+	}, nil)
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/media/emby/sync-watch failed: %d %s", recSync.Code, recSync.Body.String())
+	}
+	syncData := decodeAPIResp(t, recSync).Data.(map[string]any)
+	if syncData["matched"].(float64) != 1 || syncData["updated"].(float64) != 1 || syncData["watched_synced"].(float64) != 1 {
+		t.Fatalf("unexpected sync-watch response: %#v", syncData)
 	}
 }

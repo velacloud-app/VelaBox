@@ -323,6 +323,13 @@ type MediaReconcileService interface {
 	ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (model.MediaReconcileResult, error)
 }
 
+// MediaEmbyWatchSyncService is an optional MediaService extension that lists Emby users and
+// non-destructively imports Emby watch history (played, in-progress, favorites) into VelaCinema.
+type MediaEmbyWatchSyncService interface {
+	ListEmbyUsers(ctx context.Context) ([]model.EmbyUserInfo, error)
+	SyncEmbyWatchHistory(ctx context.Context, embyUserID, profileID string) (*model.EmbyWatchSyncResult, error)
+}
+
 // StorageGuardService defines the 96% Disk Space Guard operations exposed to the HTTP API.
 type StorageGuardService interface {
 	Status(ctx context.Context) model.StorageGuardStatus

@@ -65,10 +65,12 @@ func (s *Server) registerMediaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/media/items/{id}/hydrate", s.handleMediaHydrateItem)
 	mux.HandleFunc("POST /api/v1/media/progress", s.handleMediaProgress)
 
-	// Library Scanner & Disk Reconcile
+	// Library Scanner, Disk Reconcile & Emby Watch Sync
 	mux.HandleFunc("POST /api/v1/media/scan", s.handleMediaScan)
 	mux.HandleFunc("POST /api/v1/media/reconcile", s.handleMediaReconcile)
 	mux.HandleFunc("GET /api/v1/media/scan/status", s.handleMediaScanStatus)
+	mux.HandleFunc("GET /api/v1/media/emby/users", s.handleMediaListEmbyUsers)
+	mux.HandleFunc("POST /api/v1/media/emby/sync-watch", s.handleMediaSyncEmbyWatch)
 
 	// Family Profiles
 	mux.HandleFunc("GET /api/v1/media/profiles", s.handleMediaListProfiles)
@@ -745,6 +747,85 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.MarkedMissing > 0 || res.RestoredFiles > 0 || res.PrunedFiles > 0 || res.ScanTriggered {
+		s.invalidateDashboardCache()
+	}
+	writeOK(w, res)
+}
+
+func (s *Server) handleMediaListEmbyUsers(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	embyCfg := s.getConfigRO().Emby
+	if !embyCfg.Enabled || strings.TrimSpace(embyCfg.Host) == "" || strings.TrimSpace(embyCfg.APIKey) == "" {
+		writeOK(w, map[string]any{
+			"configured": false,
+			"users":      []model.EmbyUserInfo{},
+		})
+		return
+	}
+	syncSvc, ok := s.deps.Media.(MediaEmbyWatchSyncService)
+	if !ok {
+		writeOK(w, map[string]any{
+			"configured": false,
+			"users":      []model.EmbyUserInfo{},
+		})
+		return
+	}
+	users, err := syncSvc.ListEmbyUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("list emby users failed: %v", err))
+		return
+	}
+	if users == nil {
+		users = []model.EmbyUserInfo{}
+	}
+	writeOK(w, map[string]any{
+		"configured": true,
+		"users":      users,
+	})
+}
+
+func (s *Server) handleMediaSyncEmbyWatch(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	syncSvc, ok := s.deps.Media.(MediaEmbyWatchSyncService)
+	if !ok {
+		writeServiceUnavailable(w, "emby_watch_sync")
+		return
+	}
+	embyCfg := s.getConfigRO().Emby
+	if !embyCfg.Enabled || strings.TrimSpace(embyCfg.Host) == "" || strings.TrimSpace(embyCfg.APIKey) == "" {
+		writeError(w, http.StatusBadRequest, "Emby 尚未启用或未配置地址与 API Key，请先在「系统配置 → 外部兼容」中填写 Emby 连接信息")
+		return
+	}
+	var req struct {
+		EmbyUserID string `json:"emby_user_id"`
+		ProfileID  string `json:"profile_id"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid emby watch sync payload: %v", err))
+		return
+	}
+	embyUserID := strings.TrimSpace(req.EmbyUserID)
+	if embyUserID == "" {
+		embyUserID = strings.TrimSpace(r.URL.Query().Get("emby_user_id"))
+	}
+	profileID := strings.TrimSpace(req.ProfileID)
+	if profileID == "" {
+		profileID = mediaProfileFromQuery(r)
+	}
+
+	clearWriteDeadline(w)
+	res, err := syncSvc.SyncEmbyWatchHistory(r.Context(), embyUserID, profileID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("sync emby watch history failed: %v", err))
+		return
+	}
+	if res != nil && res.Updated > 0 {
 		s.invalidateDashboardCache()
 	}
 	writeOK(w, res)

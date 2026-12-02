@@ -105,6 +105,14 @@ func (a *serverMediaAdapter) ReconcileDisk(ctx context.Context, triggerScanOnNew
 	return a.svc.ReconcileDisk(ctx, triggerScanOnNew)
 }
 
+func (a *serverMediaAdapter) ListEmbyUsers(ctx context.Context) ([]model.EmbyUserInfo, error) {
+	return a.svc.ListEmbyUsers(ctx)
+}
+
+func (a *serverMediaAdapter) SyncEmbyWatchHistory(ctx context.Context, embyUserID, profileID string) (*model.EmbyWatchSyncResult, error) {
+	return a.svc.SyncEmbyWatchHistory(ctx, embyUserID, profileID)
+}
+
 func (a *serverMediaAdapter) ListProfiles() ([]model.MediaProfile, error) {
 	return a.svc.ListProfiles()
 }

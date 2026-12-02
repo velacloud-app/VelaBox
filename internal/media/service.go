@@ -63,6 +63,7 @@ type Service struct {
 	douban    *douban.Client
 	bangumi   *bangumi.Client
 	fanart    *fanart.Client
+	embyWatch EmbyWatchSource
 	transcode *transcode.Manager
 	artwork   *ArtworkManager
 	signer    *StreamTokenSigner

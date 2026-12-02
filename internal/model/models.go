@@ -990,6 +990,57 @@ type MediaReconcileResult struct {
 	DurationMS    int64 `json:"duration_ms"`
 }
 
+type EmbyUserInfo struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	IsAdministrator bool   `json:"is_administrator"`
+}
+
+type EmbyWatchRecord struct {
+	EmbyItemID    string     `json:"emby_item_id"`
+	ItemType      string     `json:"item_type"` // Movie, Episode, Video, Series
+	Name          string     `json:"name"`
+	OriginalTitle string     `json:"original_title,omitempty"`
+	Year          string     `json:"year,omitempty"`
+	Path          string     `json:"path,omitempty"`
+	TMDBID        string     `json:"tmdb_id,omitempty"`
+	IMDbID        string     `json:"imdb_id,omitempty"`
+	SeriesID      string     `json:"series_id,omitempty"`
+	SeriesName    string     `json:"series_name,omitempty"`
+	SeriesTMDBID  string     `json:"series_tmdb_id,omitempty"`
+	SeriesIMDbID  string     `json:"series_imdb_id,omitempty"`
+	SeriesYear    string     `json:"series_year,omitempty"`
+	SeasonNumber  int        `json:"season_number,omitempty"`
+	EpisodeNumber int        `json:"episode_number,omitempty"`
+	Watched       bool       `json:"watched"`
+	PlayCount     int        `json:"play_count"`
+	PositionMS    int64      `json:"position_ms"`
+	DurationMS    int64      `json:"duration_ms"`
+	Favorited     bool       `json:"favorited"`
+	LastPlayedAt  *time.Time `json:"last_played_at,omitempty"`
+}
+
+type EmbyUserWatchHistory struct {
+	UserID   string            `json:"user_id"`
+	UserName string            `json:"user_name,omitempty"`
+	Records  []EmbyWatchRecord `json:"records"`
+}
+
+type EmbyWatchSyncResult struct {
+	EmbyUserID     string `json:"emby_user_id"`
+	EmbyUserName   string `json:"emby_user_name,omitempty"`
+	ProfileID      string `json:"profile_id"`
+	Fetched        int    `json:"fetched"`
+	Matched        int    `json:"matched"`
+	Updated        int    `json:"updated"`
+	WatchedSynced  int    `json:"watched_synced"`
+	ResumeSynced   int    `json:"resume_synced"`
+	FavoriteSynced int    `json:"favorite_synced"`
+	Unmatched      int    `json:"unmatched"`
+	Skipped        int    `json:"skipped"`
+	DurationMS     int64  `json:"duration_ms"`
+}
+
 type MediaScanStatus struct {
 	Running          bool       `json:"running"`
 	Phase            string     `json:"phase,omitempty"`

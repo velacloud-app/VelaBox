@@ -126,6 +126,30 @@ type LocalCatalogBasicItem struct {
 	LibraryID     string
 }
 
+// MediaWatchSyncFileRef is a lightweight active file reference used during external watch-history sync.
+type MediaWatchSyncFileRef struct {
+	ID         string
+	ItemID     string
+	Path       string
+	DurationMS int64
+}
+
+// MediaWatchSyncTarget is a lightweight local media item record used to match external Emby watch records.
+type MediaWatchSyncTarget struct {
+	ID            string
+	ItemType      string
+	SeriesID      string
+	Title         string
+	OriginalTitle string
+	Year          string
+	TMDBID        string
+	IMDBID        string
+	SeasonNumber  int
+	EpisodeNumber int
+	DirPath       string
+	Files         []MediaWatchSyncFileRef
+}
+
 // ---------- Libraries ----------
 
 // UpsertMediaLibrary inserts or updates a built-in VelaCinema media library.
@@ -3573,7 +3597,141 @@ func (s *Store) UpsertMediaWatchStatesBatch(states []model.MediaWatchState) erro
 			return err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MergeMediaWatchStatesBatch persists external watch-history records (e.g. from Emby) in a single
+// transaction. On conflict, favorited is merged additively (MAX) while in_watchlist and keep_forever
+// remain strictly preserved.
+func (s *Store) MergeMediaWatchStatesBatch(states []model.MediaWatchState) error {
+	if len(states) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`INSERT INTO media_watch_state (
+		profile_id, item_id, file_id, position_ms, duration_ms,
+		watched, play_count, in_watchlist, favorited, keep_forever,
+		last_watched_at, updated_at
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(profile_id, item_id) DO UPDATE SET
+		file_id=CASE WHEN excluded.file_id != '' THEN excluded.file_id ELSE media_watch_state.file_id END,
+		position_ms=excluded.position_ms,
+		duration_ms=CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE media_watch_state.duration_ms END,
+		watched=MAX(media_watch_state.watched, excluded.watched),
+		play_count=MAX(media_watch_state.play_count, excluded.play_count),
+		favorited=MAX(media_watch_state.favorited, excluded.favorited),
+		last_watched_at=COALESCE(excluded.last_watched_at, media_watch_state.last_watched_at),
+		updated_at=excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UTC()
+	for i := range states {
+		st := states[i]
+		st.ProfileID = normalizeProfileID(st.ProfileID)
+		st.ItemID = strings.TrimSpace(st.ItemID)
+		if st.ItemID == "" {
+			continue
+		}
+		if st.UpdatedAt.IsZero() {
+			st.UpdatedAt = now
+		} else {
+			st.UpdatedAt = st.UpdatedAt.UTC()
+		}
+		if _, err := stmt.Exec(
+			st.ProfileID, st.ItemID, st.FileID, st.PositionMS, st.DurationMS,
+			boolToInt(st.Watched), st.PlayCount,
+			boolToInt(st.InWatchlist), boolToInt(st.Favorited), boolToInt(st.KeepForever),
+			nullTimePtrUTC(st.LastWatchedAt), st.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// ListMediaWatchStatesByProfile loads all watch states for profileID keyed by item_id.
+func (s *Store) ListMediaWatchStatesByProfile(profileID string) (map[string]model.MediaWatchState, error) {
+	profileID = normalizeProfileID(profileID)
+	rows, err := s.readDB.Query(`SELECT profile_id, item_id, file_id, position_ms, duration_ms,
+		watched, play_count, in_watchlist, favorited, keep_forever, last_watched_at, updated_at
+		FROM media_watch_state
+		WHERE profile_id=?`, profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]model.MediaWatchState)
+	for rows.Next() {
+		ws, err := scanMediaWatchState(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[ws.ItemID] = ws
+	}
+	return out, rows.Err()
+}
+
+// ListMediaWatchSyncTargets loads all visible movies, series, episodes, and videos along with
+// their active (missing=0) file references for fast in-memory matching during Emby watch sync.
+func (s *Store) ListMediaWatchSyncTargets() ([]MediaWatchSyncTarget, error) {
+	rows, err := s.readDB.Query(`SELECT i.id, i.item_type, i.series_id, i.title, i.original_title,
+		i.year, i.tmdb_id, i.imdb_id, i.season_number, i.episode_number, i.dir_path
+		FROM media_items i
+		WHERE i.item_type IN ('movie', 'series', 'episode', 'video') AND ` + mediaItemVisibleSQL("i") + `
+		ORDER BY i.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	targets := make([]MediaWatchSyncTarget, 0)
+	byID := make(map[string]int)
+	for rows.Next() {
+		var t MediaWatchSyncTarget
+		if err := rows.Scan(
+			&t.ID, &t.ItemType, &t.SeriesID, &t.Title, &t.OriginalTitle,
+			&t.Year, &t.TMDBID, &t.IMDBID, &t.SeasonNumber, &t.EpisodeNumber, &t.DirPath,
+		); err != nil {
+			return nil, err
+		}
+		byID[t.ID] = len(targets)
+		targets = append(targets, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	fRows, err := s.readDB.Query(`SELECT mf.id, mf.item_id, mf.path, mf.duration_ms
+		FROM media_files mf
+		WHERE mf.missing = 0
+		ORDER BY mf.width DESC, mf.height DESC, mf.size DESC, mf.path ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer fRows.Close()
+
+	for fRows.Next() {
+		var ref MediaWatchSyncFileRef
+		if err := fRows.Scan(&ref.ID, &ref.ItemID, &ref.Path, &ref.DurationMS); err != nil {
+			return nil, err
+		}
+		if idx, ok := byID[ref.ItemID]; ok {
+			targets[idx].Files = append(targets[idx].Files, ref)
+		}
+	}
+	return targets, fRows.Err()
 }
 
 // GetMediaWatchState returns the watch state for (profileID, itemID), or sql.ErrNoRows if none exists.

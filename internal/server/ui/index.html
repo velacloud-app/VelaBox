@@ -3385,7 +3385,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.1</span>
+            <span id="version-badge">v1.5.2</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4156,6 +4156,22 @@
               </div>
             </div>
 
+            <div class="rp-card" id="cinema-emby-watch-card">
+              <div class="rp-row">
+                <div class="rp-cluster">
+                  <h3 class="rp-h3">外部媒体服务观看记录同步</h3>
+                  <span class="rp-tag accent" id="cinema-emby-watch-pill">增量无损合并</span>
+                </div>
+                <div class="rp-cluster" style="gap:8px;">
+                  <select id="cinema-emby-user-select" style="width:170px;" title="选择要导入的外部媒体服务账号">
+                    <option value="">自动（默认管理员）</option>
+                  </select>
+                  <button class="rp-btn sm accent" id="cinema-emby-watch-sync-btn" onclick="syncEmbyWatchHistory()">同步外部观看记录</button>
+                </div>
+              </div>
+              <span class="rp-label" id="cinema-emby-watch-status">自动拉取外部兼容桥接服务的已看、续播进度与收藏记录，按文件路径 / TMDB / 剧集季集无损合并到当前观影档案（不覆盖本地较新进度与锁片标记）。</span>
+            </div>
+
             <div class="rp-card">
               <div class="rp-row">
                 <h3 class="rp-h3">服务端流媒体能力诊断</h3>
@@ -4655,7 +4671,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.1</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.2</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5588,6 +5604,7 @@
       { label: '立即执行 AI 分析自动入库', hint: '动作', run: () => quickAction('/api/v1/organizer/sync-qb', '已完成 qB 下载分析与自动入库', {dry_run:false}) },
       { label: '同步豆瓣想看/在看记录', hint: '动作', run: () => quickAction('/api/v1/douban/sync', '豆瓣同步完成') },
       { label: '扫描刷新 VelaBox 媒体库', hint: '动作', run: () => triggerMediaScanFromAnywhere(false) },
+      { label: '同步外部媒体服务观看记录到媒体影院', hint: '同步', run: () => syncEmbyWatchHistory() },
       { label: '切换浅色 / 深色模式', hint: '外观', run: () => toggleScheme() }
     ];
     let filteredCmds = QUICK_CMDS;
@@ -6181,7 +6198,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.1';
+        const ver = h.version || 'v1.5.2';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -11114,7 +11131,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.1';
+      const curVer = snap.current_version || 'v1.5.2';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12741,7 +12758,67 @@
         const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : 'http://localhost:3000';
         setV('cinema-webdav-url', origin + '/webdav/');
       }
-      await loadCinemaCapabilities();
+      await Promise.all([loadCinemaCapabilities(), loadCinemaEmbyUsers()]);
+    }
+
+    async function loadCinemaEmbyUsers() {
+      const sel = document.getElementById('cinema-emby-user-select');
+      const statusEl = document.getElementById('cinema-emby-watch-status');
+      const pill = document.getElementById('cinema-emby-watch-pill');
+      if (!sel) return;
+      try {
+        const res = (await api('/api/v1/media/emby/users')) || {};
+        const users = Array.isArray(res.users) ? res.users : [];
+        const prevVal = sel.value || '';
+        const opts = ['<option value="">自动（默认管理员）</option>'];
+        for (const u of users) {
+          const label = u.is_administrator ? `${u.name || u.id} (管理员)` : (u.name || u.id);
+          opts.push(`<option value="${esc(u.id)}">${esc(label)}</option>`);
+        }
+        sel.innerHTML = opts.join('');
+        if (prevVal && users.some(u => u.id === prevVal)) sel.value = prevVal;
+        if (pill) {
+          pill.className = res.configured ? 'rp-tag ok' : 'rp-tag';
+          pill.textContent = res.configured ? `已发现 ${users.length} 个兼容账号` : '未配置外部桥接';
+        }
+        if (statusEl && !res.configured) {
+          statusEl.textContent = '当前未启用外部媒体服务兼容桥接，如需导入观看记录，请先在「系统配置 → TMDB 与外部兼容」填写连接信息。';
+        }
+      } catch (_) {
+        if (pill) {
+          pill.className = 'rp-tag warn';
+          pill.textContent = '外部服务暂不可达';
+        }
+      }
+    }
+
+    async function syncEmbyWatchHistory() {
+      const key = 'emby-watch-sync';
+      if (state.inFlightActions[key]) return;
+      state.inFlightActions[key] = true;
+      const btn = document.getElementById('cinema-emby-watch-sync-btn');
+      const statusEl = document.getElementById('cinema-emby-watch-status');
+      const sel = document.getElementById('cinema-emby-user-select');
+      const embyUserID = sel ? String(sel.value || '').trim() : '';
+      const profileID = String(state.cinemaProfileId || 'default').trim() || 'default';
+      if (btn) { btn.disabled = true; btn.textContent = '正在同步...'; }
+      try {
+        const res = await api('/api/v1/media/emby/sync-watch', {
+          method: 'POST',
+          body: { emby_user_id: embyUserID, profile_id: profileID }
+        });
+        const userName = (res && (res.emby_user_name || res.emby_user_id)) || '默认账号';
+        const msg = `外部观看记录同步完成（${userName}）：匹配 ${res.matched || 0}/${res.fetched || 0}，新增/更新 ${res.updated || 0} 条（已看 ${res.watched_synced || 0} · 续播 ${res.resume_synced || 0} · 收藏 ${res.favorite_synced || 0}）`;
+        toast(msg, 'ok');
+        if (statusEl) statusEl.textContent = msg;
+        await loadCinemaTab();
+      } catch (e) {
+        reportErr('同步外部观看记录失败', e);
+        if (statusEl) statusEl.textContent = '同步失败：' + String((e && e.message) || e);
+      } finally {
+        delete state.inFlightActions[key];
+        if (btn) { btn.disabled = false; btn.textContent = '同步外部观看记录'; }
+      }
     }
 
     async function loadCinemaCapabilities(refresh = false) {
@@ -12813,7 +12890,8 @@
       const capPill = document.getElementById('cinema-cap-pill');
       if (capPill) {
         capPill.className = caps.ffmpeg_available ? 'rp-tag ok' : 'rp-tag accent';
-        capPill.textContent = caps.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+        const baseCap = caps.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+        capPill.textContent = caps.watch_active ? `${baseCap} · 实时同步` : baseCap;
       }
       const body = document.getElementById('cinema-diag-body');
       if (!body) return;

@@ -41,7 +41,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.5.1"
+var version = "v1.5.2"
 
 type application struct {
 	cfgMgr        *config.Manager
@@ -427,6 +427,7 @@ func buildApplication(cfgPath string) (*application, error) {
 		},
 	})
 
+	mediaSvc.SetEmbyWatchSource(embyClient)
 	mediaSvc.SetOnScanComplete(app.httpServer.InvalidateDashboardCache)
 	mediaSvc.Start(app.bgCtx)
 
@@ -809,6 +810,12 @@ func (a *application) reloadScheduler() {
 		if syncHours > 0 {
 			sched.Register("emby-library-sync", time.Duration(syncHours)*time.Hour, false, func(ctx context.Context) error {
 				_, err := a.hybridLib.SyncLibrary(ctx, a.store)
+				curCfg := a.cfgMgr.ReadOnly()
+				if curCfg.Emby.Enabled && strings.TrimSpace(curCfg.Emby.APIKey) != "" && curCfg.Media.Enabled && a.mediaSvc != nil {
+					if _, wErr := a.mediaSvc.SyncEmbyWatchHistory(ctx, "", "default"); wErr != nil {
+						log.Printf("[Scheduler] emby watch-history sync warning: %v", wErr)
+					}
+				}
 				return err
 			})
 		}
