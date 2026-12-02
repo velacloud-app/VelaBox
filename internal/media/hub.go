@@ -228,6 +228,8 @@ func (s *Service) GetDetail(ctx context.Context, itemID, profileID, baseURL stri
 		}
 
 	case "episode":
+		item.Files = s.filterLiveFilesOnAccess(item.Files)
+		resp.Item.Files = item.Files
 		var seriesEps []model.MediaItem
 		if item.SeriesID != "" {
 			if eps, eErr := s.store.ListSeriesEpisodes(item.SeriesID, profileID); eErr == nil {
@@ -243,6 +245,8 @@ func (s *Service) GetDetail(ctx context.Context, itemID, profileID, baseURL stri
 		}
 
 	default: // movie, video
+		item.Files = s.filterLiveFilesOnAccess(item.Files)
+		resp.Item.Files = item.Files
 		if len(item.Files) > 0 {
 			if playInfo, pErr := s.buildPlayInfoForLoadedItem(item, nil, "", profileID, baseURL); pErr == nil && playInfo != nil {
 				resp.ExternalPlayers = playInfo.ExternalPlayers

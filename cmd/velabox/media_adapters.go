@@ -101,6 +101,10 @@ func (a *serverMediaAdapter) GetScanStatus() model.MediaScanStatus {
 	return a.svc.GetScanStatus()
 }
 
+func (a *serverMediaAdapter) ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (model.MediaReconcileResult, error) {
+	return a.svc.ReconcileDisk(ctx, triggerScanOnNew)
+}
+
 func (a *serverMediaAdapter) ListProfiles() ([]model.MediaProfile, error) {
 	return a.svc.ListProfiles()
 }

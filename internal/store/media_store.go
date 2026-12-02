@@ -84,13 +84,36 @@ type MediaArtworkSourceFile struct {
 
 // MediaFileScanEntry is a lightweight index entry used by library scanning without decoding JSON streams/chapters.
 type MediaFileScanEntry struct {
-	ID       string
-	ItemID   string
-	Path     string
-	Size     int64
-	Mtime    int64
-	Missing  bool
-	ProbedAt *time.Time
+	ID        string
+	ItemID    string
+	Path      string
+	Size      int64
+	Mtime     int64
+	Missing   bool
+	ProbedAt  *time.Time
+	UpdatedAt time.Time
+}
+
+// mediaLeafVisibleSQL returns an SQL predicate matching a leaf item (movie, episode, video)
+// that is NOT completely soft-missing (i.e. it does not have only missing=1 file rows).
+// Items with >= 1 active (missing=0) file pass, multi-version items with one remaining active file pass,
+// while deleted items whose files are all missing=1 are immediately hidden during the grace window.
+// Synthetic items with zero media_files rows are unaffected.
+func mediaLeafVisibleSQL(alias string) string {
+	return `(NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = ` + alias + `.id AND mf.missing = 1)` +
+		` OR EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = ` + alias + `.id AND mf.missing = 0))`
+}
+
+// mediaItemVisibleSQL extends mediaLeafVisibleSQL to season and series containers so any season or
+// series whose episodes are all soft-missing (missing=1) is immediately hidden from Media Cinema
+// views, stats, collections, and catalog queries while preserving watch state during the grace window.
+func mediaItemVisibleSQL(alias string) string {
+	return `(CASE ` + alias + `.item_type` +
+		` WHEN 'series' THEN (NOT EXISTS (SELECT 1 FROM media_items ep JOIN media_files mf ON mf.item_id = ep.id AND mf.missing = 1 WHERE ep.series_id = ` + alias + `.id AND ep.item_type = 'episode')` +
+		` OR EXISTS (SELECT 1 FROM media_items ep JOIN media_files mf ON mf.item_id = ep.id AND mf.missing = 0 WHERE ep.series_id = ` + alias + `.id AND ep.item_type = 'episode'))` +
+		` WHEN 'season' THEN (NOT EXISTS (SELECT 1 FROM media_items ep JOIN media_files mf ON mf.item_id = ep.id AND mf.missing = 1 WHERE ep.parent_id = ` + alias + `.id AND ep.item_type = 'episode')` +
+		` OR EXISTS (SELECT 1 FROM media_items ep JOIN media_files mf ON mf.item_id = ep.id AND mf.missing = 0 WHERE ep.parent_id = ` + alias + `.id AND ep.item_type = 'episode'))` +
+		` ELSE ` + mediaLeafVisibleSQL(alias) + ` END)`
 }
 
 // LocalCatalogBasicItem is a lightweight catalog record for title/TMDB matching without scanning episodes.
@@ -141,17 +164,17 @@ func (s *Store) UpsertMediaLibrary(lib *model.MediaLibrary) error {
 	return err
 }
 
-const mediaLibrarySelectSQL = `SELECT l.id, l.name, l.media_type, l.paths_json, l.enabled, l.write_nfo,
+var mediaLibrarySelectSQL = `SELECT l.id, l.name, l.media_type, l.paths_json, l.enabled, l.write_nfo,
 	l.last_scanned_at, l.created_at, l.updated_at,
 	COALESCE(ic.item_count, 0),
 	COALESCE(fc.file_count, 0),
 	COALESCE(fc.total_bytes, 0)
 FROM media_libraries l
 LEFT JOIN (
-	SELECT library_id, COUNT(1) AS item_count
-	FROM media_items
-	WHERE item_type IN ('movie', 'series', 'video')
-	GROUP BY library_id
+	SELECT i.library_id, COUNT(1) AS item_count
+	FROM media_items i
+	WHERE i.item_type IN ('movie', 'series', 'video') AND ` + mediaItemVisibleSQL("i") + `
+	GROUP BY i.library_id
 ) ic ON ic.library_id = l.id
 LEFT JOIN (
 	SELECT mi.library_id, COUNT(mf.id) AS file_count, COALESCE(SUM(mf.size), 0) AS total_bytes
@@ -230,8 +253,8 @@ func (s *Store) GetMediaLibrary(id string) (*model.MediaLibrary, error) {
 		l.last_scanned_at, l.created_at, l.updated_at,
 		COALESCE((
 			SELECT COUNT(1)
-			FROM media_items
-			WHERE library_id = l.id AND item_type IN ('movie', 'series', 'video')
+			FROM media_items i
+			WHERE i.library_id = l.id AND i.item_type IN ('movie', 'series', 'video') AND `+mediaItemVisibleSQL("i")+`
 		), 0),
 		COALESCE(fc.file_count, 0),
 		COALESCE(fc.total_bytes, 0)
@@ -649,14 +672,14 @@ func (s *Store) GetMediaItem(id string, profileID string) (*model.MediaItem, err
 func (s *Store) enrichSeriesSummary(item *model.MediaItem) error {
 	if err := s.readDB.QueryRow(`SELECT
 		COUNT(1),
-		COUNT(DISTINCT CASE WHEN season_number > 0 THEN season_number END)
-		FROM media_items
-		WHERE series_id=? AND item_type='episode'`, item.ID).
+		COUNT(DISTINCT CASE WHEN i.season_number > 0 THEN i.season_number END)
+		FROM media_items i
+		WHERE i.series_id=? AND i.item_type='episode' AND `+mediaLeafVisibleSQL("i"), item.ID).
 		Scan(&item.EpisodeCount, &item.SeasonCount); err != nil {
 		return err
 	}
 	var explicitSeasons int
-	if err := s.readDB.QueryRow(`SELECT COUNT(1) FROM media_items WHERE parent_id=? AND item_type='season'`, item.ID).
+	if err := s.readDB.QueryRow(`SELECT COUNT(1) FROM media_items i WHERE i.parent_id=? AND i.item_type='season' AND `+mediaItemVisibleSQL("i"), item.ID).
 		Scan(&explicitSeasons); err == nil && explicitSeasons > 0 {
 		item.SeasonCount = explicitSeasons
 	}
@@ -690,7 +713,7 @@ func (s *Store) enrichSeriesSummary(item *model.MediaItem) error {
 }
 
 func (s *Store) enrichSeasonSummary(item *model.MediaItem) error {
-	if err := s.readDB.QueryRow(`SELECT COUNT(1) FROM media_items WHERE parent_id=? AND item_type='episode'`, item.ID).
+	if err := s.readDB.QueryRow(`SELECT COUNT(1) FROM media_items i WHERE i.parent_id=? AND i.item_type='episode' AND `+mediaLeafVisibleSQL("i"), item.ID).
 		Scan(&item.EpisodeCount); err != nil {
 		return err
 	}
@@ -890,7 +913,7 @@ func (s *Store) querySingleMediaItem(q string, args ...any) (*model.MediaItem, e
 // ListMediaChildren returns direct child items of parentID (optionally filtered by itemType),
 // sorted by season_number ASC, episode_number ASC, title ASC, and enriched for profileID.
 func (s *Store) ListMediaChildren(parentID, itemType, profileID string) ([]model.MediaItem, error) {
-	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.parent_id=?`
+	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.parent_id=? AND ` + mediaItemVisibleSQL("i")
 	args := []any{strings.TrimSpace(parentID)}
 	if it := strings.TrimSpace(itemType); it != "" {
 		q += ` AND i.item_type=?`
@@ -912,7 +935,7 @@ func (s *Store) ListMediaChildren(parentID, itemType, profileID string) ([]model
 // enriched with file metrics and watch state for profileID.
 func (s *Store) ListSeriesEpisodes(seriesID, profileID string) ([]model.MediaItem, error) {
 	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i
-		WHERE i.series_id=? AND i.item_type='episode'
+		WHERE i.series_id=? AND i.item_type='episode' AND ` + mediaLeafVisibleSQL("i") + `
 		ORDER BY i.season_number ASC, i.episode_number ASC, i.title ASC, i.id ASC`
 	items, err := s.queryMediaItemsRaw(q, strings.TrimSpace(seriesID))
 	if err != nil {
@@ -1607,6 +1630,7 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 		conds = append(conds, `i.item_type = ?`)
 		args = append(args, itemType)
 	}
+	conds = append(conds, mediaItemVisibleSQL("i"))
 
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		kwCond, kwArgs := buildMediaKeywordFilter(kw)
@@ -1785,7 +1809,7 @@ func (s *Store) ListAllMediaItemsForCatalog() ([]model.EmbyItem, error) {
 		), '')
 		FROM media_items i
 		LEFT JOIN media_libraries l ON l.id = i.library_id
-		WHERE i.item_type IN ('movie', 'series', 'video')
+		WHERE i.item_type IN ('movie', 'series', 'video') AND `+mediaItemVisibleSQL("i")+`
 		ORDER BY i.title ASC, i.id ASC`)
 	if err != nil {
 		return nil, err
@@ -1881,15 +1905,15 @@ func (s *Store) ListLocalCatalogBasic(itemType string) ([]LocalCatalogBasicItem,
 		args []any
 	)
 	if itemType == "" || itemType == "all" {
-		q = `SELECT id, title, original_title, year, tmdb_id, library_id
-			FROM media_items
-			WHERE item_type IN ('movie', 'series')
-			ORDER BY title ASC, id ASC`
+		q = `SELECT i.id, i.title, i.original_title, i.year, i.tmdb_id, i.library_id
+			FROM media_items i
+			WHERE i.item_type IN ('movie', 'series') AND ` + mediaItemVisibleSQL("i") + `
+			ORDER BY i.title ASC, i.id ASC`
 	} else {
-		q = `SELECT id, title, original_title, year, tmdb_id, library_id
-			FROM media_items
-			WHERE item_type = ?
-			ORDER BY title ASC, id ASC`
+		q = `SELECT i.id, i.title, i.original_title, i.year, i.tmdb_id, i.library_id
+			FROM media_items i
+			WHERE i.item_type = ? AND ` + mediaItemVisibleSQL("i") + `
+			ORDER BY i.title ASC, i.id ASC`
 		args = append(args, itemType)
 	}
 	rows, err := s.readDB.Query(q, args...)
@@ -1922,7 +1946,7 @@ func (s *Store) ListMediaEducationVideos() ([]model.EmbyItem, error) {
 		), '')
 		FROM media_items i
 		LEFT JOIN media_libraries l ON l.id = i.library_id
-		WHERE i.item_type = 'video'
+		WHERE i.item_type = 'video' AND `+mediaLeafVisibleSQL("i")+`
 		ORDER BY i.title ASC, i.id ASC`)
 	if err != nil {
 		return nil, err
@@ -1958,12 +1982,13 @@ func (s *Store) GetMediaStats(profileID string) (model.MediaStats, error) {
 	var st model.MediaStats
 
 	if err := s.readDB.QueryRow(`SELECT
-		COALESCE(SUM(CASE WHEN item_type='movie' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN item_type='series' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN item_type='episode' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN item_type='video' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN item_type IN ('movie','series') AND tmdb_id='' AND imdb_id='' AND douban_id='' THEN 1 ELSE 0 END), 0)
-		FROM media_items`).
+		COALESCE(SUM(CASE WHEN i.item_type='movie' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN i.item_type='series' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN i.item_type='episode' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN i.item_type='video' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN i.item_type IN ('movie','series') AND i.tmdb_id='' AND i.imdb_id='' AND i.douban_id='' THEN 1 ELSE 0 END), 0)
+		FROM media_items i
+		WHERE ` + mediaItemVisibleSQL("i")).
 		Scan(&st.MovieCount, &st.SeriesCount, &st.EpisodeCount, &st.VideoCount, &st.UnmatchedCount); err != nil {
 		return st, err
 	}
@@ -1978,7 +2003,7 @@ func (s *Store) GetMediaStats(profileID string) (model.MediaStats, error) {
 		COALESCE(SUM(CASE WHEN ws.keep_forever=1 THEN 1 ELSE 0 END), 0)
 		FROM media_watch_state ws
 		JOIN media_items mi ON mi.id = ws.item_id
-		WHERE ws.profile_id=?`, profileID).
+		WHERE ws.profile_id=? AND `+mediaItemVisibleSQL("mi"), profileID).
 		Scan(&st.WatchedCount, &st.LockedCount); err != nil {
 		return st, err
 	}
@@ -2214,10 +2239,10 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 			ph := placeholders(len(chunk))
 			args := stringSliceToAny(chunk)
 
-			rows, err := s.readDB.Query(`SELECT series_id, COUNT(1), COUNT(DISTINCT CASE WHEN season_number > 0 THEN season_number END)
-				FROM media_items
-				WHERE item_type='episode' AND series_id IN (`+ph+`)
-				GROUP BY series_id`, args...)
+			rows, err := s.readDB.Query(`SELECT i.series_id, COUNT(1), COUNT(DISTINCT CASE WHEN i.season_number > 0 THEN i.season_number END)
+				FROM media_items i
+				WHERE i.item_type='episode' AND i.series_id IN (`+ph+`) AND `+mediaLeafVisibleSQL("i")+`
+				GROUP BY i.series_id`, args...)
 			if err != nil {
 				return err
 			}
@@ -2240,9 +2265,9 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 			_ = rows.Close()
 
 			// Explicit season rows override distinct episode season count when present.
-			sRows, err := s.readDB.Query(`SELECT parent_id, COUNT(1) FROM media_items
-				WHERE item_type='season' AND parent_id IN (`+ph+`)
-				GROUP BY parent_id`, args...)
+			sRows, err := s.readDB.Query(`SELECT i.parent_id, COUNT(1) FROM media_items i
+				WHERE i.item_type='season' AND i.parent_id IN (`+ph+`) AND `+mediaItemVisibleSQL("i")+`
+				GROUP BY i.parent_id`, args...)
 			if err != nil {
 				return err
 			}
@@ -2309,9 +2334,9 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 			ph := placeholders(len(chunk))
 			args := stringSliceToAny(chunk)
 
-			rows, err := s.readDB.Query(`SELECT parent_id, COUNT(1) FROM media_items
-				WHERE item_type='episode' AND parent_id IN (`+ph+`)
-				GROUP BY parent_id`, args...)
+			rows, err := s.readDB.Query(`SELECT i.parent_id, COUNT(1) FROM media_items i
+				WHERE i.item_type='episode' AND i.parent_id IN (`+ph+`) AND `+mediaLeafVisibleSQL("i")+`
+				GROUP BY i.parent_id`, args...)
 			if err != nil {
 				return err
 			}
@@ -2586,7 +2611,7 @@ func (s *Store) ListMediaFilesByLibrary(libraryID string) ([]model.MediaFile, er
 // ListMediaFileScanIndex returns lightweight scan metadata for all files in libraryID
 // without decoding streams_json or chapters_json.
 func (s *Store) ListMediaFileScanIndex(libraryID string) ([]MediaFileScanEntry, error) {
-	rows, err := s.readDB.Query(`SELECT mf.id, mf.item_id, mf.path, mf.size, mf.mtime, mf.missing, mf.probed_at
+	rows, err := s.readDB.Query(`SELECT mf.id, mf.item_id, mf.path, mf.size, mf.mtime, mf.missing, mf.probed_at, mf.updated_at
 		FROM media_files mf
 		JOIN media_items mi ON mi.id = mf.item_id
 		WHERE mi.library_id=?
@@ -2601,11 +2626,15 @@ func (s *Store) ListMediaFileScanIndex(libraryID string) ([]MediaFileScanEntry, 
 		var e MediaFileScanEntry
 		var missing int
 		var probedAt sql.NullTime
-		if err := rows.Scan(&e.ID, &e.ItemID, &e.Path, &e.Size, &e.Mtime, &missing, &probedAt); err != nil {
+		var updatedAtRaw any
+		if err := rows.Scan(&e.ID, &e.ItemID, &e.Path, &e.Size, &e.Mtime, &missing, &probedAt, &updatedAtRaw); err != nil {
 			return nil, err
 		}
 		e.Missing = missing == 1
 		e.ProbedAt = timePtrFromNull(probedAt)
+		if t, ok := parseSQLiteTime(updatedAtRaw); ok {
+			e.UpdatedAt = t.UTC()
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -2801,6 +2830,191 @@ func (s *Store) MarkMissingMediaFilesWithGrace(libraryID string, activePaths map
 		return 0, 0, err
 	}
 	return len(markFileIDs), len(pruneFileIDs), nil
+}
+
+// MarkMediaFileMissingByID soft-marks a single active (missing=0) media file as missing=1
+// when live playback or detail inspection observes that the file no longer exists on disk.
+// Returns true if the row transitioned from active to missing.
+func (s *Store) MarkMediaFileMissingByID(fileID string) (bool, error) {
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return false, nil
+	}
+	res, err := s.db.Exec(`UPDATE media_files SET missing=1, updated_at=? WHERE id=? AND missing=0`, time.Now().UTC(), fileID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ReconcileLibraryMediaFiles atomically applies targeted disk-existence reconciliation results for libraryID:
+//   - Restores missing=0 for restoreIDs (previously missing files that reappeared on disk).
+//   - Soft-marks missing=1 (or hard-deletes when graceWindow <= 0) for newlyMissingIDs whose updated_at
+//     precedes checkStartedAt so concurrently organized files are never clobbered.
+//   - Hard-deletes expiredPruneIDs (already missing=1 files past graceWindow) and cascades orphan cleanup.
+func (s *Store) ReconcileLibraryMediaFiles(
+	libraryID string,
+	newlyMissingIDs, restoreIDs, expiredPruneIDs []string,
+	checkStartedAt time.Time,
+	graceWindow time.Duration,
+) (marked int, restored int, pruned int, err error) {
+	libraryID = strings.TrimSpace(libraryID)
+	if libraryID == "" || (len(newlyMissingIDs) == 0 && len(restoreIDs) == 0 && len(expiredPruneIDs) == 0) {
+		return 0, 0, 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	checkStartUTC := checkStartedAt.UTC()
+	checkStart := !checkStartedAt.IsZero()
+	cutoff := now.Add(-graceWindow)
+
+	// 1. Restore files that reappeared on disk.
+	if len(restoreIDs) > 0 {
+		for start := 0; start < len(restoreIDs); start += mediaInClauseChunkSize {
+			chunk := restoreIDs[start:min(len(restoreIDs), start+mediaInClauseChunkSize)]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, now)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			res, execErr := tx.Exec(`UPDATE media_files SET missing=0, updated_at=? WHERE missing=1 AND id IN (`+placeholders(len(chunk))+`)`, args...)
+			if execErr != nil {
+				return 0, 0, 0, execErr
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				restored += int(n)
+			}
+		}
+	}
+
+	var markFileIDs []string
+	var pruneFileIDs []string
+	prunedItemIDs := make(map[string]struct{})
+	seenPrune := make(map[string]struct{})
+
+	// 2. Verify newly missing active files inside the write transaction before mutating.
+	if len(newlyMissingIDs) > 0 {
+		for start := 0; start < len(newlyMissingIDs); start += mediaInClauseChunkSize {
+			chunk := newlyMissingIDs[start:min(len(newlyMissingIDs), start+mediaInClauseChunkSize)]
+			rows, qErr := tx.Query(`SELECT id, item_id, missing, updated_at FROM media_files WHERE id IN (`+placeholders(len(chunk))+`)`, stringSliceToAny(chunk)...)
+			if qErr != nil {
+				return 0, 0, 0, qErr
+			}
+			for rows.Next() {
+				var fid, itemID string
+				var missingInt int
+				var updatedAtRaw any
+				if scanErr := rows.Scan(&fid, &itemID, &missingInt, &updatedAtRaw); scanErr != nil {
+					_ = rows.Close()
+					return 0, 0, 0, scanErr
+				}
+				if missingInt != 0 {
+					continue
+				}
+				updatedAt, _ := parseSQLiteTime(updatedAtRaw)
+				if checkStart && !updatedAt.IsZero() && !updatedAt.UTC().Before(checkStartUTC) {
+					continue
+				}
+				if graceWindow <= 0 {
+					if _, dup := seenPrune[fid]; !dup {
+						seenPrune[fid] = struct{}{}
+						pruneFileIDs = append(pruneFileIDs, fid)
+						prunedItemIDs[itemID] = struct{}{}
+					}
+				} else {
+					markFileIDs = append(markFileIDs, fid)
+				}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return 0, 0, 0, rErr
+			}
+			if cErr := rows.Close(); cErr != nil {
+				return 0, 0, 0, cErr
+			}
+		}
+	}
+
+	// 3. Verify already-missing files whose grace window has elapsed.
+	if len(expiredPruneIDs) > 0 {
+		for start := 0; start < len(expiredPruneIDs); start += mediaInClauseChunkSize {
+			chunk := expiredPruneIDs[start:min(len(expiredPruneIDs), start+mediaInClauseChunkSize)]
+			rows, qErr := tx.Query(`SELECT id, item_id, missing, updated_at FROM media_files WHERE id IN (`+placeholders(len(chunk))+`)`, stringSliceToAny(chunk)...)
+			if qErr != nil {
+				return 0, 0, 0, qErr
+			}
+			for rows.Next() {
+				var fid, itemID string
+				var missingInt int
+				var updatedAtRaw any
+				if scanErr := rows.Scan(&fid, &itemID, &missingInt, &updatedAtRaw); scanErr != nil {
+					_ = rows.Close()
+					return 0, 0, 0, scanErr
+				}
+				if missingInt != 1 {
+					continue
+				}
+				updatedAt, _ := parseSQLiteTime(updatedAtRaw)
+				if graceWindow <= 0 || updatedAt.IsZero() || !updatedAt.UTC().After(cutoff) {
+					if _, dup := seenPrune[fid]; !dup {
+						seenPrune[fid] = struct{}{}
+						pruneFileIDs = append(pruneFileIDs, fid)
+						prunedItemIDs[itemID] = struct{}{}
+					}
+				}
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return 0, 0, 0, rErr
+			}
+			if cErr := rows.Close(); cErr != nil {
+				return 0, 0, 0, cErr
+			}
+		}
+	}
+
+	if len(markFileIDs) > 0 {
+		for start := 0; start < len(markFileIDs); start += mediaInClauseChunkSize {
+			chunk := markFileIDs[start:min(len(markFileIDs), start+mediaInClauseChunkSize)]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, now)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			if _, execErr := tx.Exec(`UPDATE media_files SET missing=1, updated_at=? WHERE id IN (`+placeholders(len(chunk))+`)`, args...); execErr != nil {
+				return 0, 0, 0, execErr
+			}
+		}
+	}
+
+	if len(pruneFileIDs) > 0 {
+		for start := 0; start < len(pruneFileIDs); start += mediaInClauseChunkSize {
+			chunk := pruneFileIDs[start:min(len(pruneFileIDs), start+mediaInClauseChunkSize)]
+			ph := placeholders(len(chunk))
+			args := stringSliceToAny(chunk)
+			if _, execErr := tx.Exec(`DELETE FROM media_subtitles WHERE file_id IN (`+ph+`)`, args...); execErr != nil {
+				return 0, 0, 0, execErr
+			}
+			if _, execErr := tx.Exec(`DELETE FROM media_files WHERE id IN (`+ph+`)`, args...); execErr != nil {
+				return 0, 0, 0, execErr
+			}
+		}
+		if err := pruneOrphanMediaItemsInLibraryTx(tx, libraryID, checkStartUTC, prunedItemIDs); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, err
+	}
+	return len(markFileIDs), restored, len(pruneFileIDs), nil
 }
 
 func pruneOrphanMediaItemsInLibraryTx(tx *sql.Tx, libraryID string, scanStartUTC time.Time, prunedItemIDs map[string]struct{}) error {
@@ -3500,6 +3714,7 @@ func (s *Store) ListContinueWatching(profileID string, limit int) ([]model.Media
 		JOIN media_watch_state ws ON ws.item_id = i.id AND ws.profile_id = ?
 		WHERE ws.position_ms > 0 AND ws.watched = 0
 		  AND i.item_type IN ('movie', 'episode', 'video')
+		  AND ` + mediaLeafVisibleSQL("i") + `
 		ORDER BY COALESCE(ws.last_watched_at, ws.updated_at) DESC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, profileID, limit)
@@ -3547,6 +3762,7 @@ func (s *Store) ListNextUp(profileID string, limit int) ([]model.MediaItem, erro
 			  AND e.season_number > 0
 			  AND COALESCE(ws.watched, 0) = 0
 			  AND (e.season_number * 100000 + e.episode_number) > ws_ser.max_se
+			  AND ` + mediaLeafVisibleSQL("e") + `
 		)
 		SELECT ` + mediaItemSelectCols + `
 		FROM candidates c
@@ -3573,7 +3789,7 @@ func (s *Store) ListRecentlyAdded(profileID string, limit int) ([]model.MediaIte
 	}
 	q := `SELECT ` + mediaItemSelectCols + `
 		FROM media_items i
-		WHERE i.item_type IN ('movie', 'series', 'video')
+		WHERE i.item_type IN ('movie', 'series', 'video') AND ` + mediaItemVisibleSQL("i") + `
 		ORDER BY i.added_at DESC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, limit)
@@ -3594,7 +3810,7 @@ func (s *Store) ListTopRated(profileID string, limit int) ([]model.MediaItem, er
 	}
 	q := `SELECT ` + mediaItemSelectCols + `
 		FROM media_items i
-		WHERE i.item_type IN ('movie', 'series', 'video') AND i.rating >= 7.0
+		WHERE i.item_type IN ('movie', 'series', 'video') AND i.rating >= 7.0 AND ` + mediaItemVisibleSQL("i") + `
 		ORDER BY i.rating DESC, i.added_at DESC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, limit)
@@ -3616,7 +3832,7 @@ func (s *Store) ListWatchlistAndFavorites(profileID string, limit int) ([]model.
 	q := `SELECT ` + mediaItemSelectCols + `
 		FROM media_items i
 		JOIN media_watch_state ws ON ws.item_id = i.id AND ws.profile_id = ?
-		WHERE ws.in_watchlist = 1 OR ws.favorited = 1
+		WHERE (ws.in_watchlist = 1 OR ws.favorited = 1) AND ` + mediaItemVisibleSQL("i") + `
 		ORDER BY ws.updated_at DESC, i.added_at DESC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, profileID, limit)
@@ -3826,6 +4042,7 @@ func (s *Store) ListMediaCollections() ([]model.MediaCollection, error) {
 			SELECT mci.collection_id, COUNT(1) AS cnt
 			FROM media_collection_items mci
 			JOIN media_items mi ON mi.id = mci.item_id
+			WHERE `+mediaItemVisibleSQL("mi")+`
 			GROUP BY mci.collection_id
 		) ic ON ic.collection_id = c.id
 		ORDER BY c.updated_at DESC, c.name ASC, c.id ASC`)
@@ -3898,7 +4115,7 @@ func (s *Store) ListMediaCollectionItems(collectionID, profileID string) ([]mode
 	q := `SELECT ` + mediaItemSelectCols + `
 		FROM media_collection_items mci
 		JOIN media_items i ON i.id = mci.item_id
-		WHERE mci.collection_id=?
+		WHERE mci.collection_id=? AND ` + mediaItemVisibleSQL("i") + `
 		ORDER BY mci.sort_order ASC, i.year ASC, i.title ASC, i.id ASC`
 	items, err := s.queryMediaItemsRaw(q, strings.TrimSpace(collectionID))
 	if err != nil {
@@ -3946,10 +4163,10 @@ func (s *Store) SyncTMDBCollections() error {
 		posterPath   string
 		backdropPath string
 	}
-	rows, err := tx.Query(`SELECT id, collection_tmdb_id, collection_name, poster_path, backdrop_path
-		FROM media_items
-		WHERE item_type='movie' AND collection_tmdb_id != ''
-		ORDER BY collection_tmdb_id ASC, year ASC, release_date ASC, title ASC, id ASC`)
+	rows, err := tx.Query(`SELECT i.id, i.collection_tmdb_id, i.collection_name, i.poster_path, i.backdrop_path
+		FROM media_items i
+		WHERE i.item_type='movie' AND i.collection_tmdb_id != '' AND `+mediaLeafVisibleSQL("i")+`
+		ORDER BY i.collection_tmdb_id ASC, i.year ASC, i.release_date ASC, i.title ASC, i.id ASC`)
 	if err != nil {
 		return err
 	}

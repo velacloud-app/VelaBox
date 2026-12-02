@@ -65,8 +65,9 @@ func (s *Server) registerMediaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/media/items/{id}/hydrate", s.handleMediaHydrateItem)
 	mux.HandleFunc("POST /api/v1/media/progress", s.handleMediaProgress)
 
-	// Library Scanner
+	// Library Scanner & Disk Reconcile
 	mux.HandleFunc("POST /api/v1/media/scan", s.handleMediaScan)
+	mux.HandleFunc("POST /api/v1/media/reconcile", s.handleMediaReconcile)
 	mux.HandleFunc("GET /api/v1/media/scan/status", s.handleMediaScanStatus)
 
 	// Family Profiles
@@ -711,6 +712,42 @@ func (s *Server) handleMediaScanStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, s.deps.Media.GetScanStatus())
+}
+
+func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	recSvc, ok := s.deps.Media.(MediaReconcileService)
+	if !ok {
+		writeOK(w, model.MediaReconcileResult{})
+		return
+	}
+	var req struct {
+		TriggerScan *bool `json:"trigger_scan"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid media reconcile payload: %v", err))
+		return
+	}
+	triggerScan := true
+	if req.TriggerScan != nil {
+		triggerScan = *req.TriggerScan
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("trigger_scan")); raw != "" {
+		triggerScan = parseQueryBool(r, "trigger_scan")
+	}
+
+	res, err := recSvc.ReconcileDisk(r.Context(), triggerScan)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("media reconcile failed: %v", err))
+		return
+	}
+	if res.MarkedMissing > 0 || res.RestoredFiles > 0 || res.PrunedFiles > 0 || res.ScanTriggered {
+		s.invalidateDashboardCache()
+	}
+	writeOK(w, res)
 }
 
 func (s *Server) handleMediaListProfiles(w http.ResponseWriter, r *http.Request) {

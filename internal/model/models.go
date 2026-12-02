@@ -965,17 +965,29 @@ type MediaCollection struct {
 }
 
 type MediaCapabilities struct {
-	FFmpegAvailable  bool     `json:"ffmpeg_available"`
-	FFprobeAvailable bool     `json:"ffprobe_available"`
-	FFmpegPath       string   `json:"ffmpeg_path,omitempty"`
-	FFprobePath      string   `json:"ffprobe_path,omitempty"`
-	HWAccels         []string `json:"hw_accels,omitempty"`
-	WebDAVEnabled    bool     `json:"webdav_enabled"`
-	WebDAVPath       string   `json:"webdav_path"`
-	WebDAVAuthMode   string   `json:"webdav_auth_mode,omitempty"` // credentials, api_key, anonymous, locked
-	WebDAVUsername   string   `json:"webdav_username,omitempty"`
-	ActiveStreams    int      `json:"active_streams"`
-	ActiveTranscodes int      `json:"active_transcodes"`
+	FFmpegAvailable      bool     `json:"ffmpeg_available"`
+	FFprobeAvailable     bool     `json:"ffprobe_available"`
+	FFmpegPath           string   `json:"ffmpeg_path,omitempty"`
+	FFprobePath          string   `json:"ffprobe_path,omitempty"`
+	HWAccels             []string `json:"hw_accels,omitempty"`
+	WebDAVEnabled        bool     `json:"webdav_enabled"`
+	WebDAVPath           string   `json:"webdav_path"`
+	WebDAVAuthMode       string   `json:"webdav_auth_mode,omitempty"` // credentials, api_key, anonymous, locked
+	WebDAVUsername       string   `json:"webdav_username,omitempty"`
+	ActiveStreams        int      `json:"active_streams"`
+	ActiveTranscodes     int      `json:"active_transcodes"`
+	WatchActive          bool     `json:"watch_active"`
+	QuickSyncIntervalSec int      `json:"quick_sync_interval_sec,omitempty"`
+}
+
+type MediaReconcileResult struct {
+	CheckedFiles  int   `json:"checked_files"`
+	MarkedMissing int   `json:"marked_missing"`
+	RestoredFiles int   `json:"restored_files"`
+	PrunedFiles   int   `json:"pruned_files"`
+	ScanTriggered bool  `json:"scan_triggered"`
+	SkippedBusy   bool  `json:"skipped_busy,omitempty"`
+	DurationMS    int64 `json:"duration_ms"`
 }
 
 type MediaScanStatus struct {

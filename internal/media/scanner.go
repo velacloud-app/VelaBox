@@ -279,16 +279,25 @@ func (s *Service) SyncConfiguredLibraries() ([]model.MediaLibrary, error) {
 	libs := s.buildConfiguredLibraries()
 	desiredIDs := make(map[string]struct{}, len(libs))
 	pathsChanged := false
+	watchRootsChanged := false
 	for i := range libs {
 		desiredIDs[libs[i].ID] = struct{}{}
 		if err := s.store.UpsertMediaLibrary(&libs[i]); err != nil {
 			return nil, err
 		}
-		if prev, ok := prevByID[libs[i].ID]; ok && !stringSlicesEqual(prev.Paths, libs[i].Paths) {
-			pathsChanged = true
-			if _, pErr := s.store.PruneLibraryOutOfScopeFiles(libs[i].ID, libs[i].Paths); pErr != nil && s.logger != nil {
-				s.logger.Warn("prune out-of-scope library files failed", "library_id", libs[i].ID, "err", pErr)
+		if prev, ok := prevByID[libs[i].ID]; ok {
+			if !stringSlicesEqual(prev.Paths, libs[i].Paths) {
+				pathsChanged = true
+				watchRootsChanged = true
+				if _, pErr := s.store.PruneLibraryOutOfScopeFiles(libs[i].ID, libs[i].Paths); pErr != nil && s.logger != nil {
+					s.logger.Warn("prune out-of-scope library files failed", "library_id", libs[i].ID, "err", pErr)
+				}
 			}
+			if prev.Enabled != libs[i].Enabled {
+				watchRootsChanged = true
+			}
+		} else {
+			watchRootsChanged = true
 		}
 	}
 	if pathsChanged {
@@ -299,12 +308,16 @@ func (s *Service) SyncConfiguredLibraries() ([]model.MediaLibrary, error) {
 			continue
 		}
 		if !isStandardLibraryID(ex.ID) {
+			watchRootsChanged = true
 			if delErr := s.store.DeleteMediaLibrary(ex.ID); delErr != nil && s.logger != nil {
 				s.logger.Warn("prune removed custom media library failed", "library_id", ex.ID, "err", delErr)
 			}
 		}
 	}
 	s.invalidateWebDAVRootsCache()
+	if watchRootsChanged {
+		s.notifyWatchRootsChanged()
+	}
 	return s.store.ListMediaLibraries()
 }
 
@@ -1044,9 +1057,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 					s.updateScanStatus(func(cur *model.MediaScanStatus) {
 						cur.MissingFiles += marked + pruned
 					})
-				}
-				if pruned > 0 {
-					mutatedCount += pruned
+					mutatedCount += marked + pruned
 				}
 			}
 			_ = s.store.UpdateMediaLibraryScanTime(lib.ID, time.Now().UTC())

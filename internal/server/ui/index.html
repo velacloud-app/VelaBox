@@ -3385,7 +3385,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.0</span>
+            <span id="version-badge">v1.5.1</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -3996,7 +3996,7 @@
               <button class="rp-seg-btn" data-cinema-sub="connect" onclick="switchCinemaSub('connect', this)">多端连接</button>
             </div>
             <div class="rp-cluster">
-              <button class="rp-btn sm quiet" onclick="loadCinemaTab()">刷新影院</button>
+              <button class="rp-btn sm quiet" id="cinema-refresh-sync-btn" onclick="refreshCinemaWithSync()" title="即时校验本地文件增删并刷新媒体影院">刷新影院</button>
             </div>
           </div>
 
@@ -4655,7 +4655,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.0</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.1</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -6181,7 +6181,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.0';
+        const ver = h.version || 'v1.5.1';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -11114,7 +11114,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.0';
+      const curVer = snap.current_version || 'v1.5.1';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12249,7 +12249,11 @@
         const capPill = document.getElementById('cinema-cap-pill');
         if (capPill) {
           capPill.className = hub.capabilities.ffmpeg_available ? 'rp-tag ok' : 'rp-tag accent';
-          capPill.textContent = hub.capabilities.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+          const baseCap = hub.capabilities.ffmpeg_available ? 'FFmpeg Remux 就绪' : 'Direct Play';
+          capPill.textContent = hub.capabilities.watch_active ? `${baseCap} · 实时同步` : baseCap;
+          capPill.title = hub.capabilities.watch_active
+            ? '已启用本地目录实时监听与快速校验同步，文件删除/新增会自动更新媒体影院'
+            : '已启用后台定期快速校验同步';
         }
       }
       if (hub.scan_status) {
@@ -12878,14 +12882,45 @@
     }
 
     // --- Media Scan & Polling ---
-    async function triggerMediaScanFromAnywhere(scrape = false) {
+    async function refreshCinemaWithSync() {
+      const key = 'media-reconcile';
+      if (state.inFlightActions[key]) return;
+      state.inFlightActions[key] = true;
+      try {
+        const res = await api('/api/v1/media/reconcile', {
+          method: 'POST',
+          body: { trigger_scan: true }
+        });
+        if (res && typeof res === 'object') {
+          const removed = Number(res.marked_missing || 0) + Number(res.pruned_files || 0);
+          const restored = Number(res.restored_files || 0);
+          if (removed > 0 || restored > 0) {
+            const parts = [];
+            if (removed > 0) parts.push(`已移除 ${removed} 个失效文件`);
+            if (restored > 0) parts.push(`已恢复 ${restored} 个文件`);
+            toast(`本地文件同步完成：${parts.join('，')}`);
+          } else if (res.scan_triggered) {
+            toast('检测到本地目录变化，已启动后台增量同步', 'info');
+            state.cinemaScanPollErrors = 0;
+            startCinemaScanPoll();
+          }
+        }
+      } catch (_) {
+        // Non-fatal: still refresh current Cinema view even if reconcile endpoint is unavailable.
+      } finally {
+        delete state.inFlightActions[key];
+      }
+      await loadCinemaTab();
+    }
+
+    async function triggerMediaScanFromAnywhere(scrape = false, force = false) {
       const key = 'media-scan';
       if (state.inFlightActions[key]) return;
       state.inFlightActions[key] = true;
       try {
         const res = await api('/api/v1/media/scan', {
           method: 'POST',
-          body: { async: true, hydrate: !!scrape, force: false }
+          body: { async: true, hydrate: !!scrape, force: !!force }
         });
         state.cinemaScanJustFinished = false;
         toast(scrape ? '已启动后台扫描与 TMDB 刮削' : '已启动后台媒体库扫描');
@@ -12907,8 +12942,8 @@
       }
     }
 
-    async function triggerMediaScan(scrape) {
-      return triggerMediaScanFromAnywhere(!!scrape);
+    async function triggerMediaScan(scrape, force = false) {
+      return triggerMediaScanFromAnywhere(!!scrape, !!force);
     }
 
     function buildCinemaScanBannerHTML(st, showLogBtn) {
@@ -12918,6 +12953,7 @@
       const scannedFiles = Number(st.scanned_files || 0);
       const added = Number(st.added_items || 0);
       const updated = Number(st.updated_items || 0);
+      const missing = Number(st.missing_files || 0);
       const errCnt = Number(st.error_count || 0);
       const hydTotal = Number(st.hydrate_total || 0);
       const hydDone = Number(st.hydrate_done || 0);
@@ -12987,11 +13023,12 @@
 
       if (state.cinemaScanJustFinished) {
         const hydSummary = hydTotal > 0 ? ` · 刮削 ${hydDone}/${hydTotal}（正常 ${hydOk}，异常/未匹配 ${hydFail}）` : '';
+        const missingPart = missing > 0 ? ` · 移除失效 ${missing}` : '';
         const errPart = errCnt > 0 ? ` · 文件异常 ${errCnt}` : '';
         return `<div class="vc-scan-top">
             <div class="rp-cluster" style="gap:8px;flex-wrap:wrap;">
-              <span class="rp-tag ${errCnt > 0 || hydFail > 0 ? 'warn' : 'ok'}">扫描并刮削已完成</span>
-              <span class="rp-mono" style="font-size:12.5px;">共扫 ${scannedFiles}${totalFiles > 0 ? '/' + totalFiles : ''} 文件 · 新增 ${added} · 更新 ${updated}${errPart}${hydSummary}</span>
+              <span class="rp-tag ${errCnt > 0 || hydFail > 0 ? 'warn' : 'ok'}">${hydTotal > 0 ? '扫描并刮削已完成' : '媒体库同步已完成'}</span>
+              <span class="rp-mono" style="font-size:12.5px;">共扫 ${scannedFiles}${totalFiles > 0 ? '/' + totalFiles : ''} 文件 · 新增 ${added} · 更新 ${updated}${missingPart}${errPart}${hydSummary}</span>
             </div>
             <div class="rp-cluster" style="gap:6px;">
               ${logBtn}

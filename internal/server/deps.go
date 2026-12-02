@@ -317,6 +317,12 @@ type MediaVelaPlayQueueService interface {
 	BuildVelaPlayQueue(ctx context.Context, itemID, profileID, baseURL string) (*model.VelaPlayQueueResponse, error)
 }
 
+// MediaReconcileService is an optional MediaService extension that performs lightweight
+// local-disk existence reconciliation and triggers incremental scans on directory changes.
+type MediaReconcileService interface {
+	ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (model.MediaReconcileResult, error)
+}
+
 // StorageGuardService defines the 96% Disk Space Guard operations exposed to the HTTP API.
 type StorageGuardService interface {
 	Status(ctx context.Context) model.StorageGuardStatus

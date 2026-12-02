@@ -79,6 +79,9 @@ func (a *testMediaServiceAdapter) StartScanAsync(hydrate bool) (model.MediaScanS
 func (a *testMediaServiceAdapter) StartScanAsyncWithOptions(hydrate, force bool) (model.MediaScanStatus, error) {
 	return a.svc.StartScanAsyncWithOptions(hydrate, force)
 }
+func (a *testMediaServiceAdapter) ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (model.MediaReconcileResult, error) {
+	return a.svc.ReconcileDisk(ctx, triggerScanOnNew)
+}
 func (a *testMediaServiceAdapter) GetScanStatus() model.MediaScanStatus {
 	return a.svc.GetScanStatus()
 }
@@ -1595,5 +1598,38 @@ func TestEmbyFreeDashboardBuiltinMode(t *testing.T) {
 	counts, ok := embySum["counts"].(map[string]any)
 	if !ok || counts["MovieCount"].(float64) != 1 || counts["SeriesCount"].(float64) != 1 {
 		t.Fatalf("unexpected builtin emby counts: %#v", embySum["counts"])
+	}
+}
+
+func TestMediaReconcileEndpoint_HidesDeletedFileImmediately(t *testing.T) {
+	env := newMediaStorageTestEnv(t, "")
+	h := env.srv.Handler()
+
+	if _, err := env.mediaSvc.ScanAll(context.Background(), false); err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+	if err := os.Remove(env.movieFile); err != nil {
+		t.Fatalf("remove movieFile: %v", err)
+	}
+
+	rec := doReq(t, h, http.MethodPost, "/api/v1/media/reconcile", map[string]any{"trigger_scan": false}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/media/reconcile failed: %d %s", rec.Code, rec.Body.String())
+	}
+	resData := decodeAPIResp(t, rec).Data.(map[string]any)
+	if resData["marked_missing"].(float64) != 1 {
+		t.Fatalf("expected marked_missing=1, got %#v", resData)
+	}
+
+	hubRec := doReq(t, h, http.MethodGet, "/api/v1/media/hub", nil, nil)
+	if hubRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/media/hub failed: %d %s", hubRec.Code, hubRec.Body.String())
+	}
+	hubData := decodeAPIResp(t, hubRec).Data.(map[string]any)
+	recent := hubData["recently_added"].([]any)
+	for _, raw := range recent {
+		if m, ok := raw.(map[string]any); ok && m["title"] == "Dune Part Two" {
+			t.Fatalf("expected deleted Dune Part Two hidden from recently_added after reconcile, got %#v", recent)
+		}
 	}
 }

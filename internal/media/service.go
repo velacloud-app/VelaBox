@@ -81,11 +81,16 @@ type Service struct {
 	webdavRoots    []webdav.Root
 	webdavRootsExp time.Time
 
-	scanMu             sync.Mutex
-	scanStatus         model.MediaScanStatus
-	scanRunning        atomic.Bool
-	missingGraceWindow time.Duration
-	onScanComplete     func()
+	scanMu                 sync.Mutex
+	scanStatus             model.MediaScanStatus
+	scanRunning            atomic.Bool
+	missingGraceWindow     time.Duration
+	onScanComplete         func()
+	quickReconcileInterval time.Duration
+	watchDebounceQuiet     time.Duration
+	watchDebounceMax       time.Duration
+	watchActive            atomic.Bool
+	watchRefreshCh         chan struct{}
 
 	hydrateMu      sync.Mutex
 	hydrateStarted bool
@@ -127,9 +132,13 @@ func NewService(cfgMgr *config.Manager, st *store.Store, tmdbClient *ai.TMDBClie
 		pendingProgress:       make(map[string]model.MediaWatchState),
 		inFlightProgress:      make(map[string]model.MediaWatchState),
 		progressFlushInterval: defaultProgressFlushFreq,
-		activeStreams:         make(map[string]int),
-		missingGraceWindow:    defaultMissingGraceWindow,
-		hydrateCh:             make(chan string, defaultHydrateQueueSize),
+		activeStreams:          make(map[string]int),
+		missingGraceWindow:     defaultMissingGraceWindow,
+		quickReconcileInterval: defaultQuickReconcileInterval,
+		watchDebounceQuiet:     defaultWatchDebounceQuiet,
+		watchDebounceMax:       defaultWatchDebounceMax,
+		watchRefreshCh:         make(chan struct{}, 1),
+		hydrateCh:              make(chan string, defaultHydrateQueueSize),
 		hydrateQueued:         make(map[string]struct{}),
 		stopCh:                make(chan struct{}),
 		baseCtx:               baseCtx,
@@ -221,13 +230,21 @@ func (s *Service) Start(ctx context.Context) {
 	if interval <= 0 {
 		interval = defaultProgressFlushFreq
 	}
+	reconcileInterval := s.quickReconcileInterval
 	s.bgWG.Add(1)
+	if reconcileInterval > 0 {
+		s.bgWG.Add(1)
+	}
 	s.lifecycleMu.Unlock()
 
 	if s.transcode != nil {
 		s.transcode.Start(ctx)
 	}
 	s.ensureHydrateWorkersStarted()
+	if reconcileInterval > 0 {
+		go s.runQuickReconcileLoop(ctx, reconcileInterval)
+	}
+	s.startFSWatcher(ctx)
 
 	go func() {
 		defer s.bgWG.Done()
@@ -389,6 +406,10 @@ func (s *Service) enrichCapabilities(caps model.MediaCapabilities) model.MediaCa
 	caps.WebDAVPath = "/webdav/"
 	if s != nil {
 		caps.ActiveStreams = s.ActiveStreamCount()
+		caps.WatchActive = s.watchActive.Load()
+		if s.quickReconcileInterval > 0 {
+			caps.QuickSyncIntervalSec = int(s.quickReconcileInterval.Seconds())
+		}
 		if s.cfgMgr != nil {
 			cfg := s.cfgMgr.ReadOnly()
 			caps.WebDAVEnabled = cfg.Media.WebDAVEnabled
@@ -893,6 +914,7 @@ func (s *Service) buildPlayInfoForLoadedItem(
 
 	s.overlayPendingWatchState(profileID, item)
 
+	item.Files = s.filterLiveFilesOnAccess(item.Files)
 	if len(item.Files) == 0 {
 		return nil, ErrNoPlayableFiles
 	}
@@ -1430,6 +1452,7 @@ func (s *Service) ServeDirectStream(w http.ResponseWriter, r *http.Request, file
 
 	exists, allowed := s.checkMediaPathAllowed(mf.Path)
 	if !exists {
+		s.reconcileMissingFileOnAccess(*mf)
 		http.NotFound(w, r)
 		return
 	}
@@ -1441,6 +1464,7 @@ func (s *Service) ServeDirectStream(w http.ResponseWriter, r *http.Request, file
 	f, err := os.Open(mf.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.reconcileMissingFileOnAccess(*mf)
 			http.NotFound(w, r)
 			return
 		}
@@ -1553,6 +1577,7 @@ func (s *Service) ServeRemuxStream(w http.ResponseWriter, r *http.Request, fileI
 
 	exists, allowed := s.checkMediaPathAllowed(mf.Path)
 	if !exists {
+		s.reconcileMissingFileOnAccess(*mf)
 		http.NotFound(w, r)
 		return
 	}
@@ -1569,6 +1594,7 @@ func (s *Service) ServeRemuxStream(w http.ResponseWriter, r *http.Request, fileI
 		case errors.Is(err, transcode.ErrTooManySessions):
 			http.Error(w, err.Error(), http.StatusTooManyRequests)
 		case errors.Is(err, os.ErrNotExist):
+			s.reconcileMissingFileOnAccess(*mf)
 			http.NotFound(w, r)
 		case errors.Is(err, context.Canceled):
 			return
@@ -1604,6 +1630,7 @@ func (s *Service) ServeHLSPlaylist(w http.ResponseWriter, r *http.Request, fileI
 
 	exists, allowed := s.checkMediaPathAllowed(mf.Path)
 	if !exists {
+		s.reconcileMissingFileOnAccess(*mf)
 		http.NotFound(w, r)
 		return
 	}
@@ -2568,11 +2595,15 @@ func (s *Service) RemoveEvictedMediaFile(path string) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
-	_, err := s.store.DeleteMediaFileByPath(path)
+	removedItemID, err := s.store.DeleteMediaFileByPath(path)
 	if err != nil {
 		return err
 	}
+	if removedItemID != "" {
+		_ = s.store.SyncTMDBCollections()
+	}
 	s.mirrorCatalogToEmbyItems()
+	s.notifyScanComplete()
 	return nil
 }
 

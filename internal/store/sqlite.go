@@ -417,6 +417,7 @@ func (s *Store) migrate() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_item ON media_files(item_id, missing, size DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_missing ON media_files(missing, updated_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_media_files_missing_item ON media_files(item_id) WHERE missing = 1;`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_missing_size ON media_files(missing, size);`,
 
 		`CREATE TABLE IF NOT EXISTS media_subtitles (
