@@ -2933,21 +2933,40 @@ const state = vm.runInContext('state', ctx);
   assert(!elements['player-compat-banner'].innerHTML.includes('switchPlayerToRemux()'), 'Hides Remux button when browser cannot play available remux stream');
   assert(elements['player-compat-banner'].innerHTML.includes('IINA'), 'Guides directly to external player when remux unplayable');
 
-  // Next-up card hides skip button and shows live countdown seconds in #player-next-kicker
+  // Next-up reminder card defaults to shown, hides skip button, can be toggled off/on without cancelling auto-next,
+  // and does not start an 8s countdown on ended when auto-next is off.
+  assert.strictEqual(state.playerNextPromptEnabled, true, 'Next-episode reminder prompt defaults to shown');
+  assert.strictEqual(elements['player-nextprompt-btn'].textContent, '下集提醒: 开', 'HUD reminder toggle shows 下集提醒: 开 by default');
   state.playerInfo.markers = [{ item_id: 'ep-sub', kind: 'credits', start_ms: 2370000, end_ms: 2400000 }];
   elements['cinema-video'].currentTime = 2380;
   elements['cinema-video'].duration = 2400;
   ctx.handlePlayerTimeUpdate();
-  assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Next card shown in final 30s');
+  assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Next card shown in final 30s when reminder enabled');
+  assert.strictEqual(elements['player-next-kicker'].textContent, '即将自动播放下一集', 'Next card kicker indicates upcoming auto-next');
   assert.strictEqual(elements['player-skip-btn'].style.display, 'none', 'Skip button hidden whenever Next card is visible');
-  activeTimers.clear();
+
+  ctx.disablePlayerNextPrompt();
+  assert.strictEqual(state.playerNextPromptEnabled, false, 'disablePlayerNextPrompt disables reminder window');
+  assert.strictEqual(localStorage.getItem('velabox_next_prompt'), '0', 'velabox_next_prompt persisted as 0');
+  assert.strictEqual(elements['player-nextprompt-btn'].textContent, '下集提醒: 关', 'HUD reminder toggle updates to 下集提醒: 关');
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'Disabling reminder immediately hides Next card');
+  assert.strictEqual(elements['player-skip-btn'].style.display, 'inline-flex', 'Hiding reminder allows credits skip button to show');
+  assert.strictEqual(state.playerNextCanceled, false, 'Disabling reminder window does not cancel auto-next');
+
+  // With auto-next off and reminder off, ended keeps card hidden; re-enabling reminder shows 下一集已就绪 without countdown
+  state.playerAutoNext = false;
+  elements['cinema-video'].ended = true;
   ctx.handlePlayerEnded();
-  assert.strictEqual(elements['player-next-kicker'].textContent, '8 秒后自动播放下一集', 'Live countdown starts at 8s in #player-next-kicker');
-  const nextTick = activeTimers.get(state.playerNextTimer);
-  assert(nextTick, 'Next-episode countdown timer scheduled');
-  activeTimers.delete(state.playerNextTimer);
-  nextTick.fn();
-  assert.strictEqual(elements['player-next-kicker'].textContent, '7 秒后自动播放下一集', 'Live countdown decrements to 7s in #player-next-kicker');
+  assert.strictEqual(state.playerNextTimer, null, 'No countdown timer scheduled on ended');
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'Ended keeps Next card hidden when reminder is disabled');
+  ctx.togglePlayerNextPrompt();
+  assert.strictEqual(state.playerNextPromptEnabled, true, 'togglePlayerNextPrompt turns reminder back on');
+  assert.strictEqual(localStorage.getItem('velabox_next_prompt'), '1', 'velabox_next_prompt persisted as 1');
+  assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Re-enabling reminder at ended shows Next card when auto-next is off');
+  assert.strictEqual(elements['player-next-kicker'].textContent, '下一集已就绪', 'Ended with auto-next off shows 下一集已就绪 without countdown');
+  elements['cinema-video'].ended = false;
+  state.playerAutoNext = true;
+  state.playerEndedItemId = '';
   ctx.cancelPlayerNextCountdown();
 
   // Switching subtitle track resets playerSubOffsetMs to 0
@@ -3510,12 +3529,18 @@ const state = vm.runInContext('state', ctx);
   ctx.handlePlayerTimeUpdate();
   assert.strictEqual(elements['player-next-card'].style.display, 'block', 'Short drama shows next card in final 12s');
 
-  // Native <video> fullscreen advances immediately on ended using prefetched playinfo & preserves remux mode
-  elements['cinema-video'].webkitDisplayingFullscreen = true;
+  // Disabling next-episode reminder hides card in preview window, yet auto-next STILL immediately advances on ended
+  // even in normal windowed mode (not native fullscreen) with no countdown timer.
+  ctx.disablePlayerNextPrompt();
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'Disabling reminder hides short-drama next card');
+  ctx.handlePlayerTimeUpdate();
+  assert.strictEqual(elements['player-next-card'].style.display, 'none', 'Subsequent timeupdate keeps next card hidden when reminder is disabled');
+  elements['cinema-video'].webkitDisplayingFullscreen = false;
   elements['cinema-video'].paused = true;
   elements['cinema-video'].ended = false;
   ctx.handlePlayerEnded();
-  assert.strictEqual(state.playerInfo && state.playerInfo.item && state.playerInfo.item.id, 'ep-a2', 'Auto-next synchronously switches to prefetched ep-a2');
+  assert.strictEqual(state.playerNextTimer, null, 'Auto-next advances immediately without scheduling countdown timer');
+  assert.strictEqual(state.playerInfo && state.playerInfo.item && state.playerInfo.item.id, 'ep-a2', 'Auto-next synchronously switches to prefetched ep-a2 even in windowed mode & with reminder disabled');
   assert.strictEqual(state.playerMode, 'remux', 'Auto-next preserves remux mode across episodes');
   assert.strictEqual(elements['cinema-video'].autoplay, true, 'Auto-next enables video.autoplay = true');
   // Wait microtask for AbortError rejection handler, then fire canplay to verify automatic retry
@@ -3527,7 +3552,50 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(ep2PlayCalls, callsBeforeCanPlay + 1, 'canplay retries video.play() after AbortError');
   // Spurious pause during switch must not record position_ms=0 for ep-a2
   assert(!autoNextProgressEvents.some(e => e.item_id === 'ep-a2' && e.event === 'pause'), 'Spurious pause during episode swap is suppressed');
-  elements['cinema-video'].webkitDisplayingFullscreen = false;
+
+  // Re-enable reminder and verify restorePlayerNextPromptPref reads localStorage accurately
+  ctx.togglePlayerNextPrompt();
+  assert.strictEqual(state.playerNextPromptEnabled, true, 'togglePlayerNextPrompt restores reminder enabled');
+  localStorage.setItem('velabox_next_prompt', '0');
+  ctx.restorePlayerNextPromptPref();
+  assert.strictEqual(state.playerNextPromptEnabled, false, 'restorePlayerNextPromptPref restores disabled state from localStorage');
+  localStorage.removeItem('velabox_next_prompt');
+  ctx.restorePlayerNextPromptPref();
+  assert.strictEqual(state.playerNextPromptEnabled, true, 'restorePlayerNextPromptPref defaults to shown when unset');
+
+  // Closing player while an async openCinemaPlayer fetch is in flight invalidates the late response
+  let resolveLatePlayInfo = null;
+  const origFetchHandler = fetchHandler;
+  fetchHandler = async (url, opts) => {
+    if (url.startsWith('/api/v1/media/items/ep-late/playinfo')) {
+      await new Promise(r => { resolveLatePlayInfo = r; });
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: { id: 'ep-late', item_type: 'episode', title: '晚到集', season_number: 1, episode_number: 9, runtime_ms: 60000 },
+            selected_file: { id: 'f-late', duration_ms: 60000 },
+            files: [{ id: 'f-late', version_label: '1080p' }],
+            subtitles: [],
+            direct_play_url: '/api/v1/media/stream/f-late?token=tlate'
+          }
+        })
+      };
+    }
+    return origFetchHandler(url, opts);
+  };
+  const lateOpenP = ctx.openCinemaPlayer('ep-late');
+  await new Promise(r => setImmediate(r));
+  await ctx.closeCinemaPlayer();
+  assert(!elements['cinema-player-modal'].classList.contains('open'), 'Player modal closed while ep-late fetch is in flight');
+  assert(typeof resolveLatePlayInfo === 'function', 'ep-late playinfo fetch was issued');
+  resolveLatePlayInfo();
+  await lateOpenP;
+  assert.strictEqual(state.playerActive, false, 'Late openCinemaPlayer response does not reactivate closed player');
+  assert(!elements['cinema-player-modal'].classList.contains('open'), 'Late openCinemaPlayer response does not reopen closed modal');
+  fetchHandler = origFetchHandler;
+  await ctx.openCinemaPlayer('ep-a2');
 
   // NotAllowedError shows clickable autoplay resume overlay button instead of failing silently
   elements['cinema-video'].play = () => {

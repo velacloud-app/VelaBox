@@ -2821,6 +2821,12 @@
       color: #eef6f7 !important;
     }
     .vc-hud-btn:hover { background: color-mix(in srgb, var(--rp-accent) 42%, transparent) !important; }
+    .vc-hud-btn.accent {
+      background: color-mix(in srgb, var(--rp-accent) 28%, rgba(13, 25, 32, 0.85)) !important;
+      border-color: color-mix(in srgb, var(--rp-accent) 72%, transparent) !important;
+      color: #ffffff !important;
+    }
+    .vc-hud-btn.accent:hover { background: color-mix(in srgb, var(--rp-accent) 48%, rgba(13, 25, 32, 0.85)) !important; }
     .vc-hud-select {
       height: 30px;
       padding: 0 8px;
@@ -2904,7 +2910,26 @@
       border: 1px solid color-mix(in srgb, var(--rp-accent) 55%, transparent);
       box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
     }
-    .vc-next-kicker { font-size: 11.5px; color: var(--rp-positive); font-weight: 600; margin-bottom: 4px; }
+    .vc-next-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .vc-next-kicker { font-size: 11.5px; color: var(--rp-positive); font-weight: 600; }
+    .vc-next-dismiss {
+      padding: 2px 6px;
+      border-radius: var(--rp-r-sm);
+      border: 0;
+      background: transparent;
+      color: rgba(235, 247, 246, 0.62);
+      font-size: 11px;
+      line-height: 1.2;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .vc-next-dismiss:hover { color: #ffffff; background: rgba(255, 255, 255, 0.12); }
     .vc-next-title { font-size: 14px; font-weight: 700; color: #ffffff; }
     .vc-autoplay-overlay {
       position: absolute;
@@ -3132,7 +3157,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.3.3</span>
+            <span id="version-badge">v1.3.4</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4320,7 +4345,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.3</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.4</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -4799,6 +4824,7 @@
         <div class="vc-player-hud-right">
           <button class="rp-btn sm vc-hud-btn" id="player-next-btn" style="display:none;" onclick="playNextCinemaEpisode()" title="立即播放下一集">下一集 ⏭</button>
           <button class="rp-btn sm vc-hud-btn" id="player-autonext-btn" onclick="togglePlayerAutoNext()" title="切换自动连播下一集">连播: 开</button>
+          <button class="rp-btn sm vc-hud-btn" id="player-nextprompt-btn" onclick="togglePlayerNextPrompt()" title="切换片尾下一集提醒窗口显示（默认显示，不影响自动连播）">下集提醒: 开</button>
           <select id="player-version-select" onchange="switchPlayerVersion()" class="vc-hud-select" style="display:none;" title="切换影片版本"></select>
           <select id="player-speed-select" onchange="changePlayerSpeed()" class="vc-hud-select" title="播放倍速">
             <option value="0.75">0.75x</option>
@@ -4822,7 +4848,10 @@
         <button type="button" id="player-mark-intro-btn" class="vc-mark-intro-btn" onclick="markPlayerIntroEnd()" title="将当前位置标记为片头结束，后续集数自动提示跳过">标记片头结束</button>
 
         <div id="player-next-card" class="vc-next-card" style="display:none;">
-          <div id="player-next-kicker" class="vc-next-kicker">即将自动播放下一集</div>
+          <div class="vc-next-head">
+            <div id="player-next-kicker" class="vc-next-kicker">即将自动播放下一集</div>
+            <button type="button" class="vc-next-dismiss" id="player-next-disable-btn" onclick="disablePlayerNextPrompt()" title="关闭片尾下一集提醒窗口（可在顶部随时开启）">不再显示</button>
+          </div>
           <div id="player-next-title" class="vc-next-title">-</div>
           <div class="rp-cluster" style="margin-top:8px;">
             <button class="rp-btn sm accent" onclick="playNextCinemaEpisode()">立即播放</button>
@@ -5054,6 +5083,7 @@
       playerNextCountdown: 0,
       playerNextCanceled: false,
       playerAutoNext: true,
+      playerNextPromptEnabled: true,
       playerNextInfoCache: {},
       playerSwitching: false,
       playerSwitchingTimer: null,
@@ -5794,7 +5824,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.3.3';
+        const ver = h.version || 'v1.3.4';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -10683,7 +10713,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.3.3';
+      const curVer = snap.current_version || 'v1.3.4';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12912,21 +12942,61 @@
         localStorage.setItem('velabox_auto_next', state.playerAutoNext ? '1' : '0');
       } catch (_) {}
       syncPlayerAutoNextBtn();
-      if (!state.playerAutoNext && state.playerNextTimer) {
+      if (state.playerNextTimer) {
         clearTimeout(state.playerNextTimer);
         state.playerNextTimer = null;
+      }
+      const nextCard = document.getElementById('player-next-card');
+      if (nextCard && nextCard.style.display && nextCard.style.display !== 'none') {
         showPlayerNextCard();
       }
       toast(state.playerAutoNext ? '已开启自动连播下一集' : '已关闭自动连播下一集');
     }
 
-    function isNativeVideoFullscreen(video) {
-      if (!video) return false;
-      if (typeof document !== 'undefined') {
-        const fsEl = document.fullscreenElement || document.webkitFullscreenElement || null;
-        if (fsEl && fsEl === video) return true;
+    function restorePlayerNextPromptPref() {
+      try {
+        const saved = localStorage.getItem('velabox_next_prompt');
+        state.playerNextPromptEnabled = saved !== '0';
+      } catch (_) {
+        state.playerNextPromptEnabled = true;
       }
-      return Boolean(video.webkitDisplayingFullscreen);
+      syncPlayerNextPromptBtn();
+    }
+
+    function syncPlayerNextPromptBtn() {
+      const btn = document.getElementById('player-nextprompt-btn');
+      if (!btn) return;
+      btn.textContent = state.playerNextPromptEnabled ? '下集提醒: 开' : '下集提醒: 关';
+      btn.className = state.playerNextPromptEnabled ? 'rp-btn sm vc-hud-btn accent' : 'rp-btn sm vc-hud-btn';
+    }
+
+    function setPlayerNextPromptEnabled(enabled) {
+      state.playerNextPromptEnabled = Boolean(enabled);
+      try {
+        localStorage.setItem('velabox_next_prompt', state.playerNextPromptEnabled ? '1' : '0');
+      } catch (_) {}
+      syncPlayerNextPromptBtn();
+      if (!state.playerNextPromptEnabled) {
+        const card = document.getElementById('player-next-card');
+        if (card) card.style.display = 'none';
+        if (state.playerActive) handlePlayerTimeUpdate();
+      } else if (state.playerActive && state.playerInfo && state.playerInfo.next_episode && !state.playerNextCanceled) {
+        const video = document.getElementById('cinema-video');
+        if (video && video.ended && !state.playerAutoNext) {
+          showPlayerNextCard();
+        } else {
+          handlePlayerTimeUpdate();
+        }
+      }
+      toast(state.playerNextPromptEnabled ? '已开启下一集提醒窗口' : '已关闭下一集提醒窗口（可在顶部随时开启）');
+    }
+
+    function togglePlayerNextPrompt() {
+      setPlayerNextPromptEnabled(!state.playerNextPromptEnabled);
+    }
+
+    function disablePlayerNextPrompt() {
+      setPlayerNextPromptEnabled(false);
     }
 
     function setAutoplayResumePrompt(visible, label) {
@@ -13073,7 +13143,7 @@
       const q = new URLSearchParams({ profile_id: profId });
       api(`/api/v1/media/items/${encodeURIComponent(nextId)}/playinfo?` + q.toString())
         .then((nextInfo) => {
-          if (nextInfo && nextInfo.item && nextInfo.item.id === nextId) {
+          if (state.playerActive && nextInfo && nextInfo.item && nextInfo.item.id === nextId) {
             state.playerNextInfoCache[key] = { info: nextInfo, fetchedAt: Date.now() };
           }
         })
@@ -13129,6 +13199,7 @@
         nextBtn.style.display = info.next_episode ? 'inline-flex' : 'none';
       }
       syncPlayerAutoNextBtn();
+      syncPlayerNextPromptBtn();
 
       // Version selector
       const verSel = document.getElementById('player-version-select');
@@ -13503,13 +13574,24 @@
       const video = document.getElementById('cinema-video');
       const info = state.playerInfo;
       if (!video || !info || !state.playerActive) return;
+      if (video.readyState !== undefined && Number(video.readyState) < 1) return;
       const curMs = Math.round(getPlayerAbsoluteSec(video) * 1000);
       const durMs = Math.round(getPlayerDurationSec(video, info) * 1000);
 
-      // Auto-Next Episode prompt near end (30s for standard episodes, scaled for short dramas)
+      // Next-episode reminder prompt near end (30s for standard episodes, scaled for short dramas)
       const previewWindowMs = durMs >= 180000 ? 30000 : Math.min(12000, Math.round(durMs * 0.15));
-      if (info.next_episode && !state.playerNextCanceled && durMs > 30000 && curMs > 0 && (durMs - curMs) <= previewWindowMs && !state.playerNextTimer) {
+      const inPreviewWindow = Boolean(
+        info.next_episode &&
+        !state.playerNextCanceled &&
+        durMs > 30000 &&
+        curMs > 0 &&
+        (durMs - curMs) <= previewWindowMs
+      );
+      if (state.playerNextPromptEnabled && inPreviewWindow) {
         showPlayerNextCard();
+      } else if (!video.ended) {
+        const cardEl = document.getElementById('player-next-card');
+        if (cardEl) cardEl.style.display = 'none';
       }
 
       // Skip Intro / Skip Credits check (hidden whenever Next Card is visible)
@@ -13558,20 +13640,16 @@
       } catch (e) { reportErr('保存片头标记失败', e); }
     }
 
-    function showPlayerNextCard(countdownSec) {
+    function showPlayerNextCard() {
       const info = state.playerInfo;
-      if (!info || !info.next_episode) return;
+      if (!info || !info.next_episode || !state.playerNextPromptEnabled) return;
       const card = document.getElementById('player-next-card');
       const kickerEl = document.getElementById('player-next-kicker');
       const titleEl = document.getElementById('player-next-title');
       const skipBtn = document.getElementById('player-skip-btn');
       if (skipBtn) skipBtn.style.display = 'none';
       if (kickerEl) {
-        if (typeof countdownSec === 'number' && countdownSec > 0) {
-          kickerEl.textContent = `${countdownSec} 秒后自动播放下一集`;
-        } else {
-          kickerEl.textContent = state.playerAutoNext ? '即将自动播放下一集' : '下一集已就绪';
-        }
+        kickerEl.textContent = state.playerAutoNext ? '即将自动播放下一集' : '下一集已就绪';
       }
       const epTag = formatCinemaEpisodeTag(info.next_episode.season_number, info.next_episode.episode_number);
       if (titleEl) titleEl.textContent = `${epTag ? epTag + ' · ' : ''}${info.next_episode.title || '下一集'}`;
@@ -13587,36 +13665,11 @@
       endPlayerSourceSwitch();
       reportPlayerProgress('ended', true);
       if (!info || !info.next_episode || state.playerNextCanceled) return;
-      if (!state.playerAutoNext) {
-        showPlayerNextCard();
-        return;
-      }
-      const video = document.getElementById('cinema-video');
-      // In native <video> fullscreen the overlay card is hidden behind the OS player layer;
-      // advance immediately so binge-watching continues without an invisible pause.
-      if (isNativeVideoFullscreen(video)) {
+      if (state.playerAutoNext) {
         playNextCinemaEpisode();
         return;
       }
-      if (state.playerNextTimer) {
-        clearTimeout(state.playerNextTimer);
-        state.playerNextTimer = null;
-      }
-      state.playerNextCountdown = 8;
-      showPlayerNextCard(state.playerNextCountdown);
-      const tick = () => {
-        state.playerNextTimer = null;
-        if (!state.playerActive || state.playerNextCanceled || !state.playerAutoNext) return;
-        state.playerNextCountdown--;
-        if (state.playerNextCountdown <= 0) {
-          playNextCinemaEpisode();
-        } else {
-          const kickerEl = document.getElementById('player-next-kicker');
-          if (kickerEl) kickerEl.textContent = `${state.playerNextCountdown} 秒后自动播放下一集`;
-          state.playerNextTimer = setTimeout(tick, 1000);
-        }
-      };
-      state.playerNextTimer = setTimeout(tick, 1000);
+      showPlayerNextCard();
     }
 
     function playNextCinemaEpisode() {
@@ -13702,6 +13755,7 @@
     }
 
     async function teardownCinemaPlayer() {
+      nextReqSeq('cinemaPlayer');
       if (!state.playerActive) return;
       state.playerActive = false;
       state.playerWantPlay = false;
@@ -13746,6 +13800,7 @@
     function initCinemaVideoListeners() {
       restorePlayerSubStylePrefs();
       restorePlayerAutoNextPref();
+      restorePlayerNextPromptPref();
       const video = document.getElementById('cinema-video');
       if (video && typeof video.addEventListener === 'function') {
         video.addEventListener('loadedmetadata', handlePlayerLoadedMetadata);
@@ -13757,7 +13812,15 @@
           state.playerWantPlay = false;
           reportPlayerProgress('pause', true);
         });
-        video.addEventListener('seeked', () => { if (state.playerActive) reportPlayerProgress('seeked', true); });
+        video.addEventListener('seeked', () => {
+          if (!state.playerActive) return;
+          const durSec = getPlayerDurationSec(video, state.playerInfo);
+          const curSec = getPlayerAbsoluteSec(video);
+          if (!video.ended && (!durSec || curSec < durSec - 2)) {
+            state.playerEndedItemId = '';
+          }
+          reportPlayerProgress('seeked', true);
+        });
         video.addEventListener('ended', handlePlayerEnded);
         video.addEventListener('error', handlePlayerError);
       }
