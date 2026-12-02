@@ -22,6 +22,7 @@ import (
 	"velabox/internal/ai"
 	"velabox/internal/config"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 	"velabox/internal/server"
 	"velabox/internal/subscribe"
 )
@@ -51,7 +52,9 @@ type posterFlight struct {
 
 type posterCache struct {
 	cfgMgr *config.Manager
-	client *http.Client
+
+	clientMu sync.Mutex
+	clients  map[string]*http.Client
 
 	mu      sync.Mutex
 	flights map[string]*posterFlight
@@ -60,19 +63,112 @@ type posterCache struct {
 
 func newPosterCache(cfgMgr *config.Manager) *posterCache {
 	return &posterCache{
-		cfgMgr: cfgMgr,
-		client: &http.Client{
-			Timeout: 6 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 4 {
-					return errors.New("too many redirects")
-				}
-				return nil
-			},
-		},
+		cfgMgr:  cfgMgr,
+		clients: make(map[string]*http.Client),
 		flights: make(map[string]*posterFlight),
 		negExp:  make(map[string]time.Time),
 	}
+}
+
+func configuredTMDBImageHost(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(cfg.TMDB.ImageDomain)
+	if raw == "" {
+		return ""
+	}
+	base := netutil.NormalizeTMDBImageBaseURL(raw)
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+}
+
+func tmdbPosterBaseURL(cfg *config.Config) string {
+	if cfg == nil {
+		return "https://image.tmdb.org/t/p/w342"
+	}
+	return netutil.NormalizeTMDBImageBaseURL(cfg.TMDB.ImageDomain) + "/w342"
+}
+
+func posterProxyForHost(host string, cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return ""
+	}
+	switch {
+	case strings.HasSuffix(h, ".doubanio.com"):
+		return strings.TrimSpace(cfg.Douban.Proxy)
+	case h == "lain.bgm.tv" || strings.HasSuffix(h, ".bgm.tv"):
+		return strings.TrimSpace(cfg.Bangumi.Proxy)
+	case h == "assets.fanart.tv":
+		if pr := strings.TrimSpace(cfg.Fanart.Proxy); pr != "" {
+			return pr
+		}
+		return strings.TrimSpace(cfg.TMDB.Proxy)
+	case h == "image.tmdb.org":
+		return strings.TrimSpace(cfg.TMDB.Proxy)
+	default:
+		if imgHost := configuredTMDBImageHost(cfg); imgHost != "" && h == imgHost {
+			return strings.TrimSpace(cfg.TMDB.Proxy)
+		}
+		return ""
+	}
+}
+
+func (p *posterCache) proxyForHost(host string) string {
+	if p == nil || p.cfgMgr == nil {
+		return ""
+	}
+	return posterProxyForHost(host, p.cfgMgr.ReadOnly())
+}
+
+func (p *posterCache) clientForHost(host string) *http.Client {
+	return p.clientForProxy(p.proxyForHost(host))
+}
+
+func (p *posterCache) clientForProxy(proxyStr string) *http.Client {
+	key := strings.TrimSpace(proxyStr)
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	if p.clients == nil {
+		p.clients = make(map[string]*http.Client)
+	}
+	if hc, ok := p.clients[key]; ok {
+		return hc
+	}
+	if len(p.clients) >= 16 {
+		for k, old := range p.clients {
+			if old != nil {
+				old.CloseIdleConnections()
+			}
+			delete(p.clients, k)
+		}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 32
+	tr.MaxIdleConnsPerHost = 8
+	tr.IdleConnTimeout = 90 * time.Second
+	if key != "" {
+		_ = netutil.ApplyProxyToTransport(tr, key)
+	}
+	hc := &http.Client{
+		Timeout:   6 * time.Second,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 4 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	p.clients[key] = hc
+	return hc
 }
 
 func (p *posterCache) dir() string {
@@ -225,6 +321,10 @@ func normalizeExternalPosterURL(raw string) string {
 }
 
 func isAllowedPublicPosterURL(raw string) bool {
+	return isAllowedPublicPosterURLForConfig(raw, nil)
+}
+
+func isAllowedPublicPosterURLForConfig(raw string, cfg *config.Config) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
@@ -233,11 +333,25 @@ func isAllowedPublicPosterURL(raw string) bool {
 	if host == "" {
 		return false
 	}
-	return host == "image.tmdb.org" || strings.HasSuffix(host, ".doubanio.com")
+	if host == "image.tmdb.org" ||
+		strings.HasSuffix(host, ".doubanio.com") ||
+		host == "lain.bgm.tv" ||
+		strings.HasSuffix(host, ".bgm.tv") ||
+		host == "assets.fanart.tv" {
+		return true
+	}
+	if imgHost := configuredTMDBImageHost(cfg); imgHost != "" && host == imgHost {
+		return true
+	}
+	return false
 }
 
 func isAllowedStoredPosterURL(raw string) bool {
-	if isAllowedPublicPosterURL(raw) {
+	return isAllowedStoredPosterURLForConfig(raw, nil)
+}
+
+func isAllowedStoredPosterURLForConfig(raw string, cfg *config.Config) bool {
+	if isAllowedPublicPosterURLForConfig(raw, cfg) {
 		return true
 	}
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -263,7 +377,7 @@ func (p *posterCache) fetchHTTPImage(ctx context.Context, targetURL string) ([]b
 	if strings.HasSuffix(strings.ToLower(u.Hostname()), ".doubanio.com") {
 		req.Header.Set("Referer", "https://movie.douban.com/")
 	}
-	resp, err := p.client.Do(req)
+	resp, err := p.clientForHost(u.Hostname()).Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -291,6 +405,17 @@ func (p *posterCache) fetchHTTPImage(ctx context.Context, targetURL string) ([]b
 
 // --- Extensions on serverSubscribeAdapter ---
 
+func (a *serverSubscribeAdapter) currentConfig() *config.Config {
+	if a == nil || a.cfgMgr == nil {
+		return nil
+	}
+	return a.cfgMgr.ReadOnly()
+}
+
+func (a *serverSubscribeAdapter) tmdbPosterBaseURL() string {
+	return tmdbPosterBaseURL(a.currentConfig())
+}
+
 func (a *serverSubscribeAdapter) PreviewSearch(ctx context.Context, subID int64, opts subscribe.PreviewSearchOptions) (*model.SubSearchPreviewResult, error) {
 	return a.svc.PreviewSearchSubscription(ctx, subID, opts)
 }
@@ -305,7 +430,7 @@ func (a *serverSubscribeAdapter) DownloadSelectedForSeason(ctx context.Context, 
 
 func (a *serverSubscribeAdapter) ProxyAllowedPoster(ctx context.Context, rawURL string) ([]byte, string, string, error) {
 	norm := normalizeExternalPosterURL(rawURL)
-	if !isAllowedPublicPosterURL(norm) {
+	if !isAllowedPublicPosterURLForConfig(norm, a.currentConfig()) {
 		return nil, "", "", errors.New("poster url host is not allowed")
 	}
 	if a.posters == nil {
@@ -329,10 +454,11 @@ func (a *serverSubscribeAdapter) ResolveSubscriptionPoster(ctx context.Context, 
 		strings.TrimSpace(sub.DoubanID), strings.TrimSpace(sub.Title))
 
 	return a.posters.doSingleflight(ctx, cacheKey, func(fetchCtx context.Context) ([]byte, string, error) {
+		cfg := a.currentConfig()
 		// 1. Try explicit subscription PosterURL if configured and safe.
 		if raw := strings.TrimSpace(sub.PosterURL); raw != "" {
 			norm := normalizeExternalPosterURL(raw)
-			if isAllowedStoredPosterURL(norm) {
+			if isAllowedStoredPosterURLForConfig(norm, cfg) {
 				if data, ct, err := a.posters.fetchHTTPImage(fetchCtx, norm); err == nil && len(data) > 0 {
 					return data, ct, nil
 				}
@@ -340,7 +466,7 @@ func (a *serverSubscribeAdapter) ResolveSubscriptionPoster(ctx context.Context, 
 		}
 
 		// 2. Try local media library / Emby primary image (fast LAN/disk lookup, never blocked).
-		if a.emby != nil && a.st != nil && (a.cfgMgr == nil || a.cfgMgr.ReadOnly().Emby.Enabled || a.cfgMgr.ReadOnly().Media.Enabled) {
+		if a.emby != nil && a.st != nil && (cfg == nil || cfg.Emby.Enabled || cfg.Media.Enabled) {
 			if embyItem := a.findMatchingEmbyItem(*sub); embyItem != nil && embyItem.ID != "" {
 				embyCtx, cancel := context.WithTimeout(fetchCtx, 3*time.Second)
 				data, ct, eErr := a.emby.FetchPrimaryImage(embyCtx, embyItem.ID)
@@ -372,7 +498,7 @@ func (a *serverSubscribeAdapter) ResolveSubscriptionPoster(ctx context.Context, 
 					}
 				}
 			}
-			if foundPoster != "" && isAllowedPublicPosterURL(foundPoster) {
+			if foundPoster != "" && isAllowedPublicPosterURLForConfig(foundPoster, cfg) {
 				if data, ct, err := a.posters.fetchHTTPImage(fetchCtx, foundPoster); err == nil && len(data) > 0 {
 					// Best-effort backfill of poster_url so future refreshes skip Douban search.
 					if strings.TrimSpace(sub.PosterURL) == "" && a.st != nil {
@@ -387,12 +513,12 @@ func (a *serverSubscribeAdapter) ResolveSubscriptionPoster(ctx context.Context, 
 		}
 
 		// 4. Optional TMDB poster fallback (tight 2.5s timeout).
-		if a.ai != nil && a.ai.TMDB() != nil && a.cfgMgr != nil && strings.TrimSpace(a.cfgMgr.ReadOnly().TMDB.APIKey) != "" {
+		if a.ai != nil && a.ai.TMDB() != nil && cfg != nil && strings.TrimSpace(cfg.TMDB.APIKey) != "" {
 			tmdbCtx, cancel := context.WithTimeout(fetchCtx, 2500*time.Millisecond)
 			info, tErr := a.ai.TMDB().SearchAndVerify(tmdbCtx, sub.Title, sub.Year, sub.MediaType)
 			cancel()
 			if tErr == nil && info != nil && strings.TrimSpace(info.PosterPath) != "" {
-				posterURL := "https://image.tmdb.org/t/p/w342" + strings.TrimSpace(info.PosterPath)
+				posterURL := tmdbPosterBaseURL(cfg) + strings.TrimSpace(info.PosterPath)
 				if data, ct, err := a.posters.fetchHTTPImage(fetchCtx, posterURL); err == nil && len(data) > 0 {
 					return data, ct, nil
 				}
@@ -663,8 +789,8 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 			if len(ts.AirDate) >= 4 && ov.Year == "" {
 				ov.Year = ts.AirDate[:4]
 			}
-			if ts.PosterPath != "" && ov.PosterURL == "" {
-				ov.PosterURL = "https://image.tmdb.org/t/p/w342" + ts.PosterPath
+			if p := strings.TrimSpace(ts.PosterPath); p != "" && ov.PosterURL == "" {
+				ov.PosterURL = a.tmdbPosterBaseURL() + p
 			}
 			ov.Source = "tmdb"
 		}

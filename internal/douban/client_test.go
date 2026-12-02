@@ -967,3 +967,67 @@ func TestPutCachedDetailAmortizedBatchEviction(t *testing.T) {
 		}
 	})
 }
+
+func TestProxySOCKS5AndLoopbackBypass(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	cfgMgr, err := config.NewManager(cfgPath)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+	client := NewClient(cfgMgr)
+	baseClient := client.getHTTPClient()
+
+	cases := []struct {
+		name       string
+		proxy      string
+		wantScheme string
+		wantHost   string
+	}{
+		{name: "socks5", proxy: "socks5://192.168.1.2:1080", wantScheme: "socks5", wantHost: "192.168.1.2:1080"},
+		{name: "socks alias", proxy: "socks://192.168.1.2:1080", wantScheme: "socks5", wantHost: "192.168.1.2:1080"},
+		{name: "socks5h with auth", proxy: "socks5h://alice:secret@10.0.0.2:1080", wantScheme: "socks5h", wantHost: "10.0.0.2:1080"},
+		{name: "https", proxy: "https://proxy.lan:8443", wantScheme: "https", wantHost: "proxy.lan:8443"},
+	}
+
+	remoteReq, _ := http.NewRequest(http.MethodGet, "https://movie.douban.com/subject/1292052/", nil)
+	localReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/healthz", nil)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := cfgMgr.Get()
+			cfg.Douban.Proxy = tc.proxy
+			if err := cfgMgr.Update(cfg); err != nil {
+				t.Fatalf("update proxy %q: %v", tc.proxy, err)
+			}
+			hc := client.getHTTPClient()
+			if hc == nil || hc == baseClient {
+				t.Fatalf("expected distinct proxy http.Client for %q", tc.proxy)
+			}
+			tr, ok := hc.Transport.(*http.Transport)
+			if !ok || tr == nil || tr.Proxy == nil {
+				t.Fatalf("expected *http.Transport with Proxy func for %q", tc.proxy)
+			}
+			gotRemote, err := tr.Proxy(remoteReq)
+			if err != nil || gotRemote == nil {
+				t.Fatalf("Proxy(remote) failed for %q: url=%v err=%v", tc.proxy, gotRemote, err)
+			}
+			if gotRemote.Scheme != tc.wantScheme || gotRemote.Host != tc.wantHost {
+				t.Fatalf("Proxy(remote) = %s://%s, want %s://%s", gotRemote.Scheme, gotRemote.Host, tc.wantScheme, tc.wantHost)
+			}
+			gotLocal, err := tr.Proxy(localReq)
+			if err != nil || gotLocal != nil {
+				t.Fatalf("expected loopback bypass for %q, got url=%v err=%v", tc.proxy, gotLocal, err)
+			}
+		})
+	}
+
+	// Unsupported proxy scheme safely falls back to base client without error.
+	cfg := cfgMgr.Get()
+	cfg.Douban.Proxy = "ftp://192.168.1.2:21"
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("update invalid proxy: %v", err)
+	}
+	if hc := client.getHTTPClient(); hc != baseClient {
+		t.Fatalf("expected fallback to base client for unsupported proxy scheme")
+	}
+}

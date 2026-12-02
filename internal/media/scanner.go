@@ -983,16 +983,23 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 	}
 
 	if hydrate && ctx.Err() == nil {
-		if strings.TrimSpace(cfg.TMDB.APIKey) == "" {
+		hasTMDB := s.tmdb != nil && strings.TrimSpace(cfg.TMDB.APIKey) != ""
+		hasFallback := s.douban != nil || (s.bangumi != nil && cfg.Bangumi.Enabled)
+		if !hasTMDB {
+			msg := "未配置 TMDB API Key，已跳过元数据刮削（请前往「系统配置 → TMDB 与外部兼容」配置）"
+			if hasFallback {
+				msg = "未配置 TMDB API Key，已改用豆瓣 / Bangumi 兜底刮削（推荐前往「系统配置 → TMDB 与外部兼容」配置 TMDB 获取高清剧照与透明 Logo）"
+			}
 			s.updateScanStatus(func(cur *model.MediaScanStatus) {
-				cur.Warnings = append(cur.Warnings, "未配置 TMDB API Key，已跳过元数据刮削（请前往「系统配置 → TMDB 与外部兼容」配置）")
+				cur.Warnings = append(cur.Warnings, msg)
 			})
-		} else if s.tmdb != nil {
+		}
+		if hasTMDB || hasFallback {
 			s.updateScanStatus(func(cur *model.MediaScanStatus) {
 				cur.Phase = "hydrating"
 			})
 			hydrated := s.hydratePendingItems(ctx)
-			if ctx.Err() == nil && hydrated > 0 {
+			if ctx.Err() == nil && hydrated > 0 && hasTMDB {
 				_ = s.store.SyncTMDBCollections()
 			}
 		}
@@ -1975,21 +1982,88 @@ func applyLocalArtwork(item *model.MediaItem, poster, backdrop, logo, still stri
 	}
 }
 
-func setRemoteArtworkIfNoLocal(dst *string, tmdbPath string) {
-	tmdbPath = strings.TrimSpace(tmdbPath)
-	if tmdbPath == "" {
+func isAnyRemoteArtworkRef(ref string) bool {
+	r := strings.TrimSpace(ref)
+	if r == "" {
+		return false
+	}
+	lower := strings.ToLower(r)
+	if strings.HasPrefix(lower, "tmdb:") || isRemoteArtworkRef(r) {
+		return true
+	}
+	if _, err := ValidateTMDBImagePath(r); err == nil {
+		if fi, sErr := os.Stat(r); sErr != nil || fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeRemoteArtworkRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(lower, "tmdb:"), strings.HasPrefix(lower, "url:"):
+		return s
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+		return "url:" + s
+	default:
+		return "tmdb:" + s
+	}
+}
+
+func setRemoteArtworkIfNoLocal(dst *string, remoteRef string) {
+	norm := normalizeRemoteArtworkRef(remoteRef)
+	if norm == "" {
 		return
 	}
 	cur := strings.TrimSpace(*dst)
-	if cur != "" && !strings.HasPrefix(cur, "tmdb:") {
+	if cur != "" && !isAnyRemoteArtworkRef(cur) {
 		if fi, err := os.Stat(cur); err == nil && !fi.IsDir() {
-			return // Local sidecar artwork takes precedence over remote TMDB artwork.
+			return // Local sidecar artwork takes precedence over remote artwork.
 		}
 	}
-	if !strings.HasPrefix(tmdbPath, "tmdb:") {
-		tmdbPath = "tmdb:" + tmdbPath
+	*dst = norm
+}
+
+func setRemoteArtworkIfEmpty(dst *string, remoteRef string) {
+	norm := normalizeRemoteArtworkRef(remoteRef)
+	if norm == "" {
+		return
 	}
-	*dst = tmdbPath
+	cur := strings.TrimSpace(*dst)
+	if cur != "" {
+		if isAnyRemoteArtworkRef(cur) {
+			return
+		}
+		if fi, err := os.Stat(cur); err == nil && !fi.IsDir() {
+			return
+		}
+	}
+	*dst = norm
+}
+
+func (s *Service) hasAnyHydrationProvider() bool {
+	if s == nil {
+		return false
+	}
+	var hasTMDBKey, bgmEnabled bool
+	if s.cfgMgr != nil {
+		cfg := s.cfgMgr.ReadOnly()
+		hasTMDBKey = strings.TrimSpace(cfg.TMDB.APIKey) != ""
+		bgmEnabled = cfg.Bangumi.Enabled
+	}
+	return (s.tmdb != nil && hasTMDBKey) || s.douban != nil || (s.bangumi != nil && bgmEnabled)
+}
+
+func (s *Service) shouldDownloadArtwork() bool {
+	if s == nil || s.cfgMgr == nil || s.artwork == nil {
+		return false
+	}
+	return s.cfgMgr.ReadOnly().Media.DownloadArtwork
 }
 
 // ---------- TMDB / NFO Hydration (Bounded Dedup Worker Pool) ----------
@@ -2050,11 +2124,11 @@ func (s *Service) hydrateItemAsync(itemID string) {
 		return
 	}
 	itemID = strings.TrimSpace(itemID)
-	if itemID == "" || s.tmdb == nil || s.cfgMgr == nil {
+	if itemID == "" || s.cfgMgr == nil {
 		return
 	}
 	cfg := s.cfgMgr.ReadOnly()
-	if strings.TrimSpace(cfg.TMDB.APIKey) == "" && !cfg.Media.WriteNFO {
+	if !s.hasAnyHydrationProvider() && !cfg.Media.WriteNFO {
 		return
 	}
 	if !s.ensureHydrateWorkersStarted() {
@@ -2076,11 +2150,12 @@ func (s *Service) hydrateItemAsync(itemID string) {
 }
 
 func (s *Service) hydratePendingItems(ctx context.Context) int {
-	if s == nil || s.store == nil || s.tmdb == nil {
+	if s == nil || s.store == nil || !s.hasAnyHydrationProvider() {
 		return 0
 	}
+	hasTMDB := s.tmdb != nil && s.cfgMgr != nil && strings.TrimSpace(s.cfgMgr.ReadOnly().TMDB.APIKey) != ""
 
-	// Gather top-level movies and series needing TMDB enrichment.
+	// Gather top-level movies and series needing TMDB / multi-source enrichment.
 	var toHydrate []string
 	offset := 0
 	const pageSize = 100
@@ -2100,7 +2175,7 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 			if it.ItemType != "movie" && it.ItemType != "series" {
 				continue
 			}
-			if it.Overview == "" || it.PosterPath == "" || it.Rating == 0 || it.TMDBID == "" {
+			if it.Overview == "" || it.PosterPath == "" || it.Rating == 0 || (hasTMDB && it.TMDBID == "") {
 				toHydrate = append(toHydrate, it.ID)
 			}
 		}
@@ -2242,16 +2317,22 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 	}
 
 	writeNFO := s.shouldWriteNFO(item.LibraryID)
+	downloadArt := s.shouldDownloadArtwork()
+	hasTMDBKey := s.tmdb != nil && s.cfgMgr != nil && strings.TrimSpace(s.cfgMgr.ReadOnly().TMDB.APIKey) != ""
+	fanartEnabled := s.fanart != nil && s.cfgMgr != nil && s.cfgMgr.ReadOnly().Fanart.Enabled && strings.TrimSpace(s.cfgMgr.ReadOnly().Fanart.APIKey) != ""
+	bgmEnabled := s.bangumi != nil && s.cfgMgr != nil && s.cfgMgr.ReadOnly().Bangumi.Enabled
 
 	switch item.ItemType {
 	case "movie":
-		if s.tmdb != nil {
+		var tmdbErr error
+		tmdbMatched := false
+		if hasTMDBKey {
 			if item.TMDBID == "" {
 				info, sErr := s.tmdb.SearchAndVerify(ctx, item.Title, item.Year, model.MediaTypeMovie)
 				if sErr != nil {
-					return nil, sErr
-				}
-				if info != nil {
+					tmdbErr = sErr
+				} else if info != nil {
+					tmdbMatched = true
 					item.TMDBID = info.TMDBID
 					merged, mErr := s.mergeIntoCanonicalIfDuplicate(item)
 					if mErr != nil {
@@ -2280,9 +2361,9 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 			if item.TMDBID != "" {
 				details, dErr := s.tmdb.GetMovieDetails(ctx, item.TMDBID)
 				if dErr != nil {
-					return nil, dErr
-				}
-				if details != nil {
+					tmdbErr = dErr
+				} else if details != nil {
+					tmdbMatched = true
 					applyHydratedString(&item.Title, details.Title, overwrite)
 					applyHydratedString(&item.OriginalTitle, details.OriginalTitle, overwrite)
 					applyHydratedString(&item.IMDBID, details.IMDBID, overwrite)
@@ -2310,8 +2391,48 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 					}
 					setRemoteArtworkIfNoLocal(&item.PosterPath, details.PosterPath)
 					setRemoteArtworkIfNoLocal(&item.BackdropPath, details.BackdropPath)
+					setRemoteArtworkIfNoLocal(&item.LogoPath, details.LogoPath)
 				}
 			}
+		}
+
+		// Optional Fanart.tv HD ClearLogo / artwork enrichment for movies.
+		fallbackEnriched := false
+		if fanartEnabled && (item.LogoPath == "" || item.PosterPath == "" || item.BackdropPath == "") {
+			if lookupID := firstNonEmpty(item.TMDBID, item.IMDBID); lookupID != "" {
+				fCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				art, fErr := s.fanart.GetMovieArtwork(fCtx, lookupID)
+				cancel()
+				if fErr == nil && art != nil {
+					if art.LogoURL != "" {
+						setRemoteArtworkIfEmpty(&item.LogoPath, art.LogoURL)
+						fallbackEnriched = true
+					}
+					if art.PosterURL != "" {
+						setRemoteArtworkIfEmpty(&item.PosterPath, art.PosterURL)
+						fallbackEnriched = true
+					}
+					if art.BackdropURL != "" {
+						setRemoteArtworkIfEmpty(&item.BackdropPath, art.BackdropURL)
+						fallbackEnriched = true
+					}
+				}
+			}
+		}
+
+		// Douban fallback when poster / overview / rating are still missing.
+		if s.douban != nil && (item.PosterPath == "" || item.Overview == "" || item.Rating == 0) {
+			if s.hydrateFromDouban(ctx, item, false, overwrite && !tmdbMatched) {
+				fallbackEnriched = true
+			}
+		}
+
+		if tmdbErr != nil && !tmdbMatched && !fallbackEnriched {
+			return nil, tmdbErr
+		}
+
+		if downloadArt {
+			s.downloadSidecarArtworkForMovie(ctx, item, overwrite)
 		}
 
 		if err := s.store.UpsertMediaItem(item); err != nil {
@@ -2325,17 +2446,27 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 		}
 
 	case "series":
-		if s.tmdb != nil {
+		isAnime := s.isAnimeSeriesItem(item)
+		var (
+			tmdbErr     error
+			tmdbMatched bool
+			tmdbDetails *ai.TMDBTVDetails
+			tvdbID      string
+		)
+		if hasTMDBKey {
 			if item.TMDBID == "" {
 				mt := model.MediaTypeTV
-				if lib, lErr := s.store.GetMediaLibraryConfig(item.LibraryID); lErr == nil && lib != nil && lib.MediaType == "anime" {
+				if isAnime {
 					mt = model.MediaTypeAnime
 				}
 				info, sErr := s.tmdb.SearchAndVerify(ctx, item.Title, item.Year, mt)
 				if sErr != nil {
-					return nil, sErr
-				}
-				if info != nil {
+					tmdbErr = sErr
+				} else if info != nil {
+					tmdbMatched = true
+					if info.MediaType == model.MediaTypeAnime {
+						isAnime = true
+					}
 					item.TMDBID = info.TMDBID
 					merged, mErr := s.mergeIntoCanonicalIfDuplicate(item)
 					if mErr != nil {
@@ -2364,11 +2495,20 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 			if item.TMDBID != "" {
 				details, dErr := s.tmdb.GetTVDetails(ctx, item.TMDBID)
 				if dErr != nil {
-					return nil, dErr
-				}
-				if details != nil {
+					tmdbErr = dErr
+				} else if details != nil {
+					tmdbMatched = true
+					tmdbDetails = details
+					tvdbID = strings.TrimSpace(details.TVDBID)
+					for _, gid := range details.GenreIDs {
+						if gid == 16 {
+							isAnime = true
+							break
+						}
+					}
 					applyHydratedString(&item.Title, details.Name, overwrite)
 					applyHydratedString(&item.OriginalTitle, details.OriginalName, overwrite)
+					applyHydratedString(&item.IMDBID, details.IMDBID, overwrite)
 					if details.FirstAirDate != "" {
 						applyHydratedString(&item.ReleaseDate, details.FirstAirDate, overwrite)
 						if len(details.FirstAirDate) >= 4 {
@@ -2389,25 +2529,81 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 					}
 					setRemoteArtworkIfNoLocal(&item.PosterPath, details.PosterPath)
 					setRemoteArtworkIfNoLocal(&item.BackdropPath, details.BackdropPath)
-
-					if err := s.store.UpsertMediaItem(item); err != nil {
-						return nil, err
-					}
-					if writeNFO {
-						_ = s.writeTVShowNFOForItem(item, overwrite)
-					}
-
-					// Hydrate local seasons and episodes with TMDB season details & stills.
-					s.hydrateSeriesSeasonsAndEpisodes(ctx, item, details, writeNFO, overwrite)
+					setRemoteArtworkIfNoLocal(&item.LogoPath, details.LogoPath)
 				}
 			}
-		} else {
-			if err := s.store.UpsertMediaItem(item); err != nil {
-				return nil, err
+		}
+
+		fallbackEnriched := false
+		// Optional Fanart.tv HD ClearLogo / artwork enrichment for TV/Anime (requires TVDB ID from TMDB external_ids).
+		if fanartEnabled && tvdbID != "" && (item.LogoPath == "" || item.PosterPath == "" || item.BackdropPath == "") {
+			fCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			art, fErr := s.fanart.GetTVArtwork(fCtx, tvdbID)
+			cancel()
+			if fErr == nil && art != nil {
+				if art.LogoURL != "" {
+					setRemoteArtworkIfEmpty(&item.LogoPath, art.LogoURL)
+					fallbackEnriched = true
+				}
+				if art.PosterURL != "" {
+					setRemoteArtworkIfEmpty(&item.PosterPath, art.PosterURL)
+					fallbackEnriched = true
+				}
+				if art.BackdropURL != "" {
+					setRemoteArtworkIfEmpty(&item.BackdropPath, art.BackdropURL)
+					fallbackEnriched = true
+				}
 			}
-			if writeNFO {
-				_ = s.writeTVShowNFOForItem(item, overwrite)
+		}
+
+		// Bangumi fallback for Anime when poster / overview / rating are still missing.
+		if isAnime && bgmEnabled && (item.PosterPath == "" || item.Overview == "" || item.Rating == 0) {
+			bCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			subj, bErr := s.bangumi.SearchAnime(bCtx, item.Title, item.Year)
+			cancel()
+			if bErr == nil && subj != nil {
+				applyHydratedString(&item.Overview, subj.Summary, overwrite && !tmdbMatched)
+				if subj.Year != "" {
+					applyHydratedString(&item.Year, subj.Year, overwrite && !tmdbMatched)
+				}
+				if subj.Date != "" {
+					applyHydratedString(&item.ReleaseDate, subj.Date, overwrite && !tmdbMatched)
+				}
+				if subj.Rating > 0 && ((overwrite && !tmdbMatched) || item.Rating == 0) {
+					item.Rating = subj.Rating
+				}
+				if subj.PosterURL != "" {
+					setRemoteArtworkIfEmpty(&item.PosterPath, subj.PosterURL)
+				}
+				fallbackEnriched = true
 			}
+		}
+
+		// Douban fallback for TV / Anime when poster / overview / rating are still missing.
+		if s.douban != nil && (item.PosterPath == "" || item.Overview == "" || item.Rating == 0) {
+			if s.hydrateFromDouban(ctx, item, true, overwrite && !tmdbMatched) {
+				fallbackEnriched = true
+			}
+		}
+
+		if tmdbErr != nil && !tmdbMatched && !fallbackEnriched {
+			return nil, tmdbErr
+		}
+
+		if downloadArt {
+			s.downloadSidecarArtworkForSeries(ctx, item, overwrite)
+		}
+
+		if err := s.store.UpsertMediaItem(item); err != nil {
+			return nil, err
+		}
+		if writeNFO {
+			_ = s.writeTVShowNFOForItem(item, overwrite)
+		}
+
+		if tmdbDetails != nil {
+			// Hydrate local seasons and episodes with TMDB season details & stills.
+			s.hydrateSeriesSeasonsAndEpisodes(ctx, item, tmdbDetails, writeNFO, downloadArt, overwrite)
 		}
 	}
 
@@ -2418,7 +2614,200 @@ func (s *Service) hydrateItem(ctx context.Context, itemID string, overwrite bool
 	return s.store.GetMediaItem(itemID, "default")
 }
 
-func (s *Service) hydrateSeriesSeasonsAndEpisodes(ctx context.Context, series *model.MediaItem, details *ai.TMDBTVDetails, writeNFO, overwrite bool) {
+func (s *Service) isAnimeSeriesItem(item *model.MediaItem) bool {
+	if item == nil {
+		return false
+	}
+	if s.store != nil && item.LibraryID != "" {
+		if lib, err := s.store.GetMediaLibraryConfig(item.LibraryID); err == nil && lib != nil && lib.MediaType == "anime" {
+			return true
+		}
+	}
+	for _, g := range item.Genres {
+		gl := strings.ToLower(strings.TrimSpace(g))
+		if gl == "animation" || gl == "anime" || strings.Contains(gl, "动画") || strings.Contains(gl, "动漫") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) hydrateFromDouban(ctx context.Context, item *model.MediaItem, isSeries, overwrite bool) bool {
+	if s == nil || s.douban == nil || item == nil {
+		return false
+	}
+	var matched *model.DoubanItem
+	if id := strings.TrimSpace(item.DoubanID); id != "" {
+		dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		det, err := s.douban.GetDetail(dbCtx, id)
+		cancel()
+		if err == nil && det != nil {
+			matched = det
+		}
+	}
+	if matched == nil && strings.TrimSpace(item.Title) != "" {
+		dbCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		candidates, err := s.douban.Search(dbCtx, item.Title)
+		cancel()
+		if err == nil && len(candidates) > 0 {
+			matched = pickBestDoubanForMediaItem(item, isSeries, candidates)
+		}
+	}
+	if matched == nil {
+		return false
+	}
+	enriched := false
+	if id := strings.TrimSpace(matched.DoubanID); id != "" && item.DoubanID == "" {
+		item.DoubanID = id
+		enriched = true
+	}
+	if matched.Summary != "" && (overwrite || item.Overview == "") {
+		item.Overview = strings.TrimSpace(matched.Summary)
+		enriched = true
+	}
+	if matched.Rating > 0 && (overwrite || item.Rating == 0) {
+		item.Rating = matched.Rating
+		enriched = true
+	}
+	if matched.Year != "" && (overwrite || item.Year == "") {
+		item.Year = strings.TrimSpace(matched.Year)
+		enriched = true
+	}
+	if matched.PosterURL != "" {
+		before := item.PosterPath
+		setRemoteArtworkIfEmpty(&item.PosterPath, matched.PosterURL)
+		if item.PosterPath != before {
+			enriched = true
+		}
+	}
+	return enriched
+}
+
+func pickBestDoubanForMediaItem(item *model.MediaItem, isSeries bool, candidates []model.DoubanItem) *model.DoubanItem {
+	if item == nil || len(candidates) == 0 {
+		return nil
+	}
+	wantTitle := ai.NormalizeTitle(item.Title)
+	wantOrig := ai.NormalizeTitle(item.OriginalTitle)
+	wantYear, _ := strconv.Atoi(strings.TrimSpace(item.Year))
+
+	var best *model.DoubanItem
+	bestScore := 0
+	for i := range candidates {
+		c := candidates[i]
+		if isSeries {
+			if c.MediaType == model.MediaTypeMovie {
+				continue
+			}
+		} else {
+			if c.MediaType == model.MediaTypeTV || c.MediaType == model.MediaTypeAnime {
+				continue
+			}
+		}
+		score := 0
+		ct := ai.NormalizeTitle(c.Title)
+		co := ai.NormalizeTitle(c.OriginalTitle)
+		switch {
+		case wantTitle != "" && (ct == wantTitle || co == wantTitle):
+			score += 100
+		case wantOrig != "" && (ct == wantOrig || co == wantOrig):
+			score += 95
+		case wantTitle != "" && ct != "" && (strings.Contains(ct, wantTitle) || strings.Contains(wantTitle, ct)):
+			score += 60
+		default:
+			continue
+		}
+		if wantYear > 0 && c.Year != "" {
+			if cy, err := strconv.Atoi(strings.TrimSpace(c.Year)); err == nil && cy > 0 {
+				diff := cy - wantYear
+				if diff < 0 {
+					diff = -diff
+				}
+				switch {
+				case diff == 0:
+					score += 30
+				case diff == 1:
+					score += 15
+				case diff >= 3:
+					score -= 50
+				}
+			}
+		}
+		if strings.TrimSpace(c.PosterURL) != "" {
+			score += 10
+		}
+		if score > bestScore {
+			bestScore = score
+			cp := c
+			best = &cp
+		}
+	}
+	if bestScore < 60 {
+		return nil
+	}
+	return best
+}
+
+func (s *Service) downloadSidecarArtworkForMovie(ctx context.Context, item *model.MediaItem, overwrite bool) {
+	if s == nil || s.artwork == nil || item == nil {
+		return
+	}
+	var dir, stem string
+	if len(item.Files) > 0 && strings.TrimSpace(item.Files[0].Path) != "" {
+		p := item.Files[0].Path
+		dir = filepath.Dir(p)
+		base := filepath.Base(p)
+		stem = strings.TrimSuffix(base, filepath.Ext(base))
+	} else if strings.TrimSpace(item.DirPath) != "" {
+		dir = item.DirPath
+	}
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	useStemNames := s.isProtectedCategoryOrRootDir(item.LibraryID, dir)
+	if useStemNames && stem == "" {
+		return
+	}
+	posterName, fanartName, logoName := "poster", "fanart", "clearlogo"
+	if useStemNames {
+		posterName = stem + "-poster"
+		fanartName = stem + "-fanart"
+		logoName = stem + "-clearlogo"
+	}
+	s.persistSidecarSlot(ctx, dir, posterName, "w780", &item.PosterPath, overwrite)
+	s.persistSidecarSlot(ctx, dir, fanartName, "w1280", &item.BackdropPath, overwrite)
+	s.persistSidecarSlot(ctx, dir, logoName, "original", &item.LogoPath, overwrite)
+}
+
+func (s *Service) downloadSidecarArtworkForSeries(ctx context.Context, item *model.MediaItem, overwrite bool) {
+	if s == nil || s.artwork == nil || item == nil || strings.TrimSpace(item.DirPath) == "" {
+		return
+	}
+	if s.isProtectedCategoryOrRootDir(item.LibraryID, item.DirPath) {
+		return
+	}
+	s.persistSidecarSlot(ctx, item.DirPath, "poster", "w780", &item.PosterPath, overwrite)
+	s.persistSidecarSlot(ctx, item.DirPath, "fanart", "w1280", &item.BackdropPath, overwrite)
+	s.persistSidecarSlot(ctx, item.DirPath, "clearlogo", "original", &item.LogoPath, overwrite)
+}
+
+func (s *Service) persistSidecarSlot(ctx context.Context, targetDir, baseName, fetchSize string, refField *string, overwrite bool) {
+	if refField == nil {
+		return
+	}
+	ref := strings.TrimSpace(*refField)
+	if ref == "" || !isAnyRemoteArtworkRef(ref) {
+		return
+	}
+	dlCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	written, err := s.artwork.WriteSidecarFromRef(dlCtx, targetDir, baseName, ref, fetchSize, overwrite)
+	if err == nil && written != "" {
+		*refField = written
+	}
+}
+
+func (s *Service) hydrateSeriesSeasonsAndEpisodes(ctx context.Context, series *model.MediaItem, details *ai.TMDBTVDetails, writeNFO, downloadArt, overwrite bool) {
 	if series == nil || details == nil || s.store == nil {
 		return
 	}
@@ -2440,6 +2829,18 @@ func (s *Service) hydrateSeriesSeasonsAndEpisodes(ctx context.Context, series *m
 					}
 				}
 				setRemoteArtworkIfNoLocal(&seasons[i].PosterPath, ts.PosterPath)
+				if downloadArt && isAnyRemoteArtworkRef(seasons[i].PosterPath) {
+					seasonDir := strings.TrimSpace(seasons[i].DirPath)
+					if seasonDir != "" && filepath.Clean(seasonDir) != filepath.Clean(series.DirPath) && !s.isProtectedCategoryOrRootDir(series.LibraryID, seasonDir) {
+						s.persistSidecarSlot(ctx, seasonDir, "poster", "w780", &seasons[i].PosterPath, overwrite)
+					} else if strings.TrimSpace(series.DirPath) != "" && !s.isProtectedCategoryOrRootDir(series.LibraryID, series.DirPath) {
+						base := fmt.Sprintf("season%02d-poster", seasons[i].SeasonNumber)
+						if seasons[i].SeasonNumber == 0 {
+							base = "season-specials-poster"
+						}
+						s.persistSidecarSlot(ctx, series.DirPath, base, "w780", &seasons[i].PosterPath, overwrite)
+					}
+				}
 				_ = s.store.UpsertMediaItem(&seasons[i])
 			}
 		}
@@ -2484,12 +2885,31 @@ func (s *Service) hydrateSeriesSeasonsAndEpisodes(ctx context.Context, series *m
 				ep.Rating = te.VoteAverage
 			}
 			setRemoteArtworkIfNoLocal(&ep.StillPath, te.StillPath)
+
+			var fullEp *model.MediaItem
+			if downloadArt || writeNFO {
+				if loaded, gErr := s.store.GetMediaItem(ep.ID, "default"); gErr == nil && loaded != nil {
+					fullEp = loaded
+				}
+			}
+			if downloadArt && fullEp != nil && len(fullEp.Files) > 0 && strings.TrimSpace(fullEp.Files[0].Path) != "" && isAnyRemoteArtworkRef(ep.StillPath) {
+				epFile := fullEp.Files[0].Path
+				epDir := filepath.Dir(epFile)
+				epStem := strings.TrimSuffix(filepath.Base(epFile), filepath.Ext(epFile))
+				if epStem != "" {
+					s.persistSidecarSlot(ctx, epDir, epStem+"-thumb", "w780", &ep.StillPath, overwrite)
+				}
+			}
+
 			_ = s.store.UpsertMediaItem(ep)
 
-			if writeNFO {
-				if fullEp, gErr := s.store.GetMediaItem(ep.ID, "default"); gErr == nil && fullEp != nil {
-					_ = s.writeEpisodeNFOForItem(fullEp, overwrite)
-				}
+			if writeNFO && fullEp != nil {
+				fullEp.Title = ep.Title
+				fullEp.Overview = ep.Overview
+				fullEp.ReleaseDate = ep.ReleaseDate
+				fullEp.Year = ep.Year
+				fullEp.Rating = ep.Rating
+				_ = s.writeEpisodeNFOForItem(fullEp, overwrite)
 			}
 		}
 	}

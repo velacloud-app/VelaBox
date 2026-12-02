@@ -24,6 +24,7 @@ import (
 
 	"velabox/internal/config"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 )
 
 const (
@@ -202,8 +203,8 @@ func (c *Client) getHTTPClientForProxy(proxyStr string) *http.Client {
 	hc := c.httpClient
 	c.mu.RUnlock()
 
-	proxyURL, err := url.Parse(proxyStr)
-	if err != nil {
+	tr := newDefaultTransport()
+	if err := netutil.ApplyProxyToTransport(tr, proxyStr); err != nil {
 		return hc
 	}
 
@@ -218,8 +219,6 @@ func (c *Client) getHTTPClientForProxy(proxyStr string) *http.Client {
 	if c.proxyClient != nil {
 		c.proxyClient.CloseIdleConnections()
 	}
-	tr := newDefaultTransport()
-	tr.Proxy = http.ProxyURL(proxyURL)
 	c.proxyKey = proxyStr
 	c.proxyClient = &http.Client{
 		Timeout:   20 * time.Second,

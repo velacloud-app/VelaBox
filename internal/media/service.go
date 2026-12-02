@@ -21,7 +21,10 @@ import (
 	"time"
 
 	"velabox/internal/ai"
+	"velabox/internal/bangumi"
 	"velabox/internal/config"
+	"velabox/internal/douban"
+	"velabox/internal/fanart"
 	"velabox/internal/model"
 	"velabox/internal/qb"
 	"velabox/internal/storage"
@@ -57,6 +60,9 @@ type Service struct {
 	cfgMgr    *config.Manager
 	store     *store.Store
 	tmdb      *ai.TMDBClient
+	douban    *douban.Client
+	bangumi   *bangumi.Client
+	fanart    *fanart.Client
 	transcode *transcode.Manager
 	artwork   *ArtworkManager
 	signer    *StreamTokenSigner
@@ -155,6 +161,30 @@ func (s *Service) Artwork() *ArtworkManager {
 		return nil
 	}
 	return s.artwork
+}
+
+// SetDoubanClient attaches an optional Douban client used as a metadata & Chinese poster fallback.
+func (s *Service) SetDoubanClient(c *douban.Client) {
+	if s == nil {
+		return
+	}
+	s.douban = c
+}
+
+// SetBangumiClient attaches an optional Bangumi client used as an anime metadata & poster fallback.
+func (s *Service) SetBangumiClient(c *bangumi.Client) {
+	if s == nil {
+		return
+	}
+	s.bangumi = c
+}
+
+// SetFanartClient attaches an optional Fanart.tv client used to enrich ClearLogo and high-res artwork.
+func (s *Service) SetFanartClient(c *fanart.Client) {
+	if s == nil {
+		return
+	}
+	s.fanart = c
 }
 
 // Catalog returns a LocalCatalog adapter implementing Emby-free catalog operations.
@@ -1957,8 +1987,7 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 				continue
 			}
 			triedRefs[ref] = struct{}{}
-			localPath, tmdbPath := splitArtworkRef(ref)
-			d, ct, tag, nm, rErr := s.artwork.ResolveWithETag(r.Context(), localPath, tmdbPath, size, ifNoneMatch)
+			d, ct, tag, nm, rErr := s.artwork.ResolveRefWithETag(r.Context(), ref, size, ifNoneMatch)
 			if rErr == nil && (nm || len(d) > 0) {
 				data, contentType, etag, notModified, resolved = d, ct, tag, nm, true
 				return true

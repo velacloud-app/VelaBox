@@ -2265,6 +2265,21 @@
       color: #ffffff;
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
     }
+    .vc-clearlogo {
+      display: block;
+      max-height: 58px;
+      max-width: min(320px, 75vw);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      object-position: left center;
+      filter: drop-shadow(0 3px 12px rgba(0, 0, 0, 0.55));
+    }
+    .vc-detail-clearlogo {
+      max-height: 46px;
+      max-width: min(260px, 65vw);
+      margin-bottom: 2px;
+    }
     .vc-hero-overview {
       font-size: 13.5px;
       line-height: 1.55;
@@ -3158,7 +3173,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.3.5</span>
+            <span id="version-badge">v1.4.0</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4346,7 +4361,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.5</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.4.0</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -4397,18 +4412,48 @@
                   <div class="rp-field"><label>同步模式</label><select id="cfg-db-mode"><option value="rss">近期动态 (rss)</option><option value="full">全量收藏 (full)</option></select></div>
                   <div class="rp-field"><label>定时搜种间隔 (小时)</label><input type="number" id="cfg-sub-hours" step="1" min="0" /></div>
                   <div class="rp-field span-2"><label>豆瓣 Cookie (可选)</label><input type="password" id="cfg-db-cookie" /></div>
+                  <div class="rp-field span-2"><label>豆瓣代理地址（可选，支持 http:// / https:// / socks5:// / socks5h://）</label><input type="text" id="cfg-db-proxy" placeholder="留空直连，例如 http://192.168.1.2:7890 或 socks5://192.168.1.2:1080" /></div>
                   <label class="rp-switch"><span>自动加入订阅</span><input type="checkbox" id="cfg-db-autosub" /><span class="rp-switch-track"></span></label>
                   <label class="rp-switch"><span>加入后立即搜种</span><input type="checkbox" id="cfg-db-autosearch" /><span class="rp-switch-track"></span></label>
                 </div>
               </div>
 
               <div class="cfg-panel" id="cfg-panel-emby">
-                <h3 class="rp-h3">TMDB 元数据与刮削配置</h3>
+                <div class="rp-row"><h3 class="rp-h3">TMDB 元数据与刮削配置</h3><button type="button" class="rp-btn sm" onclick="testTMDBFromConfig()">测试 TMDB 连通性</button></div>
                 <div class="rp-form-grid">
                   <div class="rp-field span-2">
-                    <label>TMDB API Key（推荐 · 用于 VelaCinema 刮削海报、演职员表与 AI 整理识别）</label>
+                    <label>TMDB API Key（推荐 · 用于 VelaCinema 刮削中文海报、高清背景、透明 ClearLogo 与 AI 整理识别）</label>
                     <input type="password" id="cfg-tmdb-apikey" placeholder="填写 TMDB v3 API Key" />
                   </div>
+                  <div class="rp-field span-2">
+                    <label>TMDB 代理地址（可选 · 支持内网 HTTP / HTTPS / SOCKS5 / SOCKS5h 代理，同时作用于 API 与图片拉取）</label>
+                    <input type="text" id="cfg-tmdb-proxy" placeholder="例如 http://192.168.1.2:7890 或 socks5://192.168.1.2:1080" />
+                  </div>
+                  <div class="rp-field">
+                    <label>TMDB API 域名</label>
+                    <input type="text" id="cfg-tmdb-domain" placeholder="api.tmdb.org" />
+                  </div>
+                  <div class="rp-field">
+                    <label>TMDB 图片域名（支持自建反代镜像）</label>
+                    <input type="text" id="cfg-tmdb-imgdomain" placeholder="https://image.tmdb.org" />
+                  </div>
+                  <div class="rp-field">
+                    <label>刮削首选语言</label>
+                    <input type="text" id="cfg-tmdb-lang" placeholder="zh-CN" />
+                  </div>
+
+                  <div class="rp-field span-2" style="padding-top:10px;border-top:1px solid var(--rp-line);">
+                    <div class="rp-row" style="min-height:0;">
+                      <strong style="font-size:13px;">多源海报兜底与高清透明 Logo（Bangumi / Fanart.tv）</strong>
+                      <button type="button" class="rp-btn sm" onclick="testFanartFromConfig()">测试 Fanart.tv 连通性</button>
+                    </div>
+                    <span class="rp-label">当 TMDB 缺失或未配 Key 时，动漫库自动兜底 Bangumi，影视库自动兜底豆瓣；开启 Fanart.tv 可进一步补全透明 ClearLogo。</span>
+                  </div>
+                  <label class="rp-switch"><span>启用 Bangumi 动漫元数据与海报兜底</span><input type="checkbox" id="cfg-bgm-enabled" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>Bangumi 代理地址（可选 HTTP / SOCKS5）</label><input type="text" id="cfg-bgm-proxy" placeholder="留空直连" /></div>
+                  <label class="rp-switch"><span>启用 Fanart.tv 高清透明 Logo 增强</span><input type="checkbox" id="cfg-fanart-enabled" /><span class="rp-switch-track"></span></label>
+                  <div class="rp-field"><label>Fanart.tv API Key（免费申请，留 *** 保持不变）</label><input type="password" id="cfg-fanart-apikey" placeholder="填写 Fanart.tv Personal API Key" /></div>
+                  <div class="rp-field span-2"><label>Fanart.tv 代理地址（可选 HTTP / SOCKS5，留空自动复用 TMDB 代理）</label><input type="text" id="cfg-fanart-proxy" placeholder="留空自动复用 TMDB 代理" /></div>
 
                   <div class="rp-field span-2" style="padding-top:10px;border-top:1px solid var(--rp-line);">
                     <strong style="font-size:13px;">外部媒体服务兼容桥接（可选 · 默认无需启用，VelaBox 已完整内置媒体中心）</strong>
@@ -4461,6 +4506,7 @@
                 <div class="rp-form-grid">
                   <label class="rp-switch"><span>启用内置媒体中心 (media.enabled)</span><input type="checkbox" id="cfg-media-enabled" /><span class="rp-switch-track"></span></label>
                   <label class="rp-switch"><span>自动写入标准 .nfo 元数据文件</span><input type="checkbox" id="cfg-media-writenfo" /><span class="rp-switch-track"></span></label>
+                  <label class="rp-switch span-2"><span>刮削时保存本地伴生海报（poster.jpg / fanart.jpg / clearlogo.png，共享给 Infuse / Kodi / WebDAV）</span><input type="checkbox" id="cfg-media-download-art" /><span class="rp-switch-track"></span></label>
                   <div class="rp-field"><label>后台自动扫描间隔 (分钟，最小 5)</label><input type="number" id="cfg-media-scan-min" step="1" min="5" /></div>
                   <div class="rp-field"><label>海报/剧照缓存上限 (MB)</label><input type="number" id="cfg-media-art-mb" step="1" min="64" /></div>
                   <div class="rp-field"><label>自动标记已看进度阈值 (50–99%)</label><input type="number" id="cfg-media-watched-pct" step="1" min="50" max="99" /></div>
@@ -5826,7 +5872,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.3.5';
+        const ver = h.version || 'v1.4.0';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -6232,6 +6278,41 @@
         })) || {};
         toast(d.ok ? ('M-Team 连通正常: ' + (d.detail || 'OK')) : ('M-Team 异常: ' + (d.detail || '失败')), d.ok ? 'ok' : 'warn');
       } catch (e) { reportErr('测试失败', e); }
+      finally { delete state.inFlightActions[key]; }
+    }
+
+    async function testTMDBFromConfig() {
+      const key = 'tmdb-test-cfg';
+      if (state.inFlightActions[key]) return;
+      state.inFlightActions[key] = true;
+      try {
+        const domain = (document.getElementById('cfg-tmdb-domain')?.value || '').trim();
+        const image_domain = (document.getElementById('cfg-tmdb-imgdomain')?.value || '').trim();
+        const api_key = (document.getElementById('cfg-tmdb-apikey')?.value || '').trim();
+        const proxy = (document.getElementById('cfg-tmdb-proxy')?.value || '').trim();
+        const d = (await api('/api/v1/tmdb/test', {
+          method: 'POST',
+          body: { domain, image_domain, api_key, proxy }
+        })) || {};
+        toast(d.ok ? (d.detail || 'TMDB 连通正常') : ('TMDB 异常: ' + (d.detail || '失败')), d.ok ? 'ok' : 'warn');
+      } catch (e) { reportErr('TMDB 测试失败', e); }
+      finally { delete state.inFlightActions[key]; }
+    }
+
+    async function testFanartFromConfig() {
+      const key = 'fanart-test-cfg';
+      if (state.inFlightActions[key]) return;
+      state.inFlightActions[key] = true;
+      try {
+        const api_key = (document.getElementById('cfg-fanart-apikey')?.value || '').trim();
+        const proxy = (document.getElementById('cfg-fanart-proxy')?.value || '').trim()
+          || (document.getElementById('cfg-tmdb-proxy')?.value || '').trim();
+        const d = (await api('/api/v1/fanart/test', {
+          method: 'POST',
+          body: { api_key, proxy }
+        })) || {};
+        toast(d.ok ? (d.detail || 'Fanart.tv 连通正常') : ('Fanart.tv 异常: ' + (d.detail || '失败')), d.ok ? 'ok' : 'warn');
+      } catch (e) { reportErr('Fanart.tv 测试失败', e); }
       finally { delete state.inFlightActions[key]; }
     }
 
@@ -10450,10 +10531,15 @@
       setC('cfg-qb-enabled', c.qbittorrent?.enabled); setV('cfg-qb-host', c.qbittorrent?.host); setV('cfg-qb-user', c.qbittorrent?.username);
       setV('cfg-qb-pass', c.qbittorrent?.password); setV('cfg-qb-interval', c.qbittorrent?.sync_interval_seconds); setV('cfg-qb-tag', c.qbittorrent?.tag_prefix);
       setC('cfg-db-enabled', c.douban?.enabled); setV('cfg-db-users', (c.douban?.users || []).join(',')); setV('cfg-db-types', (c.douban?.types || []).join(','));
-      setV('cfg-db-mode', c.douban?.sync_mode || 'rss'); setV('cfg-db-cookie', c.douban?.cookie); setC('cfg-db-autosub', c.douban?.auto_subscribe);
+      setV('cfg-db-mode', c.douban?.sync_mode || 'rss'); setV('cfg-db-cookie', c.douban?.cookie); setV('cfg-db-proxy', c.douban?.proxy || ''); setC('cfg-db-autosub', c.douban?.auto_subscribe);
       setC('cfg-db-autosearch', c.douban?.auto_search); setV('cfg-sub-hours', c.subscribe?.search_interval_hours);
       setC('cfg-emby-enabled', c.emby?.enabled); setV('cfg-emby-host', c.emby?.host); setV('cfg-emby-apikey', c.emby?.api_key);
-      setV('cfg-emby-userid', c.emby?.user_id); setC('cfg-emby-autorefresh', c.emby?.auto_refresh); setV('cfg-tmdb-apikey', c.tmdb?.api_key);
+      setV('cfg-emby-userid', c.emby?.user_id); setC('cfg-emby-autorefresh', c.emby?.auto_refresh);
+      setV('cfg-tmdb-apikey', c.tmdb?.api_key); setV('cfg-tmdb-proxy', c.tmdb?.proxy || '');
+      setV('cfg-tmdb-domain', c.tmdb?.domain || 'api.tmdb.org'); setV('cfg-tmdb-imgdomain', c.tmdb?.image_domain || 'https://image.tmdb.org');
+      setV('cfg-tmdb-lang', c.tmdb?.language || 'zh-CN');
+      setC('cfg-bgm-enabled', c.bangumi ? c.bangumi.enabled !== false : true); setV('cfg-bgm-proxy', c.bangumi?.proxy || '');
+      setC('cfg-fanart-enabled', !!c.fanart?.enabled); setV('cfg-fanart-apikey', c.fanart?.api_key || ''); setV('cfg-fanart-proxy', c.fanart?.proxy || '');
       setC('cfg-ai-enabled', c.ai?.enabled); setV('cfg-ai-url', c.ai?.api_url); setV('cfg-ai-apikey', c.ai?.api_key); setV('cfg-ai-model', c.ai?.model); setV('cfg-ai-timeout', c.ai?.timeout_seconds); setV('cfg-ai-retries', c.ai?.max_retries); setV('cfg-ai-proxy', c.ai?.proxy);
       setV('cfg-org-mode', c.organizer?.transfer_mode || 'hardlink'); setV('cfg-org-movie', c.organizer?.movie_path); setV('cfg-org-tv', c.organizer?.tv_path);
       setV('cfg-org-anime', c.organizer?.anime_path); setV('cfg-org-education', c.organizer?.education_path); setV('cfg-org-unknown', c.organizer?.unknown_path); setV('cfg-org-minmb', c.organizer?.min_file_size_mb);
@@ -10465,6 +10551,7 @@
       setC('cfg-media-enabled', c.media ? mc.enabled !== false : true);
       setV('cfg-media-scan-min', mc.scan_interval_minutes ?? 60);
       setC('cfg-media-writenfo', c.media ? mc.write_nfo !== false : true);
+      setC('cfg-media-download-art', !!mc.download_artwork);
       setV('cfg-media-art-mb', mc.artwork_cache_max_mb ?? 1024);
       setC('cfg-media-webdav-enabled', c.media ? mc.webdav_enabled !== false : true);
       setV('cfg-media-webdav-user', mc.webdav_username || '');
@@ -10511,10 +10598,12 @@
       c.auto_update = Object.assign(c.auto_update || {}, { enabled: getC('cfg-upd-enabled'), auto_apply: getC('cfg-upd-autoapply'), check_interval_hours: getI('cfg-upd-interval'), channel: getV('cfg-upd-channel') || c.auto_update?.channel || 'stable', feed_url: c.auto_update?.feed_url || '' });
       c.mteam = Object.assign(c.mteam || {}, { enabled: getC('cfg-mt-enabled'), domain: getV('cfg-mt-domain'), api_key: getV('cfg-mt-apikey'), proxy: getV('cfg-mt-proxy'), large_pack_min_gb: getN('cfg-mt-mingb'), large_pack_categories: parseCatsInput(getV('cfg-mt-cats')) });
       c.qbittorrent = Object.assign(c.qbittorrent || {}, { enabled: getC('cfg-qb-enabled'), host: getV('cfg-qb-host'), username: getV('cfg-qb-user'), password: getV('cfg-qb-pass'), sync_interval_seconds: getI('cfg-qb-interval'), tag_prefix: getV('cfg-qb-tag') });
-      c.douban = Object.assign(c.douban || {}, { enabled: getC('cfg-db-enabled'), users: parseCatsInput(getV('cfg-db-users')), types: parseCatsInput(getV('cfg-db-types')), sync_mode: getV('cfg-db-mode'), cookie: getV('cfg-db-cookie'), auto_subscribe: getC('cfg-db-autosub'), auto_search: getC('cfg-db-autosearch') });
+      c.douban = Object.assign(c.douban || {}, { enabled: getC('cfg-db-enabled'), users: parseCatsInput(getV('cfg-db-users')), types: parseCatsInput(getV('cfg-db-types')), sync_mode: getV('cfg-db-mode'), cookie: getV('cfg-db-cookie'), proxy: getV('cfg-db-proxy'), auto_subscribe: getC('cfg-db-autosub'), auto_search: getC('cfg-db-autosearch') });
       c.subscribe = Object.assign(c.subscribe || {}, { search_interval_hours: getI('cfg-sub-hours') });
       c.emby = Object.assign(c.emby || {}, { enabled: getC('cfg-emby-enabled'), host: getV('cfg-emby-host'), api_key: getV('cfg-emby-apikey'), user_id: getV('cfg-emby-userid'), auto_refresh: getC('cfg-emby-autorefresh') });
-      c.tmdb = Object.assign(c.tmdb || {}, { api_key: getV('cfg-tmdb-apikey') });
+      c.tmdb = Object.assign(c.tmdb || {}, { api_key: getV('cfg-tmdb-apikey'), domain: getV('cfg-tmdb-domain'), image_domain: getV('cfg-tmdb-imgdomain'), language: getV('cfg-tmdb-lang'), proxy: getV('cfg-tmdb-proxy') });
+      c.bangumi = Object.assign(c.bangumi || {}, { enabled: getC('cfg-bgm-enabled'), proxy: getV('cfg-bgm-proxy') });
+      c.fanart = Object.assign(c.fanart || {}, { enabled: getC('cfg-fanart-enabled'), api_key: getV('cfg-fanart-apikey'), proxy: getV('cfg-fanart-proxy') });
       c.ai = Object.assign(c.ai || {}, { enabled: getC('cfg-ai-enabled'), api_url: getV('cfg-ai-url'), api_key: getV('cfg-ai-apikey'), model: getV('cfg-ai-model'), timeout_seconds: getI('cfg-ai-timeout'), max_retries: getI('cfg-ai-retries'), proxy: getV('cfg-ai-proxy') });
       c.organizer = Object.assign(c.organizer || {}, { transfer_mode: getV('cfg-org-mode'), movie_path: getV('cfg-org-movie'), tv_path: getV('cfg-org-tv'), anime_path: getV('cfg-org-anime'), education_path: getV('cfg-org-education'), unknown_path: getV('cfg-org-unknown'), min_file_size_mb: getI('cfg-org-minmb'), enable_secondary_category: getC('cfg-org-sec'), qb_completed_sync_enabled: getC('cfg-org-qbsync'), dry_run: getC('cfg-org-dryrun') });
       c.brush = Object.assign(c.brush || {}, { enabled: getC('cfg-br-enabled'), protect_subscribed: getC('cfg-br-protect'), remove_check_interval_sec: getI('cfg-br-interval') });
@@ -10523,6 +10612,7 @@
         enabled: getC('cfg-media-enabled'),
         scan_interval_minutes: getI('cfg-media-scan-min'),
         write_nfo: getC('cfg-media-writenfo'),
+        download_artwork: getC('cfg-media-download-art'),
         artwork_cache_max_mb: getI('cfg-media-art-mb'),
         webdav_enabled: getC('cfg-media-webdav-enabled'),
         webdav_username: getV('cfg-media-webdav-user'),
@@ -10715,7 +10805,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.3.5';
+      const curVer = snap.current_version || 'v1.4.0';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -11507,6 +11597,22 @@
       const fb = findCinemaImgFallback(img);
       if (fb) fb.style.display = 'none';
     }
+    function handleCinemaLogoLoad(img) {
+      if (!img) return;
+      img.style.display = 'block';
+      const next = img.nextElementSibling;
+      if (next && next.dataset && next.dataset.logoFallback === '1') {
+        next.style.display = 'none';
+      }
+    }
+    function handleCinemaLogoError(img) {
+      if (!img) return;
+      img.style.display = 'none';
+      const next = img.nextElementSibling;
+      if (next && next.dataset && next.dataset.logoFallback === '1') {
+        next.style.display = '';
+      }
+    }
     function handleCinemaImgError(img) {
       if (!img) return;
       img.style.display = 'none';
@@ -11965,12 +12071,16 @@
       const idx = Math.max(0, Math.min(state.cinemaHeroIdx, items.length - 1));
       const item = items[idx];
       const bgUrl = cinemaArtworkUrl(item.id, 'backdrop', 'w1280');
+      const logoUrl = item.logo_path ? cinemaArtworkUrl(item.id, 'logo', 'w500') : '';
       const genres = Array.isArray(item.genres) ? item.genres.slice(0, 4) : [];
       const inWl = !!(item.watch_state && item.watch_state.in_watchlist);
       const navHtml = items.length > 1
         ? `<div class="vc-hero-nav"><button type="button" class="vc-hero-arrow" onclick="cinemaHeroStep(-1)" title="上一部">‹</button><button type="button" class="vc-hero-arrow" onclick="cinemaHeroStep(1)" title="下一部">›</button></div>
            <div class="vc-hero-dots">${items.map((_, i) => `<button type="button" class="vc-hero-dot ${i === idx ? 'active' : ''}" onclick="cinemaHeroGo(${i})" title="第 ${i + 1} 部"></button>`).join('')}</div>`
         : '';
+      const heroTitleHtml = logoUrl
+        ? `<img class="vc-clearlogo" style="display:none;" src="${esc(logoUrl)}" alt="${esc(item.title)}" onload="handleCinemaLogoLoad(this)" onerror="handleCinemaLogoError(this)" /><div class="vc-hero-title" data-logo-fallback="1">${esc(item.title)}</div>`
+        : `<div class="vc-hero-title">${esc(item.title)}</div>`;
       wrap.innerHTML = `<div class="vc-hero">
         <img class="vc-hero-bg" src="${esc(bgUrl)}" alt="" onerror="this.style.display='none'" />
         <div class="vc-hero-scrim"></div>
@@ -11984,7 +12094,7 @@
             ${item.hdr_type ? `<span class="vc-hero-chip">${esc(item.hdr_type)}</span>` : ''}
             ${genres.map(g => `<span class="vc-hero-chip">${esc(g)}</span>`).join('')}
           </div>
-          <div class="vc-hero-title">${esc(item.title)}</div>
+          ${heroTitleHtml}
           ${item.overview ? `<div class="vc-hero-overview">${esc(item.overview)}</div>` : ''}
           <div class="rp-cluster" style="margin-top:4px;gap:8px;">
             <button class="rp-btn accent" onclick="openCinemaPlayer('${esc(item.id)}')">▶ 立即播放</button>
@@ -12646,8 +12756,12 @@
 
       const backdropUrl = cinemaArtworkUrl(item.id, 'backdrop', 'w1280');
       const posterUrl = cinemaArtworkUrl(item.id, 'poster', 'w500');
+      const logoUrl = item.logo_path ? cinemaArtworkUrl(item.id, 'logo', 'w500') : '';
       const [detPalA, detPalB] = posterPaletteFor(item.title);
       const detailFileId = selFile && selFile.id ? String(selFile.id) : cinemaPrimaryFileId(item);
+      const detailTitleHtml = logoUrl
+        ? `<img class="vc-clearlogo vc-detail-clearlogo" style="display:none;" src="${esc(logoUrl)}" alt="${esc(item.title)}" onload="handleCinemaLogoLoad(this)" onerror="handleCinemaLogoError(this)" /><div style="font-size:20px;font-weight:800;line-height:1.25;" data-logo-fallback="1">${esc(item.title)}</div>`
+        : `<div style="font-size:20px;font-weight:800;line-height:1.25;">${esc(item.title)}</div>`;
 
       const parts = [];
       // 0. Back to Series button when viewing an episode
@@ -12669,7 +12783,7 @@
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
             <div>
-              <div style="font-size:20px;font-weight:800;line-height:1.25;">${esc(item.title)}</div>
+              ${detailTitleHtml}
               ${item.original_title && item.original_title !== item.title ? `<div style="font-size:12.5px;opacity:0.8;margin-top:2px;">${esc(item.original_title)}</div>` : ''}
             </div>
             <div class="rp-cluster" style="gap:6px;">

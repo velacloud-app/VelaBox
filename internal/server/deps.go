@@ -322,6 +322,16 @@ type StorageGuardService interface {
 	ListLogs(limit int) ([]model.DiskCleanupReport, error)
 }
 
+// TMDBTester verifies TMDB v3 connectivity with optional unsaved domain, image domain, API key, and proxy overrides.
+type TMDBTester interface {
+	TestConnection(ctx context.Context, domain, imageDomain, apiKey, proxy string) (bool, string, error)
+}
+
+// FanartTester verifies Fanart.tv v3 connectivity with optional unsaved base URL, API key, and proxy overrides.
+type FanartTester interface {
+	TestConnection(ctx context.Context, baseURL, apiKey, proxy string) (bool, string, error)
+}
+
 // Dependencies wires all optional module services into the HTTP server.
 // Any nil service is handled gracefully by returning HTTP 503 on its routes.
 type Dependencies struct {
@@ -336,6 +346,8 @@ type Dependencies struct {
 	Media             MediaService
 	WebDAV            http.Handler
 	StorageGuard      StorageGuardService
+	TMDBTester        TMDBTester
+	FanartTester      FanartTester
 	Version           string
 	DashboardCacheTTL time.Duration
 	OnConfigUpdate    func(cfg config.Config)

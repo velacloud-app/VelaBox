@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -403,17 +402,7 @@ func (h *hybridLibraryAdapter) FetchPrimaryImage(ctx context.Context, itemID str
 			if ref == "" {
 				continue
 			}
-			var localPath, tmdbPath string
-			if strings.HasPrefix(ref, "tmdb:") {
-				tmdbPath = strings.TrimPrefix(ref, "tmdb:")
-			} else if fi, sErr := os.Stat(ref); sErr == nil && !fi.IsDir() {
-				localPath = ref
-			} else if cleanTMDB, vErr := media.ValidateTMDBImagePath(ref); vErr == nil {
-				tmdbPath = cleanTMDB
-			} else {
-				localPath = ref
-			}
-			if data, ct, _, rErr := h.media.Artwork().Resolve(ctx, localPath, tmdbPath, "w500"); rErr == nil && len(data) > 0 {
+			if data, ct, _, _, rErr := h.media.Artwork().ResolveRefWithETag(ctx, ref, "w500", ""); rErr == nil && len(data) > 0 {
 				return data, ct, nil
 			}
 		}

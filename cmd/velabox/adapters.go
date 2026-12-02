@@ -23,6 +23,7 @@ import (
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
 	"velabox/internal/mteam"
+	"velabox/internal/netutil"
 	"velabox/internal/organizer"
 	"velabox/internal/qb"
 	"velabox/internal/server"
@@ -281,19 +282,8 @@ func (a *serverMTeamAdapter) TestWithOverride(ctx context.Context, domain, apiKe
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if proxyStr := strings.TrimSpace(proxy); proxyStr != "" {
-		parsedProxy, pErr := url.Parse(proxyStr)
-		if pErr != nil || parsedProxy.Host == "" ||
-			(parsedProxy.Scheme != "http" && parsedProxy.Scheme != "https" && parsedProxy.Scheme != "socks5" && parsedProxy.Scheme != "socks5h") {
-			return false, "连接失败：代理地址格式无效", fmt.Errorf("invalid mteam proxy %q", proxyStr)
-		}
-		transport.Proxy = func(req *http.Request) (*url.URL, error) {
-			if req != nil && req.URL != nil {
-				host := strings.ToLower(req.URL.Hostname())
-				if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-					return nil, nil
-				}
-			}
-			return parsedProxy, nil
+		if pErr := netutil.ApplyProxyToTransport(transport, proxyStr); pErr != nil {
+			return false, "连接失败：代理地址格式无效", pErr
 		}
 	}
 

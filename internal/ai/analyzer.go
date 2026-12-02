@@ -21,6 +21,7 @@ import (
 
 	"velabox/internal/config"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 	"velabox/internal/store"
 )
 
@@ -1363,9 +1364,7 @@ func (a *Analyzer) openAIClient(cfg config.AIConfig) *http.Client {
 	tr.MaxIdleConnsPerHost = 16
 	tr.IdleConnTimeout = 90 * time.Second
 	if proxyStr != "" {
-		if pu, err := url.Parse(proxyStr); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
+		_ = netutil.ApplyProxyToTransport(tr, proxyStr)
 	}
 	a.cachedAIClient = &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,

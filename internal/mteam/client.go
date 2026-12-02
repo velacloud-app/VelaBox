@@ -19,6 +19,7 @@ import (
 
 	"velabox/internal/config"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 )
 
 const (
@@ -394,17 +395,7 @@ func (c *Client) httpClient(cfg *config.MTeamConfig) *http.Client {
 	transport.MaxIdleConnsPerHost = 8
 	transport.IdleConnTimeout = 90 * time.Second
 	if proxyStr != "" {
-		if parsedProxy, err := url.Parse(proxyStr); err == nil {
-			transport.Proxy = func(req *http.Request) (*url.URL, error) {
-				if req != nil && req.URL != nil {
-					host := strings.ToLower(req.URL.Hostname())
-					if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-						return nil, nil
-					}
-				}
-				return parsedProxy, nil
-			}
-		}
+		_ = netutil.ApplyProxyToTransport(transport, proxyStr)
 	}
 
 	oldHTTP := c.cachedHTTP

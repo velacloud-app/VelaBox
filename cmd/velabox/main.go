@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"velabox/internal/ai"
+	"velabox/internal/bangumi"
 	"velabox/internal/brush"
 	"velabox/internal/config"
 	"velabox/internal/douban"
 	"velabox/internal/download"
 	"velabox/internal/emby"
 	"velabox/internal/embyaudit"
+	"velabox/internal/fanart"
 	"velabox/internal/media"
 	"velabox/internal/mteam"
 	"velabox/internal/organizer"
@@ -37,7 +39,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.3.5"
+var version = "v1.4.0"
 
 type application struct {
 	cfgMgr        *config.Manager
@@ -210,11 +212,16 @@ func buildApplication(cfgPath string) (*application, error) {
 		onMutate: downloadMgr.InvalidateTorrentCache,
 	})
 	doubanClient := douban.NewClient(cfgMgr)
+	bangumiClient := bangumi.NewClient(cfgMgr, st)
+	fanartClient := fanart.NewClient(cfgMgr, st)
 	embyClient := emby.NewClient(cfgMgr)
 	aiAnalyzer := ai.NewAnalyzer(cfgMgr, st)
 
 	transcodeMgr := transcode.NewManager(cfgMgr)
 	mediaSvc := media.NewService(cfgMgr, st, aiAnalyzer.TMDB(), transcodeMgr)
+	mediaSvc.SetDoubanClient(doubanClient)
+	mediaSvc.SetBangumiClient(bangumiClient)
+	mediaSvc.SetFanartClient(fanartClient)
 	if _, syncErr := mediaSvc.SyncConfiguredLibraries(); syncErr != nil {
 		log.Printf("[Boot] sync configured media libraries warning: %v", syncErr)
 	}
@@ -350,6 +357,8 @@ func buildApplication(cfgPath string) (*application, error) {
 		Media:             &serverMediaAdapter{svc: mediaSvc, st: st},
 		WebDAV:            webdavHandler,
 		StorageGuard:      spaceGuard,
+		TMDBTester:        aiAnalyzer.TMDB(),
+		FanartTester:      fanartClient,
 		Version:           version,
 		DashboardCacheTTL: 3 * time.Second,
 		OnConfigUpdate: func(updated config.Config) {

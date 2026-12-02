@@ -29,6 +29,7 @@ import (
 	"velabox/internal/download"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 	"velabox/internal/organizer"
 	"velabox/internal/subscribe"
 	"velabox/internal/updater"
@@ -242,6 +243,8 @@ func (s *Server) buildHandler() http.Handler {
 	// M-Team
 	mux.HandleFunc("GET /api/v1/mteam/test", s.handleMTeamTest)
 	mux.HandleFunc("POST /api/v1/mteam/test", s.handleMTeamTest)
+	mux.HandleFunc("POST /api/v1/tmdb/test", s.handleTMDBTest)
+	mux.HandleFunc("POST /api/v1/fanart/test", s.handleFanartTest)
 	mux.HandleFunc("POST /api/v1/mteam/search", s.handleMTeamSearch)
 	mux.HandleFunc("POST /api/v1/mteam/download", s.handleMTeamDownload)
 	mux.HandleFunc("GET /api/v1/mteam/large-packs", s.handleMTeamLargePacks)
@@ -1274,6 +1277,8 @@ func countKnownConfigSections(rawTop map[string]json.RawMessage) int {
 		"emby":          {},
 		"ai":            {},
 		"tmdb":          {},
+		"bangumi":       {},
+		"fanart":        {},
 		"organizer":     {},
 		"brush":         {},
 		"subscribe":     {},
@@ -1456,6 +1461,23 @@ func validateConfigUpdate(cfg *config.Config) error {
 			return fmt.Errorf("invalid storage_guard.target_percent %.1f: must be between 50 and trigger_percent (%.1f)", cfg.StorageGuard.TargetPercent, trigger)
 		}
 	}
+	for _, pc := range []struct {
+		field string
+		val   string
+	}{
+		{"mteam.proxy", cfg.MTeam.Proxy},
+		{"douban.proxy", cfg.Douban.Proxy},
+		{"ai.proxy", cfg.AI.Proxy},
+		{"tmdb.proxy", cfg.TMDB.Proxy},
+		{"bangumi.proxy", cfg.Bangumi.Proxy},
+		{"fanart.proxy", cfg.Fanart.Proxy},
+	} {
+		if strings.TrimSpace(pc.val) != "" {
+			if _, err := netutil.ParseProxyURL(pc.val); err != nil {
+				return fmt.Errorf("invalid %s: %w", pc.field, err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -1504,6 +1526,7 @@ func maskConfigSecrets(cfg config.Config) config.Config {
 	cfg.Emby.APIKey = maskSecret(cfg.Emby.APIKey)
 	cfg.AI.APIKey = maskSecret(cfg.AI.APIKey)
 	cfg.TMDB.APIKey = maskSecret(cfg.TMDB.APIKey)
+	cfg.Fanart.APIKey = maskSecret(cfg.Fanart.APIKey)
 	cfg.Media.WebDAVPassword = maskSecret(cfg.Media.WebDAVPassword)
 	return cfg
 }
@@ -1522,6 +1545,7 @@ func restoreMaskedSecrets(next *config.Config, existing config.Config) {
 	restoreSecret(&next.Emby.APIKey, existing.Emby.APIKey)
 	restoreSecret(&next.AI.APIKey, existing.AI.APIKey)
 	restoreSecret(&next.TMDB.APIKey, existing.TMDB.APIKey)
+	restoreSecret(&next.Fanart.APIKey, existing.Fanart.APIKey)
 	restoreSecret(&next.Media.WebDAVPassword, existing.Media.WebDAVPassword)
 }
 
@@ -1597,6 +1621,104 @@ func (s *Server) handleMTeamTest(w http.ResponseWriter, r *http.Request) {
 			} else {
 				msg = detail + ": " + errMsg
 			}
+		}
+		writeError(w, http.StatusBadGateway, msg)
+		return
+	}
+	writeOK(w, map[string]any{
+		"ok":     ok,
+		"detail": detail,
+	})
+}
+
+func (s *Server) handleTMDBTest(w http.ResponseWriter, r *http.Request) {
+	if s.deps.TMDBTester == nil {
+		writeServiceUnavailable(w, "tmdb")
+		return
+	}
+	var req struct {
+		Domain      *string `json:"domain"`
+		ImageDomain *string `json:"image_domain"`
+		APIKey      *string `json:"api_key"`
+		Proxy       *string `json:"proxy"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid tmdb test payload: %v", err))
+		return
+	}
+	saved := s.getConfigRO().TMDB
+	domain := strings.TrimSpace(saved.Domain)
+	if req.Domain != nil {
+		domain = strings.TrimSpace(*req.Domain)
+	}
+	imageDomain := strings.TrimSpace(saved.ImageDomain)
+	if req.ImageDomain != nil {
+		imageDomain = strings.TrimSpace(*req.ImageDomain)
+	}
+	apiKey := strings.TrimSpace(saved.APIKey)
+	if req.APIKey != nil {
+		rawKey := strings.TrimSpace(*req.APIKey)
+		if rawKey != secretMask {
+			apiKey = rawKey
+		}
+	}
+	proxy := strings.TrimSpace(saved.Proxy)
+	if req.Proxy != nil {
+		proxy = strings.TrimSpace(*req.Proxy)
+	}
+	ok, detail, err := s.deps.TMDBTester.TestConnection(r.Context(), domain, imageDomain, apiKey, proxy)
+	if err != nil {
+		msg := strings.TrimSpace(detail)
+		if msg == "" {
+			msg = strings.TrimSpace(err.Error())
+		}
+		writeError(w, http.StatusBadGateway, msg)
+		return
+	}
+	writeOK(w, map[string]any{
+		"ok":     ok,
+		"detail": detail,
+	})
+}
+
+func (s *Server) handleFanartTest(w http.ResponseWriter, r *http.Request) {
+	if s.deps.FanartTester == nil {
+		writeServiceUnavailable(w, "fanart")
+		return
+	}
+	var req struct {
+		BaseURL *string `json:"base_url"`
+		APIKey  *string `json:"api_key"`
+		Proxy   *string `json:"proxy"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid fanart test payload: %v", err))
+		return
+	}
+	cfg := s.getConfigRO()
+	baseURL := strings.TrimSpace(cfg.Fanart.BaseURL)
+	if req.BaseURL != nil {
+		baseURL = strings.TrimSpace(*req.BaseURL)
+	}
+	apiKey := strings.TrimSpace(cfg.Fanart.APIKey)
+	if req.APIKey != nil {
+		rawKey := strings.TrimSpace(*req.APIKey)
+		if rawKey != secretMask {
+			apiKey = rawKey
+		}
+	}
+	proxy := strings.TrimSpace(cfg.Fanart.Proxy)
+	if req.Proxy != nil {
+		proxy = strings.TrimSpace(*req.Proxy)
+	}
+	if proxy == "" {
+		proxy = strings.TrimSpace(cfg.TMDB.Proxy)
+	}
+	ok, detail, err := s.deps.FanartTester.TestConnection(r.Context(), baseURL, apiKey, proxy)
+	if err != nil {
+		msg := strings.TrimSpace(detail)
+		if msg == "" {
+			msg = strings.TrimSpace(err.Error())
 		}
 		writeError(w, http.StatusBadGateway, msg)
 		return

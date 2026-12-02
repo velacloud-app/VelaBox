@@ -20,6 +20,7 @@ import (
 
 	"velabox/internal/config"
 	"velabox/internal/model"
+	"velabox/internal/netutil"
 	"velabox/internal/store"
 )
 
@@ -218,11 +219,14 @@ type TMDBSeasonInfo struct {
 // TMDBTVDetails holds detailed season and airing metadata for a TV/Anime series from TMDB.
 type TMDBTVDetails struct {
 	TMDBID           string                  `json:"tmdb_id"`
+	IMDBID           string                  `json:"imdb_id,omitempty"`
+	TVDBID           string                  `json:"tvdb_id,omitempty"`
 	Name             string                  `json:"name"`
 	OriginalName     string                  `json:"original_name"`
 	FirstAirDate     string                  `json:"first_air_date"`
 	PosterPath       string                  `json:"poster_path,omitempty"`
 	BackdropPath     string                  `json:"backdrop_path,omitempty"`
+	LogoPath         string                  `json:"logo_path,omitempty"`
 	Overview         string                  `json:"overview,omitempty"`
 	Tagline          string                  `json:"tagline,omitempty"`
 	VoteAverage      float64                 `json:"vote_average,omitempty"`
@@ -251,6 +255,7 @@ type TMDBMovieDetails struct {
 	Runtime          int                     `json:"runtime,omitempty"` // minutes
 	PosterPath       string                  `json:"poster_path,omitempty"`
 	BackdropPath     string                  `json:"backdrop_path,omitempty"`
+	LogoPath         string                  `json:"logo_path,omitempty"`
 	Overview         string                  `json:"overview,omitempty"`
 	Tagline          string                  `json:"tagline,omitempty"`
 	VoteAverage      float64                 `json:"vote_average,omitempty"`
@@ -772,6 +777,266 @@ type tmdbCastRaw struct {
 	ProfilePath string `json:"profile_path"`
 }
 
+type tmdbImageAsset struct {
+	FilePath    string  `json:"file_path"`
+	ISO6391     string  `json:"iso_639_1"`
+	ISO31661    string  `json:"iso_3166_1,omitempty"`
+	VoteAverage float64 `json:"vote_average"`
+	VoteCount   int     `json:"vote_count"`
+	Width       int     `json:"width"`
+	Height      int     `json:"height"`
+	AspectRatio float64 `json:"aspect_ratio"`
+}
+
+type tmdbImagesResp struct {
+	Posters   []tmdbImageAsset `json:"posters"`
+	Backdrops []tmdbImageAsset `json:"backdrops"`
+	Logos     []tmdbImageAsset `json:"logos"`
+}
+
+type tmdbExternalIDsResp struct {
+	IMDBID string `json:"imdb_id"`
+	TVDBID int    `json:"tvdb_id"`
+}
+
+func buildTMDBIncludeImageLanguages(lang string) string {
+	candidates := make([]string, 0, 8)
+	if l := strings.TrimSpace(lang); l != "" {
+		candidates = append(candidates, l)
+		if base, _, ok := strings.Cut(strings.ReplaceAll(l, "_", "-"), "-"); ok && strings.TrimSpace(base) != "" {
+			candidates = append(candidates, strings.TrimSpace(base))
+		}
+	}
+	candidates = append(candidates, "zh", "zh-CN", "zh-TW", "zh-HK", "null", "en")
+
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		trimmed := strings.TrimSpace(item)
+		key := strings.ToLower(trimmed)
+		if key == "" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return strings.Join(out, ",")
+}
+
+func normalizeTMDBImageLang(iso6391, iso31661 string) string {
+	l := strings.ToLower(strings.TrimSpace(iso6391))
+	l = strings.ReplaceAll(l, "_", "-")
+	if l == "" || l == "null" {
+		return ""
+	}
+	if l == "zh" {
+		switch strings.ToUpper(strings.TrimSpace(iso31661)) {
+		case "CN", "SG":
+			return "zh-cn"
+		case "TW":
+			return "zh-tw"
+		case "HK", "MO":
+			return "zh-hk"
+		default:
+			return "zh"
+		}
+	}
+	return l
+}
+
+func isBetterTMDBImageMetrics(cand, best tmdbImageAsset) bool {
+	if cand.VoteAverage != best.VoteAverage {
+		return cand.VoteAverage > best.VoteAverage
+	}
+	if cand.VoteCount != best.VoteCount {
+		return cand.VoteCount > best.VoteCount
+	}
+	return cand.Width > best.Width
+}
+
+func tmdbPosterLangRank(imgLang, prefLang string) int {
+	pref := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(prefLang), "_", "-"))
+	if pref != "" && pref != "zh" && pref != "zh-cn" {
+		if imgLang == pref {
+			return 6
+		}
+		if prefBase, _, hasDash := strings.Cut(pref, "-"); hasDash && prefBase != "" && prefBase != "zh" && imgLang == prefBase {
+			return 5
+		}
+	}
+	switch {
+	case imgLang == "zh-cn" || imgLang == "zh":
+		return 4
+	case imgLang == "zh-tw" || imgLang == "zh-hk":
+		return 3
+	case imgLang == "":
+		return 2
+	case imgLang == "en" || strings.HasPrefix(imgLang, "en-"):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func tmdbBackdropLangRank(imgLang, prefLang string) int {
+	if imgLang == "" {
+		return 6
+	}
+	pref := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(prefLang), "_", "-"))
+	if pref != "" && pref != "zh" && !strings.HasPrefix(pref, "zh-") {
+		if imgLang == pref {
+			return 5
+		}
+		if prefBase, _, hasDash := strings.Cut(pref, "-"); hasDash && prefBase != "" && imgLang == prefBase {
+			return 5
+		}
+	}
+	switch {
+	case imgLang == "zh-cn" || imgLang == "zh":
+		return 4
+	case imgLang == "zh-tw" || imgLang == "zh-hk":
+		return 3
+	case imgLang == "en" || strings.HasPrefix(imgLang, "en-"):
+		return 2
+	default:
+		return 1
+	}
+}
+
+func tmdbLogoLangRank(imgLang, prefLang string) int {
+	pref := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(prefLang), "_", "-"))
+	if pref != "" && pref != "zh" && pref != "zh-cn" {
+		if imgLang == pref {
+			return 6
+		}
+		if prefBase, _, hasDash := strings.Cut(pref, "-"); hasDash && prefBase != "" && prefBase != "zh" && imgLang == prefBase {
+			return 5
+		}
+	}
+	switch {
+	case imgLang == "zh-cn" || imgLang == "zh":
+		return 4
+	case imgLang == "zh-tw" || imgLang == "zh-hk":
+		return 3
+	case imgLang == "en" || strings.HasPrefix(imgLang, "en-"):
+		return 2
+	case imgLang == "":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func tmdbLogoFormatRank(filePath string) int {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	switch {
+	case strings.HasSuffix(lower, ".png"):
+		return 2
+	case strings.HasSuffix(lower, ".svg"):
+		return 0
+	default:
+		return 1
+	}
+}
+
+func selectBestTMDBPoster(images []tmdbImageAsset, lang, fallback string) string {
+	var best tmdbImageAsset
+	bestRank := -1
+	found := false
+	for _, img := range images {
+		p := strings.TrimSpace(img.FilePath)
+		if !strings.HasPrefix(p, "/") || len(p) <= 1 {
+			continue
+		}
+		img.FilePath = p
+		rank := tmdbPosterLangRank(normalizeTMDBImageLang(img.ISO6391, img.ISO31661), lang)
+		if !found || rank > bestRank || (rank == bestRank && isBetterTMDBImageMetrics(img, best)) {
+			best = img
+			bestRank = rank
+			found = true
+		}
+	}
+	if found {
+		return best.FilePath
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func selectBestTMDBBackdrop(images []tmdbImageAsset, lang, fallback string) string {
+	var best tmdbImageAsset
+	bestRank := -1
+	bestHD := false
+	found := false
+	for _, img := range images {
+		p := strings.TrimSpace(img.FilePath)
+		if !strings.HasPrefix(p, "/") || len(p) <= 1 {
+			continue
+		}
+		img.FilePath = p
+		rank := tmdbBackdropLangRank(normalizeTMDBImageLang(img.ISO6391, img.ISO31661), lang)
+		hd := img.Width >= 1280
+		better := !found
+		if !better {
+			if rank != bestRank {
+				better = rank > bestRank
+			} else if hd != bestHD {
+				better = hd
+			} else {
+				better = isBetterTMDBImageMetrics(img, best)
+			}
+		}
+		if better {
+			best = img
+			bestRank = rank
+			bestHD = hd
+			found = true
+		}
+	}
+	if found {
+		return best.FilePath
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func selectBestTMDBLogo(images []tmdbImageAsset, lang string) string {
+	var best tmdbImageAsset
+	bestRank := -1
+	bestFmt := -1
+	found := false
+	for _, img := range images {
+		p := strings.TrimSpace(img.FilePath)
+		if !strings.HasPrefix(p, "/") || len(p) <= 1 {
+			continue
+		}
+		img.FilePath = p
+		rank := tmdbLogoLangRank(normalizeTMDBImageLang(img.ISO6391, img.ISO31661), lang)
+		fmtRank := tmdbLogoFormatRank(p)
+		better := !found
+		if !better {
+			if rank != bestRank {
+				better = rank > bestRank
+			} else if fmtRank != bestFmt {
+				better = fmtRank > bestFmt
+			} else {
+				better = isBetterTMDBImageMetrics(img, best)
+			}
+		}
+		if better {
+			best = img
+			bestRank = rank
+			bestFmt = fmtRank
+			found = true
+		}
+	}
+	if found {
+		return best.FilePath
+	}
+	return ""
+}
+
 type tmdbTVDetailsResp struct {
 	ID               int      `json:"id"`
 	Name             string   `json:"name"`
@@ -801,6 +1066,8 @@ type tmdbTVDetailsResp struct {
 	Credits *struct {
 		Cast []tmdbCastRaw `json:"cast"`
 	} `json:"credits"`
+	Images      *tmdbImagesResp      `json:"images"`
+	ExternalIDs *tmdbExternalIDsResp `json:"external_ids"`
 }
 
 func extractTopCast(raw []tmdbCastRaw, limit int) []model.MediaCastMember {
@@ -868,7 +1135,7 @@ func (c *TMDBClient) getTVDetails(ctx context.Context, tmdbID string, bypassCach
 		lang = "zh-CN"
 	}
 
-	cacheKey := "tmdb:tv_detail:v1:" + strings.ToLower(baseURL) + ":" + strings.ToLower(lang) + ":" + tmdbID
+	cacheKey := "tmdb:tv_detail:v2:" + strings.ToLower(baseURL) + ":" + strings.ToLower(lang) + ":" + tmdbID
 	if !bypassCache {
 		if st := c.getStore(); st != nil {
 			if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
@@ -898,7 +1165,8 @@ func (c *TMDBClient) getTVDetails(ctx context.Context, tmdbID string, bypassCach
 		q := url.Values{}
 		q.Set("api_key", apiKey)
 		q.Set("language", lang)
-		q.Set("append_to_response", "credits")
+		q.Set("append_to_response", "credits,images,external_ids")
+		q.Set("include_image_language", buildTMDBIncludeImageLanguages(lang))
 
 		reqURL := fmt.Sprintf("%s/3/tv/%s?%s", baseURL, url.PathEscape(tmdbID), q.Encode())
 		var parsed tmdbTVDetailsResp
@@ -923,13 +1191,32 @@ func (c *TMDBClient) getTVDetails(ctx context.Context, tmdbID string, bypassCach
 		if parsed.Credits != nil {
 			cast = extractTopCast(parsed.Credits.Cast, 12)
 		}
+		posterPath := strings.TrimSpace(parsed.PosterPath)
+		backdropPath := strings.TrimSpace(parsed.BackdropPath)
+		logoPath := ""
+		if parsed.Images != nil {
+			posterPath = selectBestTMDBPoster(parsed.Images.Posters, lang, posterPath)
+			backdropPath = selectBestTMDBBackdrop(parsed.Images.Backdrops, lang, backdropPath)
+			logoPath = selectBestTMDBLogo(parsed.Images.Logos, lang)
+		}
+		imdbID := ""
+		tvdbID := ""
+		if parsed.ExternalIDs != nil {
+			imdbID = strings.TrimSpace(parsed.ExternalIDs.IMDBID)
+			if parsed.ExternalIDs.TVDBID > 0 {
+				tvdbID = strconv.Itoa(parsed.ExternalIDs.TVDBID)
+			}
+		}
 		d := &TMDBTVDetails{
 			TMDBID:           strconv.Itoa(parsed.ID),
+			IMDBID:           imdbID,
+			TVDBID:           tvdbID,
 			Name:             strings.TrimSpace(parsed.Name),
 			OriginalName:     strings.TrimSpace(parsed.OriginalName),
 			FirstAirDate:     strings.TrimSpace(parsed.FirstAirDate),
-			PosterPath:       strings.TrimSpace(parsed.PosterPath),
-			BackdropPath:     strings.TrimSpace(parsed.BackdropPath),
+			PosterPath:       posterPath,
+			BackdropPath:     backdropPath,
+			LogoPath:         logoPath,
 			Overview:         strings.TrimSpace(parsed.Overview),
 			Tagline:          strings.TrimSpace(parsed.Tagline),
 			VoteAverage:      parsed.VoteAverage,
@@ -992,6 +1279,7 @@ type tmdbMovieDetailsResp struct {
 	Credits *struct {
 		Cast []tmdbCastRaw `json:"cast"`
 	} `json:"credits"`
+	Images *tmdbImagesResp `json:"images"`
 }
 
 // GetMovieDetails fetches full movie metadata, cast, and collection info from TMDB /3/movie/{id}.
@@ -1024,7 +1312,7 @@ func (c *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID string) (*TMDBM
 		lang = "zh-CN"
 	}
 
-	cacheKey := "tmdb:movie_detail:v1:" + strings.ToLower(lang) + ":" + tmdbID
+	cacheKey := "tmdb:movie_detail:v2:" + strings.ToLower(baseURL) + ":" + strings.ToLower(lang) + ":" + tmdbID
 	if st := c.getStore(); st != nil {
 		if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
 			var d TMDBMovieDetails
@@ -1036,10 +1324,19 @@ func (c *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID string) (*TMDBM
 
 	sfKey := strings.ToLower(baseURL) + "|" + strings.ToLower(lang) + "|" + tmdbID
 	details, err := c.movieDetailSF.Do(ctx, sfKey, func(callCtx context.Context) (*TMDBMovieDetails, error) {
+		if st := c.getStore(); st != nil {
+			if cached, ok := st.CacheGet(cacheKey); ok && cached != "" {
+				var d TMDBMovieDetails
+				if json.Unmarshal([]byte(cached), &d) == nil && d.TMDBID != "" {
+					return &d, nil
+				}
+			}
+		}
 		q := url.Values{}
 		q.Set("api_key", apiKey)
 		q.Set("language", lang)
-		q.Set("append_to_response", "credits")
+		q.Set("append_to_response", "credits,images")
+		q.Set("include_image_language", buildTMDBIncludeImageLanguages(lang))
 		reqURL := fmt.Sprintf("%s/3/movie/%s?%s", baseURL, url.PathEscape(tmdbID), q.Encode())
 		var parsed tmdbMovieDetailsResp
 		statusCode, err := c.doTMDBGetJSON(callCtx, c.clientFor(cfg), reqURL, apiKey, "movie detail", true, &parsed)
@@ -1063,6 +1360,14 @@ func (c *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID string) (*TMDBM
 		if parsed.Credits != nil {
 			cast = extractTopCast(parsed.Credits.Cast, 12)
 		}
+		posterPath := strings.TrimSpace(parsed.PosterPath)
+		backdropPath := strings.TrimSpace(parsed.BackdropPath)
+		logoPath := ""
+		if parsed.Images != nil {
+			posterPath = selectBestTMDBPoster(parsed.Images.Posters, lang, posterPath)
+			backdropPath = selectBestTMDBBackdrop(parsed.Images.Backdrops, lang, backdropPath)
+			logoPath = selectBestTMDBLogo(parsed.Images.Logos, lang)
+		}
 		d := &TMDBMovieDetails{
 			TMDBID:           strconv.Itoa(parsed.ID),
 			IMDBID:           strings.TrimSpace(parsed.IMDBID),
@@ -1070,8 +1375,9 @@ func (c *TMDBClient) GetMovieDetails(ctx context.Context, tmdbID string) (*TMDBM
 			OriginalTitle:    strings.TrimSpace(parsed.OriginalTitle),
 			ReleaseDate:      strings.TrimSpace(parsed.ReleaseDate),
 			Runtime:          parsed.Runtime,
-			PosterPath:       strings.TrimSpace(parsed.PosterPath),
-			BackdropPath:     strings.TrimSpace(parsed.BackdropPath),
+			PosterPath:       posterPath,
+			BackdropPath:     backdropPath,
+			LogoPath:         logoPath,
 			Overview:         strings.TrimSpace(parsed.Overview),
 			Tagline:          strings.TrimSpace(parsed.Tagline),
 			VoteAverage:      parsed.VoteAverage,
@@ -1207,6 +1513,166 @@ func scrubTMDBSecretErr(err error, secret string) error {
 	return errors.New(redacted)
 }
 
+func scrubTMDBSecretsString(s, apiKey, proxyStr string) string {
+	s = scrubTMDBSecretString(s, apiKey)
+	trimmedProxy := strings.TrimSpace(proxyStr)
+	if trimmedProxy == "" {
+		return s
+	}
+	if scrubbed := netutil.ScrubProxySecret(trimmedProxy); scrubbed != "" && scrubbed != trimmedProxy {
+		s = strings.ReplaceAll(s, trimmedProxy, scrubbed)
+	}
+	u, err := url.Parse(trimmedProxy)
+	if err != nil {
+		u, _ = netutil.ParseProxyURL(trimmedProxy)
+	}
+	if u != nil && u.User != nil {
+		if pass, ok := u.User.Password(); ok && pass != "" {
+			user := u.User.Username()
+			s = strings.ReplaceAll(s, user+":"+pass+"@", user+":***@")
+			encUserPass := url.UserPassword(user, pass).String()
+			s = strings.ReplaceAll(s, encUserPass+"@", url.UserPassword(user, "***").String()+"@")
+			if len(pass) >= 4 {
+				s = strings.ReplaceAll(s, pass, "***")
+				if escaped := url.QueryEscape(pass); escaped != "" && escaped != pass {
+					s = strings.ReplaceAll(s, escaped, "***")
+				}
+			}
+		}
+	}
+	return s
+}
+
+func scrubTMDBSecretsErr(err error, apiKey, proxyStr string) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr != nil {
+		return &url.Error{
+			Op:  urlErr.Op,
+			URL: scrubTMDBSecretsString(urlErr.URL, apiKey, proxyStr),
+			Err: scrubTMDBSecretsErr(urlErr.Err, apiKey, proxyStr),
+		}
+	}
+	msg := err.Error()
+	redacted := scrubTMDBSecretsString(msg, apiKey, proxyStr)
+	if redacted == msg {
+		return err
+	}
+	return errors.New(redacted)
+}
+
+// TestConnection verifies TMDB API connectivity and credentials via /3/configuration
+// using a temporary HTTP client configured with the provided proxy.
+func (c *TMDBClient) TestConnection(ctx context.Context, domain, imageDomain, apiKey, proxy string) (bool, string, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		err := errors.New("tmdb: api_key is required")
+		return false, "请先填写 TMDB API Key", err
+	}
+
+	trimmedDomain := strings.TrimSpace(domain)
+	if strings.Contains(trimmedDomain, "://") {
+		lower := strings.ToLower(trimmedDomain)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			err := fmt.Errorf("tmdb: invalid domain %q", trimmedDomain)
+			return false, "TMDB API 域名无效", err
+		}
+	}
+	baseURL := netutil.NormalizeBaseURL(trimmedDomain, "https://api.tmdb.org")
+	parsedBase, err := url.Parse(baseURL)
+	if err != nil || parsedBase.Hostname() == "" || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") {
+		err := fmt.Errorf("tmdb: invalid domain %q", trimmedDomain)
+		return false, "TMDB API 域名无效", err
+	}
+
+	trimmedImgDomain := strings.TrimSpace(imageDomain)
+	if strings.Contains(trimmedImgDomain, "://") {
+		lower := strings.ToLower(trimmedImgDomain)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			err := fmt.Errorf("tmdb: invalid image_domain %q", trimmedImgDomain)
+			return false, "TMDB 图片镜像地址无效", err
+		}
+	}
+	imgBase := netutil.NormalizeTMDBImageBaseURL(trimmedImgDomain)
+	parsedImg, err := url.Parse(imgBase)
+	if err != nil || parsedImg.Hostname() == "" || (parsedImg.Scheme != "http" && parsedImg.Scheme != "https") {
+		err := fmt.Errorf("tmdb: invalid image_domain %q", trimmedImgDomain)
+		return false, "TMDB 图片镜像地址无效", err
+	}
+
+	proxyStr := strings.TrimSpace(proxy)
+	scrubbedProxy := ""
+	if proxyStr != "" {
+		parsedProxy, pErr := netutil.ParseProxyURL(proxyStr)
+		if pErr != nil {
+			cleanErr := scrubTMDBSecretsErr(pErr, apiKey, proxyStr)
+			return false, "代理配置无效: " + cleanErr.Error(), cleanErr
+		}
+		scrubbedProxy = netutil.ScrubProxySecret(parsedProxy.String())
+	}
+
+	timeout := 15
+	if c != nil && c.cfgMgr != nil {
+		if t := c.cfgMgr.ReadOnly().TMDB.TimeoutSeconds; t > 0 {
+			timeout = t
+		}
+	}
+
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if err := netutil.ApplyProxyToTransport(tr, proxyStr); err != nil {
+		cleanErr := scrubTMDBSecretsErr(err, apiKey, proxyStr)
+		return false, "代理配置无效: " + cleanErr.Error(), cleanErr
+	}
+	hc := &http.Client{
+		Timeout:   time.Duration(timeout) * time.Second,
+		Transport: tr,
+	}
+	defer hc.CloseIdleConnections()
+
+	q := url.Values{}
+	q.Set("api_key", apiKey)
+	reqURL := baseURL + "/3/configuration?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		cleanErr := scrubTMDBSecretsErr(err, apiKey, proxyStr)
+		return false, "构造 TMDB 请求失败: " + cleanErr.Error(), fmt.Errorf("tmdb: build test request: %w", cleanErr)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		cleanErr := scrubTMDBSecretsErr(err, apiKey, proxyStr)
+		return false, "TMDB 连接失败: " + cleanErr.Error(), fmt.Errorf("tmdb: test connection failed: %w", cleanErr)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, tmdbDrainTailBytes))
+		_ = resp.Body.Close()
+	}()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		err := errors.New("tmdb: HTTP 401 unauthorized")
+		return false, "TMDB API Key 无效（HTTP 401）", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		err := fmt.Errorf("tmdb: HTTP %d", resp.StatusCode)
+		return false, fmt.Sprintf("TMDB 连接异常（HTTP %d）", resp.StatusCode), err
+	}
+
+	var cfgResp map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, tmdbMaxBodyBytes)).Decode(&cfgResp); err != nil {
+		cleanErr := scrubTMDBSecretsErr(err, apiKey, proxyStr)
+		return false, "TMDB 响应解析失败: " + cleanErr.Error(), fmt.Errorf("tmdb: decode configuration response: %w", cleanErr)
+	}
+
+	proxyDesc := "直连"
+	if scrubbedProxy != "" {
+		proxyDesc = scrubbedProxy
+	}
+	return true, fmt.Sprintf("TMDB 连接正常（图片镜像: %s，代理: %s）", imgBase, proxyDesc), nil
+}
+
 func (c *TMDBClient) clientFor(cfg config.TMDBConfig) *http.Client {
 	if c.httpClient != nil {
 		return c.httpClient
@@ -1230,9 +1696,7 @@ func (c *TMDBClient) clientFor(cfg config.TMDBConfig) *http.Client {
 	tr.MaxIdleConnsPerHost = 16
 	tr.IdleConnTimeout = 90 * time.Second
 	if proxyStr != "" {
-		if pu, err := url.Parse(proxyStr); err == nil {
-			tr.Proxy = http.ProxyURL(pu)
-		}
+		_ = netutil.ApplyProxyToTransport(tr, proxyStr)
 	}
 	c.cachedClient = &http.Client{
 		Timeout:   time.Duration(timeout) * time.Second,

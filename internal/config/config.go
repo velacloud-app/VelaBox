@@ -18,9 +18,11 @@ type Config struct {
 	QBittorrent QBittorrentConfig `yaml:"qbittorrent" json:"qbittorrent"`
 	Douban      DoubanConfig      `yaml:"douban" json:"douban"`
 	Emby        EmbyConfig        `yaml:"emby" json:"emby"`
-	AI          AIConfig          `yaml:"ai" json:"ai"`
-	TMDB        TMDBConfig        `yaml:"tmdb" json:"tmdb"`
-	Organizer   OrganizerConfig   `yaml:"organizer" json:"organizer"`
+	AI           AIConfig           `yaml:"ai" json:"ai"`
+	TMDB         TMDBConfig         `yaml:"tmdb" json:"tmdb"`
+	Bangumi      BangumiConfig      `yaml:"bangumi" json:"bangumi"`
+	Fanart       FanartConfig       `yaml:"fanart" json:"fanart"`
+	Organizer    OrganizerConfig    `yaml:"organizer" json:"organizer"`
 	Brush       BrushConfig       `yaml:"brush" json:"brush"`
 	Subscribe   SubscribeConfig   `yaml:"subscribe" json:"subscribe"`
 	AutoRemove   AutoRemoveConfig   `yaml:"auto_remove" json:"auto_remove"`
@@ -125,7 +127,23 @@ type AIConfig struct {
 type TMDBConfig struct {
 	APIKey         string `yaml:"api_key" json:"api_key"`
 	Domain         string `yaml:"domain" json:"domain"`
+	ImageDomain    string `yaml:"image_domain" json:"image_domain"`
 	Language       string `yaml:"language" json:"language"`
+	Proxy          string `yaml:"proxy" json:"proxy"`
+	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+}
+
+type BangumiConfig struct {
+	Enabled        bool   `yaml:"enabled" json:"enabled"`
+	BaseURL        string `yaml:"base_url" json:"base_url"`
+	Proxy          string `yaml:"proxy" json:"proxy"`
+	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
+}
+
+type FanartConfig struct {
+	Enabled        bool   `yaml:"enabled" json:"enabled"`
+	APIKey         string `yaml:"api_key" json:"api_key"`
+	BaseURL        string `yaml:"base_url" json:"base_url"`
 	Proxy          string `yaml:"proxy" json:"proxy"`
 	TimeoutSeconds int    `yaml:"timeout_seconds" json:"timeout_seconds"`
 }
@@ -229,6 +247,7 @@ type MediaConfig struct {
 	Enabled              bool                 `yaml:"enabled" json:"enabled"`
 	ScanIntervalMinutes  int                  `yaml:"scan_interval_minutes" json:"scan_interval_minutes"`
 	WriteNFO             bool                 `yaml:"write_nfo" json:"write_nfo"`
+	DownloadArtwork      bool                 `yaml:"download_artwork" json:"download_artwork"`
 	ArtworkCacheMaxMB    int                  `yaml:"artwork_cache_max_mb" json:"artwork_cache_max_mb"`
 	WebDAVEnabled        bool                 `yaml:"webdav_enabled" json:"webdav_enabled"`
 	WebDAVUsername       string               `yaml:"webdav_username" json:"webdav_username"`
@@ -270,10 +289,11 @@ type envSecretState struct {
 }
 
 type envSecretTracker struct {
-	mteamAPIKey envSecretState
-	embyAPIKey  envSecretState
-	aiAPIKey    envSecretState
-	tmdbAPIKey  envSecretState
+	mteamAPIKey  envSecretState
+	embyAPIKey   envSecretState
+	aiAPIKey     envSecretState
+	tmdbAPIKey   envSecretState
+	fanartAPIKey envSecretState
 }
 
 // Manager provides thread-safe config loading, reading, and persistence.
@@ -351,7 +371,18 @@ func Default() *Config {
 		},
 		TMDB: TMDBConfig{
 			Domain:         "api.tmdb.org",
+			ImageDomain:    "https://image.tmdb.org",
 			Language:       "zh-CN",
+			TimeoutSeconds: 15,
+		},
+		Bangumi: BangumiConfig{
+			Enabled:        true,
+			BaseURL:        "https://api.bgm.tv",
+			TimeoutSeconds: 15,
+		},
+		Fanart: FanartConfig{
+			Enabled:        false,
+			BaseURL:        "https://webservice.fanart.tv/v3",
 			TimeoutSeconds: 15,
 		},
 		Organizer: OrganizerConfig{
@@ -505,6 +536,10 @@ func applyEnvOverrides(cfg *Config) envSecretTracker {
 		tracked.tmdbAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.TMDB.APIKey}
 		cfg.TMDB.APIKey = v
 	}
+	if v := os.Getenv("FANART_API_KEY"); v != "" {
+		tracked.fanartAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Fanart.APIKey}
+		cfg.Fanart.APIKey = v
+	}
 	return tracked
 }
 
@@ -524,6 +559,7 @@ func stripEnvSecretsForDisk(cfg Config, tracked envSecretTracker) Config {
 	toDisk.Emby.APIKey, _ = prepareSecretForDisk(cfg.Emby.APIKey, tracked.embyAPIKey)
 	toDisk.AI.APIKey, _ = prepareSecretForDisk(cfg.AI.APIKey, tracked.aiAPIKey)
 	toDisk.TMDB.APIKey, _ = prepareSecretForDisk(cfg.TMDB.APIKey, tracked.tmdbAPIKey)
+	toDisk.Fanart.APIKey, _ = prepareSecretForDisk(cfg.Fanart.APIKey, tracked.fanartAPIKey)
 	return toDisk
 }
 
@@ -570,6 +606,38 @@ func normalizeConfig(cfg *Config) {
 	}
 	if cfg.TMDB.TimeoutSeconds <= 0 {
 		cfg.TMDB.TimeoutSeconds = 15
+	}
+	cfg.TMDB.Domain = strings.TrimSpace(cfg.TMDB.Domain)
+	if cfg.TMDB.Domain == "" {
+		cfg.TMDB.Domain = "api.tmdb.org"
+	}
+	cfg.TMDB.ImageDomain = strings.TrimSpace(cfg.TMDB.ImageDomain)
+	if cfg.TMDB.ImageDomain == "" {
+		cfg.TMDB.ImageDomain = "https://image.tmdb.org"
+	}
+	cfg.TMDB.Language = strings.TrimSpace(cfg.TMDB.Language)
+	if cfg.TMDB.Language == "" {
+		cfg.TMDB.Language = "zh-CN"
+	}
+	cfg.TMDB.Proxy = strings.TrimSpace(cfg.TMDB.Proxy)
+	cfg.Douban.Proxy = strings.TrimSpace(cfg.Douban.Proxy)
+
+	cfg.Bangumi.BaseURL = strings.TrimSpace(cfg.Bangumi.BaseURL)
+	if cfg.Bangumi.BaseURL == "" {
+		cfg.Bangumi.BaseURL = "https://api.bgm.tv"
+	}
+	cfg.Bangumi.Proxy = strings.TrimSpace(cfg.Bangumi.Proxy)
+	if cfg.Bangumi.TimeoutSeconds <= 0 {
+		cfg.Bangumi.TimeoutSeconds = 15
+	}
+
+	cfg.Fanart.BaseURL = strings.TrimSpace(cfg.Fanart.BaseURL)
+	if cfg.Fanart.BaseURL == "" {
+		cfg.Fanart.BaseURL = "https://webservice.fanart.tv/v3"
+	}
+	cfg.Fanart.Proxy = strings.TrimSpace(cfg.Fanart.Proxy)
+	if cfg.Fanart.TimeoutSeconds <= 0 {
+		cfg.Fanart.TimeoutSeconds = 15
 	}
 	if cfg.Organizer.TransferMode == "" {
 		cfg.Organizer.TransferMode = "hardlink"
@@ -742,6 +810,7 @@ func (m *Manager) commitLocked(next *Config) error {
 	toDisk.Emby.APIKey, nextEnv.embyAPIKey = prepareSecretForDisk(next.Emby.APIKey, nextEnv.embyAPIKey)
 	toDisk.AI.APIKey, nextEnv.aiAPIKey = prepareSecretForDisk(next.AI.APIKey, nextEnv.aiAPIKey)
 	toDisk.TMDB.APIKey, nextEnv.tmdbAPIKey = prepareSecretForDisk(next.TMDB.APIKey, nextEnv.tmdbAPIKey)
+	toDisk.Fanart.APIKey, nextEnv.fanartAPIKey = prepareSecretForDisk(next.Fanart.APIKey, nextEnv.fanartAPIKey)
 
 	if err := m.saveLocked(&toDisk); err != nil {
 		return err

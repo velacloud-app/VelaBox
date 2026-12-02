@@ -1,12 +1,14 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,11 +22,15 @@ import (
 	"time"
 
 	"velabox/internal/config"
+	"velabox/internal/netutil"
 	"velabox/internal/transcode"
 )
 
 const (
 	defaultTMDBImageBase     = "https://image.tmdb.org/t/p"
+	defaultBrowserArtworkUA  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+	defaultBangumiArtworkUA  = "VelaBox/1.4"
+	doubanArtworkReferer     = "https://movie.douban.com/"
 	maxArtworkBytes          = 16 * 1024 * 1024 // 16 MiB safety cap
 	defaultAutoPruneCooldown = 60 * time.Second
 	artworkTouchMinAge       = time.Hour
@@ -305,20 +311,23 @@ func (g *artworkSFGroup) waiterCount(key string) int {
 // ---------- ArtworkManager ----------
 
 // ArtworkManager resolves local media artwork first and falls back to a bounded,
-// singleflight-protected LRU disk cache of TMDB images under <DataDir>/media_cache/artwork/.
+// singleflight-protected LRU disk cache of TMDB, remote URL, and resized thumbnail
+// images under <DataDir>/media_cache/artwork/.
 type ArtworkManager struct {
-	cfgMgr       *config.Manager
-	customClient *http.Client
-	mu           sync.RWMutex
-	cacheDir     string
-	imageBaseURL string
-	maxBytes     int64 // optional explicit override; <=0 uses config Media.ArtworkCacheMaxMB
-	pathPolicy   func(path string) bool
+	cfgMgr            *config.Manager
+	customClient      *http.Client
+	mu                sync.RWMutex
+	cacheDir          string
+	imageBaseURL      string
+	imageBaseOverride bool
+	allowedRemoteHost string
+	maxBytes          int64 // optional explicit override; <=0 uses config Media.ArtworkCacheMaxMB
+	thumbMinBytes     int64 // optional override; <=0 uses localThumbMinBytes
+	pathPolicy        func(path string) bool
 
-	clientMu      sync.Mutex
-	cachedClient  *http.Client
-	cachedProxy   string
-	cachedTimeout int
+	clientMu       sync.Mutex
+	proxyClients   map[string]*http.Client
+	proxyConfigSig string
 
 	sf                artworkSFGroup
 	pruneMu           sync.Mutex
@@ -339,7 +348,7 @@ func NewArtworkManager(cfgMgr *config.Manager, httpClient *http.Client) *Artwork
 	return &ArtworkManager{
 		cfgMgr:            cfgMgr,
 		customClient:      httpClient,
-		imageBaseURL:      defaultTMDBImageBase,
+		proxyClients:      make(map[string]*http.Client),
 		autoPruneCooldown: defaultAutoPruneCooldown,
 		thumbFailTTL:      defaultThumbFailTTL,
 	}
@@ -371,14 +380,32 @@ func (m *ArtworkManager) SetCacheDir(dir string) {
 	m.lastAutoPruneUnix.Store(0)
 }
 
-// SetImageBaseURL overrides the TMDB image CDN base URL (defaults to https://image.tmdb.org/t/p).
+// SetImageBaseURL overrides the TMDB image CDN base URL (useful for tests).
+// Passing an empty string clears the override so TMDB.ImageDomain from config is used dynamically.
 func (m *ArtworkManager) SetImageBaseURL(baseURL string) {
 	m.mu.Lock()
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
-		baseURL = defaultTMDBImageBase
+		m.imageBaseURL = ""
+		m.imageBaseOverride = false
+	} else {
+		m.imageBaseURL = baseURL
+		m.imageBaseOverride = true
 	}
-	m.imageBaseURL = baseURL
+	m.mu.Unlock()
+}
+
+// SetAllowedRemoteHost registers an additional allowed remote artwork host (or host:port) for testing.
+func (m *ArtworkManager) SetAllowedRemoteHost(host string) {
+	h := strings.TrimSpace(host)
+	if strings.Contains(h, "://") {
+		if u, err := url.Parse(h); err == nil && u.Host != "" {
+			h = u.Host
+		}
+	}
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	m.mu.Lock()
+	m.allowedRemoteHost = h
 	m.mu.Unlock()
 }
 
@@ -424,12 +451,102 @@ func (m *ArtworkManager) configuredMaxBytes() int64 {
 
 func (m *ArtworkManager) getImageBaseURL() string {
 	m.mu.RLock()
+	override := m.imageBaseOverride
 	u := m.imageBaseURL
 	m.mu.RUnlock()
-	if u == "" {
-		return defaultTMDBImageBase
+	if override && u != "" {
+		return u
 	}
-	return u
+	if m.cfgMgr != nil {
+		if domain := strings.TrimSpace(m.cfgMgr.ReadOnly().TMDB.ImageDomain); domain != "" {
+			return netutil.NormalizeTMDBImageBaseURL(domain)
+		}
+	}
+	return defaultTMDBImageBase
+}
+
+// IsAllowedRemoteArtworkURL enforces an SSRF allowlist for remote artwork URLs.
+// Only http/https URLs targeting known artwork CDNs, the configured TMDB.ImageDomain host,
+// or an explicitly registered test host are permitted.
+func (m *ArtworkManager) IsAllowedRemoteArtworkURL(raw string) bool {
+	s := stripRemoteArtworkPrefix(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
+		return false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u == nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	if u.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" {
+		return false
+	}
+	hostPort := strings.ToLower(strings.TrimSpace(u.Host))
+
+	m.mu.RLock()
+	allowedTestHost := m.allowedRemoteHost
+	m.mu.RUnlock()
+	if allowedTestHost != "" {
+		if _, _, splitErr := net.SplitHostPort(allowedTestHost); splitErr == nil {
+			if hostPort == allowedTestHost {
+				return true
+			}
+		} else if host == strings.Trim(allowedTestHost, "[]") {
+			return true
+		}
+	}
+
+	if host == "image.tmdb.org" ||
+		host == "assets.fanart.tv" ||
+		host == "lain.bgm.tv" ||
+		matchDomainSuffix(host, ".bgm.tv") ||
+		matchDomainSuffix(host, ".doubanio.com") {
+		return true
+	}
+
+	if m.cfgMgr != nil {
+		if cfgDomain := strings.TrimSpace(m.cfgMgr.ReadOnly().TMDB.ImageDomain); cfgDomain != "" {
+			norm := netutil.NormalizeTMDBImageBaseURL(cfgDomain)
+			if cfgURL, pErr := url.Parse(norm); pErr == nil && cfgURL != nil {
+				cfgHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfgURL.Hostname()), "."))
+				if cfgHost != "" && host == cfgHost {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+func matchDomainSuffix(host, suffix string) bool {
+	if len(host) <= len(suffix) || !strings.HasSuffix(host, suffix) {
+		return false
+	}
+	prefix := host[:len(host)-len(suffix)]
+	return prefix != "" && !strings.HasPrefix(prefix, ".") && !strings.HasSuffix(prefix, ".")
+}
+
+func stripRemoteArtworkPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 4 && strings.EqualFold(s[:4], "url:") {
+		s = strings.TrimSpace(s[4:])
+	}
+	return s
+}
+
+func isRemoteArtworkRef(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "url:") ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://")
 }
 
 // ValidateArtworkSize verifies size is in the allowed TMDB image size set.
@@ -460,6 +577,35 @@ func ValidateTMDBImagePath(tmdbPath string) (string, error) {
 	return p, nil
 }
 
+// ResolveRefWithETag is the unified artwork entry point handling tmdb:, url:, raw http(s)://,
+// bare TMDB paths (when absent on disk), and sized local files with ETag/304 support.
+func (m *ArtworkManager) ResolveRefWithETag(ctx context.Context, ref, size, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	r := strings.TrimSpace(ref)
+	if r == "" {
+		return nil, "", "", false, os.ErrNotExist
+	}
+	lower := strings.ToLower(r)
+	switch {
+	case strings.HasPrefix(lower, "tmdb:"):
+		return m.fetchTMDBConditional(ctx, r[len("tmdb:"):], size, ifNoneMatch)
+	case strings.HasPrefix(lower, "url:"):
+		return m.FetchRemoteURLConditional(ctx, strings.TrimSpace(r[len("url:"):]), size, ifNoneMatch)
+	case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
+		return m.FetchRemoteURLConditional(ctx, r, size, ifNoneMatch)
+	}
+
+	if _, lErr := os.Lstat(r); lErr == nil {
+		return m.readLocalSizedConditional(ctx, r, size, ifNoneMatch)
+	}
+	if cleanTMDB, tErr := ValidateTMDBImagePath(r); tErr == nil {
+		return m.fetchTMDBConditional(ctx, cleanTMDB, size, ifNoneMatch)
+	}
+	return m.readLocalSizedConditional(ctx, r, size, ifNoneMatch)
+}
+
 // Resolve loads artwork by checking localPath first, then falling back to cached/fetched TMDB image.
 func (m *ArtworkManager) Resolve(ctx context.Context, localPath, tmdbPath, size string) (data []byte, contentType string, etag string, err error) {
 	d, ct, tag, _, err := m.ResolveWithETag(ctx, localPath, tmdbPath, size, "")
@@ -472,19 +618,33 @@ func (m *ArtworkManager) ResolveWithETag(ctx context.Context, localPath, tmdbPat
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if strings.TrimSpace(localPath) != "" {
-		d, ct, tag, nm, lErr := m.readLocalConditional(localPath, ifNoneMatch)
+	if lp := strings.TrimSpace(localPath); lp != "" {
+		var (
+			rawData []byte
+			ct, tag string
+			nm      bool
+			lErr    error
+		)
+		if isRemoteArtworkRef(lp) {
+			rawData, ct, tag, nm, lErr = m.FetchRemoteURLConditional(ctx, lp, size, ifNoneMatch)
+		} else {
+			rawData, ct, tag, nm, lErr = m.readLocalSizedConditional(ctx, lp, size, ifNoneMatch)
+		}
 		if lErr == nil {
-			return d, ct, tag, nm, nil
+			return rawData, ct, tag, nm, nil
 		}
 		if strings.TrimSpace(tmdbPath) == "" {
 			return nil, "", "", false, lErr
 		}
 	}
-	if strings.TrimSpace(tmdbPath) == "" {
+	tp := strings.TrimSpace(tmdbPath)
+	if tp == "" {
 		return nil, "", "", false, os.ErrNotExist
 	}
-	return m.fetchTMDBConditional(ctx, tmdbPath, size, ifNoneMatch)
+	if isRemoteArtworkRef(tp) {
+		return m.FetchRemoteURLConditional(ctx, tp, size, ifNoneMatch)
+	}
+	return m.fetchTMDBConditional(ctx, tp, size, ifNoneMatch)
 }
 
 func (m *ArtworkManager) isLocalPathAllowed(clean string) bool {
@@ -518,63 +678,85 @@ func (m *ArtworkManager) ReadLocal(localPath string) (data []byte, contentType s
 	return d, ct, tag, err
 }
 
-func (m *ArtworkManager) readLocalConditional(localPath, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+func (m *ArtworkManager) statValidatedLocalArtwork(localPath string) (clean, ext string, fi os.FileInfo, err error) {
 	p := strings.TrimSpace(localPath)
 	if p == "" {
-		return nil, "", "", false, os.ErrNotExist
+		return "", "", nil, os.ErrNotExist
 	}
 	// Reject explicit path traversal segments.
 	if hasPathTraversalSegment(p) {
-		return nil, "", "", false, fmt.Errorf("unsafe local artwork path: %q", localPath)
+		return "", "", nil, fmt.Errorf("unsafe local artwork path: %q", localPath)
 	}
-	clean := filepath.Clean(p)
-	ext := strings.ToLower(filepath.Ext(clean))
+	clean = filepath.Clean(p)
+	ext = strings.ToLower(filepath.Ext(clean))
 	if !isSupportedArtworkExt(ext) {
-		return nil, "", "", false, fmt.Errorf("unsupported artwork file extension: %s", ext)
+		return "", "", nil, fmt.Errorf("unsupported artwork file extension: %s", ext)
 	}
 
 	// Enforce symlink containment before opening local artwork.
 	if _, lErr := os.Lstat(clean); lErr != nil {
-		return nil, "", "", false, lErr
+		return "", "", nil, lErr
 	}
 	if !m.isLocalPathAllowed(clean) {
-		return nil, "", "", false, fmt.Errorf("forbidden local artwork path: %q", localPath)
+		return "", "", nil, fmt.Errorf("forbidden local artwork path: %q", localPath)
 	}
 
-	fi, err := os.Stat(clean)
+	fi, err = os.Stat(clean)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", "", nil, fmt.Errorf("artwork path is not a regular file: %s", clean)
+	}
+	if fi.Size() <= 0 {
+		return "", "", nil, errors.New("empty artwork file")
+	}
+	if fi.Size() > maxArtworkBytes {
+		return "", "", nil, fmt.Errorf("artwork file too large: %d bytes", fi.Size())
+	}
+	return clean, ext, fi, nil
+}
+
+func (m *ArtworkManager) readLocalConditional(localPath, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+	clean, ext, fi, err := m.statValidatedLocalArtwork(localPath)
 	if err != nil {
 		return nil, "", "", false, err
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, "", "", false, fmt.Errorf("artwork path is not a regular file: %s", clean)
-	}
-	if fi.Size() <= 0 {
-		return nil, "", "", false, errors.New("empty artwork file")
-	}
-	if fi.Size() > maxArtworkBytes {
-		return nil, "", "", false, fmt.Errorf("artwork file too large: %d bytes", fi.Size())
-	}
+	return readLocalValidatedConditional(clean, ext, fi, ifNoneMatch)
+}
 
+func (m *ArtworkManager) readLocalSizedConditional(ctx context.Context, localPath, size, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+	clean, ext, fi, err := m.statValidatedLocalArtwork(localPath)
+	if err != nil {
+		return nil, "", "", false, err
+	}
+	cleanSize := strings.ToLower(strings.TrimSpace(size))
+	targetWidth := artworkTargetWidth(cleanSize)
+	if targetWidth > 0 && fi.Size() >= m.thumbMinSourceBytes() && !strings.EqualFold(ext, ".webp") {
+		return m.serveCachedThumbnailConditional(
+			ctx,
+			clean,
+			ext,
+			clean,
+			fi.Size(),
+			fi.ModTime().UnixNano(),
+			computeLocalFileETag(fi),
+			cleanSize,
+			targetWidth,
+			ifNoneMatch,
+		)
+	}
+	return readLocalValidatedConditional(clean, ext, fi, ifNoneMatch)
+}
+
+func readLocalValidatedConditional(clean, ext string, fi os.FileInfo, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
 	etag = computeLocalFileETag(fi)
 	if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, etag) {
 		return nil, "", etag, true, nil
 	}
-
-	f, err := os.Open(clean)
+	data, err = readBoundedArtworkFile(clean)
 	if err != nil {
 		return nil, "", "", false, err
-	}
-	defer func() { _ = f.Close() }()
-
-	data, err = io.ReadAll(io.LimitReader(f, maxArtworkBytes+1))
-	if err != nil {
-		return nil, "", "", false, err
-	}
-	if len(data) == 0 {
-		return nil, "", "", false, errors.New("empty artwork file")
-	}
-	if len(data) > maxArtworkBytes {
-		return nil, "", "", false, fmt.Errorf("artwork file exceeds %d bytes", maxArtworkBytes)
 	}
 	contentType = detectArtworkContentType(ext, data)
 	return data, contentType, etag, false, nil
@@ -649,6 +831,241 @@ func (m *ArtworkManager) fetchTMDBConditional(ctx context.Context, tmdbPath, siz
 		return nil, "", res.etag, true, nil
 	}
 	return res.data, res.contentType, res.etag, false, nil
+}
+
+// FetchRemoteURLConditional downloads and caches an SSRF-allowlisted remote artwork URL
+// under <CacheDir>/remote/ via singleflight + LRU auto-prune, optionally serving a
+// pure-Go resized thumbnail when size is bounded and the source image is large.
+func (m *ArtworkManager) FetchRemoteURLConditional(ctx context.Context, rawURL, size, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw := stripRemoteArtworkPrefix(rawURL)
+	if !m.IsAllowedRemoteArtworkURL(raw) {
+		return nil, "", "", false, fmt.Errorf("disallowed remote artwork url")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return nil, "", "", false, fmt.Errorf("invalid remote artwork url: %w", err)
+	}
+
+	cleanSize := strings.ToLower(strings.TrimSpace(size))
+	if cleanSize != "" {
+		cleanSize, err = ValidateArtworkSize(cleanSize)
+		if err != nil {
+			return nil, "", "", false, err
+		}
+	}
+	targetWidth := artworkTargetWidth(cleanSize)
+
+	sum := sha256.Sum256([]byte(raw))
+	hashHex := hex.EncodeToString(sum[:])
+	urlExt := strings.ToLower(filepath.Ext(parsed.Path))
+	if !isSupportedArtworkExt(urlExt) {
+		urlExt = ""
+	}
+
+	if cacheFile, ext, cfi, ok := m.findCachedRemoteFile(hashHex, urlExt); ok {
+		touchCacheFileIfStale(cacheFile, cfi.ModTime())
+		rawTag := computeCachedRemoteETag(hashHex, cfi.Size())
+		if targetWidth > 0 && cfi.Size() >= m.thumbMinSourceBytes() && !strings.EqualFold(ext, ".webp") {
+			return m.serveCachedThumbnailConditional(
+				ctx,
+				cacheFile,
+				ext,
+				"remote:"+hashHex,
+				cfi.Size(),
+				0,
+				rawTag,
+				cleanSize,
+				targetWidth,
+				ifNoneMatch,
+			)
+		}
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, rawTag) {
+			return nil, "", rawTag, true, nil
+		}
+		if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+			return d, detectArtworkContentType(ext, d), computeCachedRemoteETag(hashHex, int64(len(d))), false, nil
+		}
+	}
+
+	sfKey := "remote:" + hashHex
+	res, err := m.sf.Do(ctx, sfKey, func(workCtx context.Context) (artworkResult, error) {
+		if cacheFile, ext, cfi, ok := m.findCachedRemoteFile(hashHex, urlExt); ok {
+			touchCacheFileIfStale(cacheFile, cfi.ModTime())
+			if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				return artworkResult{
+					data:        d,
+					contentType: detectArtworkContentType(ext, d),
+					etag:        computeCachedRemoteETag(hashHex, int64(len(d))),
+				}, nil
+			}
+		}
+
+		d, ct, fErr := m.downloadImage(workCtx, raw, urlExt)
+		if fErr != nil {
+			return artworkResult{}, fErr
+		}
+		ext := canonicalArtworkExt(ct, d, urlExt)
+		cacheFile := filepath.Join(m.CacheDir(), "remote", hashHex+ext)
+		if wErr := writeFileAtomically(cacheFile, d); wErr == nil {
+			newTotal := m.cacheBytes.Add(int64(len(d)))
+			if capBytes := m.configuredMaxBytes(); capBytes > 0 && (!m.cacheBytesReady.Load() || newTotal > capBytes) {
+				m.scheduleAutoPrune(capBytes)
+			}
+		}
+		return artworkResult{
+			data:        d,
+			contentType: ct,
+			etag:        computeCachedRemoteETag(hashHex, int64(len(d))),
+		}, nil
+	})
+	if err != nil {
+		return nil, "", "", false, err
+	}
+
+	if targetWidth > 0 && int64(len(res.data)) >= m.thumbMinSourceBytes() {
+		if cacheFile, ext, cfi, ok := m.findCachedRemoteFile(hashHex, urlExt); ok && !strings.EqualFold(ext, ".webp") {
+			return m.serveCachedThumbnailConditional(
+				ctx,
+				cacheFile,
+				ext,
+				"remote:"+hashHex,
+				cfi.Size(),
+				0,
+				res.etag,
+				cleanSize,
+				targetWidth,
+				ifNoneMatch,
+			)
+		}
+		if resizedData, resizedCT, _, resized := resizeArtworkImage(res.data, targetWidth); resized && len(resizedData) > 0 {
+			_, thumbHash := m.thumbCacheBasePath("remote:"+hashHex, int64(len(res.data)), 0, cleanSize)
+			thumbTag := computeCachedThumbETag(thumbHash, int64(len(resizedData)))
+			if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, thumbTag) {
+				return nil, "", thumbTag, true, nil
+			}
+			return resizedData, resizedCT, thumbTag, false, nil
+		}
+	}
+
+	if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, res.etag) {
+		return nil, "", res.etag, true, nil
+	}
+	return res.data, res.contentType, res.etag, false, nil
+}
+
+func (m *ArtworkManager) findCachedRemoteFile(hashHex, preferredExt string) (path, ext string, fi os.FileInfo, ok bool) {
+	dir := filepath.Join(m.CacheDir(), "remote")
+	check := func(candidateExt string) (string, string, os.FileInfo, bool) {
+		p := filepath.Join(dir, hashHex+candidateExt)
+		cfi, err := os.Stat(p)
+		if err == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
+			return p, candidateExt, cfi, true
+		}
+		return "", "", nil, false
+	}
+	if isSupportedArtworkExt(preferredExt) {
+		if p, e, cfi, found := check(preferredExt); found {
+			return p, e, cfi, true
+		}
+	}
+	for _, candidateExt := range supportedArtworkExts {
+		if candidateExt == preferredExt {
+			continue
+		}
+		if p, e, cfi, found := check(candidateExt); found {
+			return p, e, cfi, true
+		}
+	}
+	return "", "", nil, false
+}
+
+// WriteSidecarFromRef fetches remote artwork (tmdb:, url:, or http(s)://) and atomically writes
+// a Kodi/Emby-compatible local sidecar file (<targetDir>/<baseName>.<ext>).
+// When overwrite is false, any existing non-empty sidecar for baseName is preserved untouched.
+func (m *ArtworkManager) WriteSidecarFromRef(ctx context.Context, targetDir, baseName, ref, fetchSize string, overwrite bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dir := strings.TrimSpace(targetDir)
+	if dir == "" || hasPathTraversalSegment(dir) {
+		return "", fmt.Errorf("invalid sidecar target directory: %q", targetDir)
+	}
+	cleanDir := filepath.Clean(dir)
+	if fi, err := os.Stat(cleanDir); err == nil && !fi.IsDir() {
+		return "", fmt.Errorf("sidecar target path is not a directory: %q", targetDir)
+	}
+
+	name := strings.TrimSpace(baseName)
+	if name == "" || name == "." || name == ".." ||
+		strings.ContainsAny(name, "/\\\x00") || strings.Contains(name, "..") {
+		return "", fmt.Errorf("invalid sidecar base name: %q", baseName)
+	}
+
+	if !overwrite {
+		for _, ext := range supportedArtworkExts {
+			cand := filepath.Join(cleanDir, name+ext)
+			if fi, err := os.Stat(cand); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+				return cand, nil
+			}
+		}
+	}
+
+	rawRef := strings.TrimSpace(ref)
+	if rawRef == "" {
+		return "", errors.New("empty artwork reference")
+	}
+
+	size := strings.TrimSpace(fetchSize)
+	if size == "" {
+		if strings.Contains(strings.ToLower(name), "logo") {
+			size = "original"
+		} else {
+			size = "w780"
+		}
+	}
+
+	var (
+		data []byte
+		ct   string
+		err  error
+	)
+	lowerRef := strings.ToLower(rawRef)
+	switch {
+	case strings.HasPrefix(lowerRef, "tmdb:"):
+		data, ct, _, err = m.FetchTMDB(ctx, rawRef[len("tmdb:"):], size)
+	case strings.HasPrefix(lowerRef, "url:") || strings.HasPrefix(lowerRef, "http://") || strings.HasPrefix(lowerRef, "https://"):
+		data, ct, _, _, err = m.FetchRemoteURLConditional(ctx, rawRef, size, "")
+	default:
+		return "", fmt.Errorf("sidecar artwork ref must be remote (tmdb: or url:): %q", ref)
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(data) == 0 {
+		return "", errors.New("empty remote artwork payload")
+	}
+
+	ext := canonicalArtworkExt(ct, data, "")
+	finalPath := filepath.Join(cleanDir, name+ext)
+	if err := writeFileAtomically(finalPath, data); err != nil {
+		return "", err
+	}
+
+	if overwrite {
+		for _, otherExt := range supportedArtworkExts {
+			if otherExt == ext {
+				continue
+			}
+			oldPath := filepath.Join(cleanDir, name+otherExt)
+			if fi, sErr := os.Lstat(oldPath); sErr == nil && fi.Mode().IsRegular() {
+				_ = os.Remove(oldPath)
+			}
+		}
+	}
+	return finalPath, nil
 }
 
 // VideoThumbnailExtractor extracts a single JPEG frame from cleanPath at seekSec (seconds),
@@ -922,10 +1339,19 @@ func (m *ArtworkManager) downloadImage(ctx context.Context, targetURL, ext strin
 	if err != nil {
 		return nil, "", err
 	}
+	host := normalizeHostname(req.URL.Host)
 	req.Header.Set("Accept", "image/*")
-	req.Header.Set("User-Agent", "VelaBox-Artwork/1.0")
+	switch {
+	case host == "doubanio.com" || matchDomainSuffix(host, ".doubanio.com"):
+		req.Header.Set("Referer", doubanArtworkReferer)
+		req.Header.Set("User-Agent", defaultBrowserArtworkUA)
+	case host == "bgm.tv" || matchDomainSuffix(host, ".bgm.tv"):
+		req.Header.Set("User-Agent", defaultBangumiArtworkUA)
+	default:
+		req.Header.Set("User-Agent", defaultBrowserArtworkUA)
+	}
 
-	resp, err := m.httpClient().Do(req)
+	resp, err := m.httpClientForHost(host).Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -933,7 +1359,7 @@ func (m *ArtworkManager) downloadImage(ctx context.Context, targetURL, ext strin
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, "", fmt.Errorf("tmdb artwork http %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("artwork http %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArtworkBytes+1))
 	if err != nil {
@@ -943,7 +1369,7 @@ func (m *ArtworkManager) downloadImage(ctx context.Context, targetURL, ext strin
 		return nil, "", errors.New("empty artwork response")
 	}
 	if len(data) > maxArtworkBytes {
-		return nil, "", fmt.Errorf("tmdb artwork exceeds %d bytes", maxArtworkBytes)
+		return nil, "", fmt.Errorf("artwork exceeds %d bytes", maxArtworkBytes)
 	}
 
 	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
@@ -956,43 +1382,133 @@ func (m *ArtworkManager) downloadImage(ctx context.Context, targetURL, ext strin
 	return data, ct, nil
 }
 
+func normalizeHostname(rawHost string) string {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return ""
+	}
+	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+		h = hostOnly
+	}
+	h = strings.Trim(h, "[]")
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+}
+
 func (m *ArtworkManager) httpClient() *http.Client {
+	return m.httpClientForHost("")
+}
+
+func (m *ArtworkManager) httpClientForHost(host string) *http.Client {
 	if m.customClient != nil {
 		return m.customClient
 	}
-	var proxyStr string
-	timeoutSec := 15
+
+	var (
+		tmdbProxy     string
+		tmdbTimeout   = 15
+		doubanProxy   string
+		doubanTimeout = 15
+		bgmProxy      string
+		bgmTimeout    = 15
+		fanartProxy   string
+		fanartTimeout = 15
+	)
 	if m.cfgMgr != nil {
-		tmdb := m.cfgMgr.ReadOnly().TMDB
-		proxyStr = strings.TrimSpace(tmdb.Proxy)
-		if tmdb.TimeoutSeconds > 0 {
-			timeoutSec = tmdb.TimeoutSeconds
+		cfg := m.cfgMgr.ReadOnly()
+		tmdbProxy = strings.TrimSpace(cfg.TMDB.Proxy)
+		if cfg.TMDB.TimeoutSeconds > 0 {
+			tmdbTimeout = cfg.TMDB.TimeoutSeconds
+		}
+		doubanProxy = strings.TrimSpace(cfg.Douban.Proxy)
+		bgmProxy = strings.TrimSpace(cfg.Bangumi.Proxy)
+		if cfg.Bangumi.TimeoutSeconds > 0 {
+			bgmTimeout = cfg.Bangumi.TimeoutSeconds
+		}
+		fanartProxy = strings.TrimSpace(cfg.Fanart.Proxy)
+		if fanartProxy == "" {
+			fanartProxy = tmdbProxy
+		}
+		if cfg.Fanart.TimeoutSeconds > 0 {
+			fanartTimeout = cfg.Fanart.TimeoutSeconds
 		}
 	}
+
+	h := normalizeHostname(host)
+	proxyStr := tmdbProxy
+	timeoutSec := tmdbTimeout
+	switch {
+	case h == "doubanio.com" || matchDomainSuffix(h, ".doubanio.com"):
+		proxyStr = doubanProxy
+		timeoutSec = doubanTimeout
+	case h == "bgm.tv" || matchDomainSuffix(h, ".bgm.tv"):
+		proxyStr = bgmProxy
+		timeoutSec = bgmTimeout
+	case h == "assets.fanart.tv" || h == "fanart.tv" || matchDomainSuffix(h, ".fanart.tv"):
+		proxyStr = fanartProxy
+		timeoutSec = fanartTimeout
+	}
+
+	tmdbKey := tmdbProxy + "|" + strconv.Itoa(tmdbTimeout)
+	doubanKey := doubanProxy + "|" + strconv.Itoa(doubanTimeout)
+	bgmKey := bgmProxy + "|" + strconv.Itoa(bgmTimeout)
+	fanartKey := fanartProxy + "|" + strconv.Itoa(fanartTimeout)
+	configSig := tmdbKey + ";" + doubanKey + ";" + bgmKey + ";" + fanartKey
+	key := proxyStr + "|" + strconv.Itoa(timeoutSec)
 
 	m.clientMu.Lock()
 	defer m.clientMu.Unlock()
-	if m.cachedClient != nil && m.cachedProxy == proxyStr && m.cachedTimeout == timeoutSec {
-		return m.cachedClient
+
+	if m.proxyClients == nil {
+		m.proxyClients = make(map[string]*http.Client)
 	}
-	if m.cachedClient != nil {
-		m.cachedClient.CloseIdleConnections()
+	if m.proxyConfigSig != configSig {
+		activeKeys := map[string]bool{
+			tmdbKey:   true,
+			doubanKey: true,
+			bgmKey:    true,
+			fanartKey: true,
+		}
+		for k, cl := range m.proxyClients {
+			if !activeKeys[k] {
+				cl.CloseIdleConnections()
+				delete(m.proxyClients, k)
+			}
+		}
+		m.proxyConfigSig = configSig
+	}
+
+	if cl, ok := m.proxyClients[key]; ok {
+		return cl
 	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 32
+	tr.MaxIdleConnsPerHost = 8
+	tr.IdleConnTimeout = 90 * time.Second
 	if proxyStr != "" {
-		if u, err := url.Parse(proxyStr); err == nil && u.Scheme != "" && u.Host != "" {
-			tr.Proxy = http.ProxyURL(u)
-		}
+		_ = netutil.ApplyProxyToTransport(tr, proxyStr)
 	}
-	client := &http.Client{
+	cl := &http.Client{
 		Transport: tr,
 		Timeout:   time.Duration(timeoutSec) * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if req.URL == nil {
+				return errors.New("redirect missing url")
+			}
+			if m.IsAllowedRemoteArtworkURL(req.URL.String()) {
+				return nil
+			}
+			if len(via) > 0 && via[0].URL != nil && strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return nil
+			}
+			return fmt.Errorf("redirect to disallowed artwork host %q", req.URL.Hostname())
+		},
 	}
-	m.cachedClient = client
-	m.cachedProxy = proxyStr
-	m.cachedTimeout = timeoutSec
-	return client
+	m.proxyClients[key] = cl
+	return cl
 }
 
 type cachedArtworkEntry struct {
@@ -1113,7 +1629,23 @@ func hasPathTraversalSegment(p string) bool {
 	return false
 }
 
+func detectMagicImageContentType(data []byte) string {
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+		return "image/png"
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	return ""
+}
+
 func detectArtworkContentType(ext string, data []byte) string {
+	if magic := detectMagicImageContentType(data); magic != "" {
+		return magic
+	}
 	switch strings.ToLower(ext) {
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
@@ -1128,6 +1660,40 @@ func detectArtworkContentType(ext string, data []byte) string {
 	return "application/octet-stream"
 }
 
+func canonicalArtworkExt(contentType string, data []byte, fallbackExt string) string {
+	if magic := detectMagicImageContentType(data); magic != "" {
+		switch magic {
+		case "image/png":
+			return ".png"
+		case "image/webp":
+			return ".webp"
+		case "image/jpeg":
+			return ".jpg"
+		}
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if idx := strings.IndexByte(ct, ';'); idx >= 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	switch ct {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	}
+	switch strings.ToLower(strings.TrimSpace(fallbackExt)) {
+	case ".png":
+		return ".png"
+	case ".webp":
+		return ".webp"
+	case ".jpg", ".jpeg":
+		return ".jpg"
+	}
+	return ".jpg"
+}
+
 func computeLocalFileETag(fi os.FileInfo) string {
 	return fmt.Sprintf("\"loc-%x-%x\"", fi.Size(), fi.ModTime().UnixNano())
 }
@@ -1138,6 +1704,14 @@ func computeCachedTMDBETag(keyHash string, fileSize int64) string {
 		prefix = prefix[:24]
 	}
 	return fmt.Sprintf("\"tmdb-%s-%x\"", prefix, fileSize)
+}
+
+func computeCachedRemoteETag(keyHash string, fileSize int64) string {
+	prefix := keyHash
+	if len(prefix) > 24 {
+		prefix = prefix[:24]
+	}
+	return fmt.Sprintf("\"rem-%s-%x\"", prefix, fileSize)
 }
 
 func writeFileAtomically(path string, data []byte) error {
