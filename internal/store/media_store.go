@@ -73,6 +73,15 @@ type MediaArtworkRefs struct {
 	SeriesBackdrop string
 }
 
+// MediaArtworkSourceFile identifies the primary playable video file used to generate
+// on-demand video-frame thumbnails when local or TMDB artwork is unavailable.
+type MediaArtworkSourceFile struct {
+	Path       string
+	Size       int64
+	Mtime      int64
+	DurationMS int64
+}
+
 // MediaFileScanEntry is a lightweight index entry used by library scanning without decoding JSON streams/chapters.
 type MediaFileScanEntry struct {
 	ID       string
@@ -748,6 +757,44 @@ func (s *Store) GetMediaArtworkRefs(itemID string) (*MediaArtworkRefs, error) {
 		return nil, err
 	}
 	return &refs, nil
+}
+
+// GetMediaArtworkSourceFile locates the primary non-missing video file for itemID so
+// on-demand thumbnail extraction can serve a video frame when artwork is missing.
+// For series and seasons it resolves the first playable episode file in display order.
+func (s *Store) GetMediaArtworkSourceFile(itemID, itemType string) (*MediaArtworkSourceFile, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, sql.ErrNoRows
+	}
+	var src MediaArtworkSourceFile
+	var err error
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "series":
+		err = s.readDB.QueryRow(`SELECT f.path, f.size, f.mtime, f.duration_ms
+			FROM media_items e
+			JOIN media_files f ON f.item_id = e.id AND f.missing = 0
+			WHERE e.series_id = ? AND e.item_type = 'episode'
+			ORDER BY CASE WHEN e.season_number > 0 THEN 0 ELSE 1 END, e.season_number ASC, e.episode_number ASC, f.size DESC
+			LIMIT 1`, itemID).Scan(&src.Path, &src.Size, &src.Mtime, &src.DurationMS)
+	case "season":
+		err = s.readDB.QueryRow(`SELECT f.path, f.size, f.mtime, f.duration_ms
+			FROM media_items e
+			JOIN media_files f ON f.item_id = e.id AND f.missing = 0
+			WHERE e.parent_id = ? AND e.item_type = 'episode'
+			ORDER BY e.episode_number ASC, f.size DESC
+			LIMIT 1`, itemID).Scan(&src.Path, &src.Size, &src.Mtime, &src.DurationMS)
+	default:
+		err = s.readDB.QueryRow(`SELECT f.path, f.size, f.mtime, f.duration_ms
+			FROM media_files f
+			WHERE f.item_id = ? AND f.missing = 0
+			ORDER BY f.size DESC
+			LIMIT 1`, itemID).Scan(&src.Path, &src.Size, &src.Mtime, &src.DurationMS)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &src, nil
 }
 
 // FindMediaItemByTMDB looks up a media item by itemType and TMDB ID. Returns sql.ErrNoRows if not found.

@@ -2380,6 +2380,7 @@
       width: 100%;
       height: 100%;
       object-fit: cover;
+      object-position: center 25%;
       display: block;
     }
     .vc-wide-body {
@@ -2750,7 +2751,7 @@
       overflow: hidden;
       background: linear-gradient(135deg, color-mix(in srgb, var(--rp-iris) 65%, #101820), color-mix(in srgb, var(--rp-accent) 68%, #101820));
     }
-    .vc-ep-still img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; display: block; }
+    .vc-ep-still img { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; object-position: center 25%; display: block; }
 
     /* Integrated Theatre Web Player Modal (Scoped Dark Tokens for Light & Dark Mode) */
     .vc-player-underlay {
@@ -3157,7 +3158,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.3.4</span>
+            <span id="version-badge">v1.3.5</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -3896,7 +3897,7 @@
               </div>
               <div class="vc-connect-url-row">
                 <input type="text" id="cinema-webdav-url" readonly />
-                <button class="rp-btn sm accent" id="cinema-velaplay-import-btn" onclick="openVelaPlayImportServer()" title="一键将 VelaBox WebDAV 与追更联动地址导入本机 VelaPlay">一键导入 VelaPlay</button>
+                <button class="rp-btn sm accent" id="cinema-velaplay-import-btn" onclick="openVelaPlayImportServer()" title="一键将 VelaBox 原生媒体服务器与追更联动导入本机 VelaPlay">一键导入 VelaPlay</button>
                 <button class="rp-btn sm" onclick="copyCinemaWebDAVUrl()">复制 WebDAV 地址</button>
               </div>
               <span class="rp-label" id="cinema-webdav-hint">只读安全挂载全部已索引媒体库根目录，支持原盘直连、杜比视界与全景声无损透传。</span>
@@ -3904,7 +3905,7 @@
                 <div class="vc-guide-card">
                   <div class="rp-cluster"><span class="rp-tag accent">VelaCloud 原生</span><strong>VelaPlay / Infuse / VidHub</strong></div>
                   <ol>
-                    <li>点击上方 <strong>一键导入 VelaPlay</strong>，自动写入 WebDAV 媒体库与 VelaBox 追更联动地址。</li>
+                    <li>点击上方 <strong>一键导入 VelaPlay</strong>，自动添加 <strong>VelaBox 原生媒体服务器</strong>（无需 WebDAV）并绑定追更联动。</li>
                     <li>在任意影片或分集详情页点击 <strong>VelaPlay</strong>，一键原盘硬解并自动同步观看进度与连续剧队列。</li>
                     <li>Infuse / VidHub 亦可在新增来源选择 WebDAV，路径填 <code class="rp-mono">/webdav</code>。</li>
                   </ol>
@@ -4345,7 +4346,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.4</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.3.5</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5066,6 +5067,7 @@
       cinemaSearchTimer: null,
       cinemaHubDirty: false,
       cinemaArtNonce: {},
+      cinemaClientThumbs: {},
       cinemaDetail: null,
       cinemaDetailVersionIdx: 0,
       cinemaDetailSeason: 1,
@@ -5824,7 +5826,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.3.4';
+        const ver = h.version || 'v1.3.5';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -10713,7 +10715,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.3.4';
+      const curVer = snap.current_version || 'v1.3.5';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -11480,6 +11482,164 @@
       const qs = p.toString();
       return `/api/v1/media/artwork/${encodeURIComponent(itemId)}/${encodeURIComponent(kind || 'poster')}${qs ? '?' + qs : ''}`;
     }
+    const cinemaThumbQueue = [];
+    const cinemaThumbWaiters = Object.create(null);
+    let cinemaThumbDraining = false;
+
+    function cinemaPrimaryFileId(item) {
+      if (!item || typeof item !== 'object') return '';
+      if (item.watch_state && item.watch_state.file_id) return String(item.watch_state.file_id);
+      if (Array.isArray(item.files) && item.files.length > 0 && item.files[0] && item.files[0].id) {
+        return String(item.files[0].id);
+      }
+      return '';
+    }
+    function findCinemaImgFallback(img) {
+      const prev = img && img.previousElementSibling;
+      if (prev && prev.classList && prev.classList.contains('vc-poster-fallback')) {
+        return prev;
+      }
+      return null;
+    }
+    function handleCinemaImgLoad(img) {
+      if (!img) return;
+      img.style.display = '';
+      const fb = findCinemaImgFallback(img);
+      if (fb) fb.style.display = 'none';
+    }
+    function handleCinemaImgError(img) {
+      if (!img) return;
+      img.style.display = 'none';
+      const fb = findCinemaImgFallback(img);
+      if (fb) fb.style.display = '';
+      const ds = img.dataset || {};
+      const fileId = String(ds.fileId || '').trim();
+      if (!fileId || ds.clientThumb === '1') return;
+      enqueueCinemaClientThumb(img, fileId);
+    }
+    function cacheCinemaClientThumb(fileId, val) {
+      if (!state.cinemaClientThumbs) state.cinemaClientThumbs = {};
+      const keys = Object.keys(state.cinemaClientThumbs);
+      if (keys.length >= 200) {
+        delete state.cinemaClientThumbs[keys[0]];
+      }
+      state.cinemaClientThumbs[fileId] = val;
+    }
+    function enqueueCinemaClientThumb(img, fileId) {
+      if (!fileId) return;
+      const cache = state.cinemaClientThumbs || {};
+      if (Object.prototype.hasOwnProperty.call(cache, fileId)) {
+        const cached = cache[fileId];
+        if (cached && img && img.isConnected !== false) {
+          if (img.dataset) img.dataset.clientThumb = '1';
+          img.src = cached;
+          handleCinemaImgLoad(img);
+        }
+        return;
+      }
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      if (!cinemaThumbWaiters[fileId]) {
+        cinemaThumbWaiters[fileId] = [img];
+        cinemaThumbQueue.push(fileId);
+      } else {
+        cinemaThumbWaiters[fileId].push(img);
+      }
+      if (!cinemaThumbDraining) drainCinemaClientThumbQueue();
+    }
+    async function drainCinemaClientThumbQueue() {
+      if (cinemaThumbDraining) return;
+      cinemaThumbDraining = true;
+      try {
+        while (cinemaThumbQueue.length > 0) {
+          const fileId = cinemaThumbQueue.shift();
+          const waiters = cinemaThumbWaiters[fileId] || [];
+          delete cinemaThumbWaiters[fileId];
+          const liveWaiters = waiters.filter(el => el && el.isConnected !== false);
+          if (liveWaiters.length === 0) continue;
+          const dataUrl = await captureCinemaVideoFrame(fileId);
+          cacheCinemaClientThumb(fileId, dataUrl);
+          if (dataUrl) {
+            for (const el of liveWaiters) {
+              if (el && el.isConnected !== false) {
+                if (el.dataset) el.dataset.clientThumb = '1';
+                el.src = dataUrl;
+                handleCinemaImgLoad(el);
+              }
+            }
+          }
+        }
+      } finally {
+        cinemaThumbDraining = false;
+      }
+    }
+    function captureCinemaVideoFrame(fileId) {
+      return new Promise(resolve => {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+          resolve(null);
+          return;
+        }
+        const v = document.createElement('video');
+        if (!v || typeof v.addEventListener !== 'function') {
+          resolve(null);
+          return;
+        }
+        let settled = false;
+        let timer = null;
+        const finish = val => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          try {
+            v.pause();
+            v.removeAttribute('src');
+            v.load();
+          } catch (_) {}
+          resolve(val);
+        };
+        timer = setTimeout(() => finish(null), 6000);
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = 'metadata';
+        v.addEventListener('error', () => finish(null), { once: true });
+        v.addEventListener('loadedmetadata', () => {
+          const dur = Number(v.duration);
+          let target = 1;
+          if (Number.isFinite(dur) && dur > 0) {
+            if (dur <= 2) target = 0.1;
+            else if (dur <= 15) target = dur * 0.25;
+            else target = Math.min(Math.max(dur * 0.1, 3), 30);
+          }
+          try {
+            v.currentTime = target;
+          } catch (_) {
+            finish(null);
+          }
+        }, { once: true });
+        v.addEventListener('seeked', () => {
+          try {
+            const vw = Number(v.videoWidth || 0);
+            const vh = Number(v.videoHeight || 0);
+            if (vw <= 0 || vh <= 0) return finish(null);
+            const maxDim = 480;
+            const scale = Math.min(1, maxDim / Math.max(vw, vh));
+            const cw = Math.max(2, Math.round(vw * scale));
+            const ch = Math.max(2, Math.round(vh * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            const ctx2d = canvas.getContext && canvas.getContext('2d');
+            if (!ctx2d) return finish(null);
+            ctx2d.drawImage(v, 0, 0, cw, ch);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            finish(dataUrl && dataUrl.startsWith('data:image/') ? dataUrl : null);
+          } catch (_) {
+            finish(null);
+          }
+        }, { once: true });
+        const qs = state.apiKey ? `?apikey=${encodeURIComponent(state.apiKey)}` : '';
+        v.src = `/api/v1/media/stream/${encodeURIComponent(fileId)}${qs}`;
+      });
+    }
     function formatCinemaEpisodeTag(season, episode) {
       const ep = Number(episode || 0);
       if (season !== null && season !== undefined && season !== '' && ep > 0) {
@@ -11869,10 +12029,11 @@
         ? `${epTag ? epTag + ' · ' : ''}${remMin > 0 ? `剩余 ${remMin} 分钟` : `${pct}%`}`
         : `${epTag ? epTag + ' · ' : ''}${item.title || '下一集'}`;
       const [palA, palB] = posterPaletteFor(headline);
+      const fileId = cinemaPrimaryFileId(item);
       return `<div class="vc-wide-card" onclick="openCinemaPlayer('${esc(item.id)}')">
         <div class="vc-wide-thumb" style="background:linear-gradient(135deg,${palA},${palB});">
           <div class="vc-poster-fallback" style="padding:14px 12px;font-size:13px;"><span class="vc-poster-fallback-text">${esc(headline || '未命名')}${epTag ? ' · ' + esc(epTag) : ''}</span></div>
-          <img src="${esc(imgUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />
+          <img src="${esc(imgUrl)}" alt="" loading="lazy" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
           <div class="vc-badge-tl">
             ${epTag ? `<span class="vc-badge-pill uhd">${esc(epTag)}</span>` : ''}
             ${item.resolution ? `<span class="vc-badge-pill">${esc(item.resolution)}</span>` : ''}
@@ -11899,10 +12060,11 @@
       if (item.item_type === 'series' && item.episode_count > 0) subParts.push(`${item.episode_count} 集`);
       else subParts.push(cinemaItemTypeLabel(item.item_type));
       const [palA, palB] = posterPaletteFor(item.title);
+      const fileId = cinemaPrimaryFileId(item);
       return `<div class="vc-poster-card" onclick="openCinemaDetail('${esc(item.id)}')">
         <div class="vc-poster-art" style="background:linear-gradient(155deg,${palA},${palB});">
           <div class="vc-poster-fallback"><span class="vc-poster-fallback-text">${esc(item.title || '未命名')}</span></div>
-          <img src="${esc(posterUrl)}" alt="${esc(item.title)}" loading="lazy" onerror="this.style.display='none'" />
+          <img src="${esc(posterUrl)}" alt="${esc(item.title)}" loading="lazy" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
           <div class="vc-badge-tl">
             ${item.resolution ? `<span class="vc-badge-pill ${resCls}">${esc(item.resolution)}</span>` : ''}
             ${item.hdr_type ? `<span class="vc-badge-pill hdr">${esc(item.hdr_type)}</span>` : ''}
@@ -12245,34 +12407,35 @@
     }
 
     function buildVelaPlayImportServerURL() {
-      const origin = (typeof location !== 'undefined' && location.origin) ? location.origin : '';
-      const caps = state.cinemaCapabilities || {};
-      const davPath = caps.webdav_path || '/webdav/';
-      const davUrl = document.getElementById('cinema-webdav-url')?.value || (origin + davPath);
-      if (!davUrl) return '';
-      const params = [
-        'type=webdav',
-        'name=' + encodeURIComponent('VelaBox'),
-        'address=' + encodeURIComponent(davUrl)
-      ];
-      const user = String(caps.webdav_username || '').trim();
-      if (user) {
-        params.push('username=' + encodeURIComponent(user));
+      let baseUrl = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : '';
+      if (!baseUrl) {
+        const davUrl = String(document.getElementById('cinema-webdav-url')?.value || '').trim();
+        if (davUrl) {
+          try { baseUrl = new URL(davUrl).origin; } catch (_) { baseUrl = davUrl.replace(/\/webdav\/?$/i, ''); }
+        }
       }
-      if (origin) {
-        params.push('velabox=' + encodeURIComponent(origin));
+      if (!baseUrl) return '';
+      const params = [
+        'type=velabox',
+        'name=' + encodeURIComponent('VelaBox'),
+        'address=' + encodeURIComponent(baseUrl),
+        'velabox=' + encodeURIComponent(baseUrl)
+      ];
+      const profileId = String(state.cinemaProfileId || '').trim();
+      if (profileId && profileId !== 'default') {
+        params.push('username=' + encodeURIComponent(profileId));
       }
       return 'velaplay://importserver?' + params.join('&');
     }
 
     function openVelaPlayImportServer() {
       const deepLink = buildVelaPlayImportServerURL();
-      if (!deepLink) return toast('请先配置 VelaBox WebDAV 地址', 'warn');
+      if (!deepLink) return toast('请先确认当前 VelaBox 访问地址', 'warn');
       try {
         if (typeof location !== 'undefined') {
           location.href = deepLink;
         }
-        toast('正在调用 VelaPlay 导入 VelaBox 媒体库与联动配置...');
+        toast('正在调用 VelaPlay 添加 VelaBox 媒体服务器...');
       } catch (e) {
         reportErr('拉起 VelaPlay 失败', e);
       }
@@ -12484,6 +12647,7 @@
       const backdropUrl = cinemaArtworkUrl(item.id, 'backdrop', 'w1280');
       const posterUrl = cinemaArtworkUrl(item.id, 'poster', 'w500');
       const [detPalA, detPalB] = posterPaletteFor(item.title);
+      const detailFileId = selFile && selFile.id ? String(selFile.id) : cinemaPrimaryFileId(item);
 
       const parts = [];
       // 0. Back to Series button when viewing an episode
@@ -12497,11 +12661,11 @@
 
       // 1. Hero Banner
       parts.push(`<div class="vc-detail-banner">
-        <img class="vc-detail-banner-bg" src="${esc(backdropUrl)}" alt="" onerror="this.style.display='none'" />
+        <img class="vc-detail-banner-bg" src="${esc(backdropUrl)}" alt="" ${detailFileId ? `data-file-id="${esc(detailFileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
         <div class="vc-detail-banner-grid">
           <div class="vc-detail-poster" style="background:linear-gradient(155deg,${detPalA},${detPalB});">
             <div class="vc-poster-fallback" style="padding:14px 10px;font-size:13px;"><span class="vc-poster-fallback-text">${esc(item.title || '未命名')}</span></div>
-            <img src="${esc(posterUrl)}" alt="${esc(item.title)}" onerror="this.style.display='none'" />
+            <img src="${esc(posterUrl)}" alt="${esc(item.title)}" ${detailFileId ? `data-file-id="${esc(detailFileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;min-width:0;">
             <div>
@@ -12611,11 +12775,12 @@
           const code = formatCinemaEpisodeTag(ep.season_number, ep.episode_number);
           const stillUrl = cinemaArtworkUrl(ep.id, 'still', 'w500');
           const [epPalA, epPalB] = posterPaletteFor(ep.title || code || item.title);
+          const epFileId = cinemaPrimaryFileId(ep);
           return `<div class="vc-ep-card">
             <div class="vc-ep-top">
               <div class="vc-ep-still" style="background:linear-gradient(135deg,${epPalA},${epPalB});">
                 <div class="vc-poster-fallback" style="padding:6px;font-size:11px;"><span class="vc-poster-fallback-text">${esc(code || 'EP')}</span></div>
-                <img src="${esc(stillUrl)}" alt="" loading="lazy" onerror="this.style.display='none'" />
+                <img src="${esc(stillUrl)}" alt="" loading="lazy" ${epFileId ? `data-file-id="${esc(epFileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
                 ${epct > 0 ? `<div class="vc-prog-bar"><div class="vc-prog-fill" style="width:${epct}%;"></div></div>` : ''}
               </div>
               <div style="min-width:0;">

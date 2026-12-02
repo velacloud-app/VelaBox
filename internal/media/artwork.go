@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"velabox/internal/config"
+	"velabox/internal/transcode"
 )
 
 const (
@@ -27,6 +28,9 @@ const (
 	maxArtworkBytes          = 16 * 1024 * 1024 // 16 MiB safety cap
 	defaultAutoPruneCooldown = 60 * time.Second
 	artworkTouchMinAge       = time.Hour
+	defaultVideoThumbMaxDim  = 960
+	defaultThumbFailTTL      = 5 * time.Minute
+	maxThumbFailEntries      = 2048
 )
 
 var (
@@ -324,6 +328,10 @@ type ArtworkManager struct {
 	lastAutoPruneUnix atomic.Int64
 	autoPruneCooldown time.Duration
 	pruneWG           sync.WaitGroup
+
+	thumbFailMu  sync.Mutex
+	thumbFailAt  map[string]time.Time
+	thumbFailTTL time.Duration
 }
 
 // NewArtworkManager constructs an ArtworkManager backed by cfgMgr and an optional custom http.Client.
@@ -333,6 +341,7 @@ func NewArtworkManager(cfgMgr *config.Manager, httpClient *http.Client) *Artwork
 		customClient:      httpClient,
 		imageBaseURL:      defaultTMDBImageBase,
 		autoPruneCooldown: defaultAutoPruneCooldown,
+		thumbFailTTL:      defaultThumbFailTTL,
 	}
 }
 
@@ -640,6 +649,222 @@ func (m *ArtworkManager) fetchTMDBConditional(ctx context.Context, tmdbPath, siz
 		return nil, "", res.etag, true, nil
 	}
 	return res.data, res.contentType, res.etag, false, nil
+}
+
+// VideoThumbnailExtractor extracts a single JPEG frame from cleanPath at seekSec (seconds),
+// scaling the longer dimension to at most maxDim pixels.
+type VideoThumbnailExtractor func(ctx context.Context, cleanPath string, seekSec float64, maxDim int) ([]byte, error)
+
+// ResolveVideoThumbnailWithETag resolves an on-demand video-frame JPEG thumbnail for videoPath
+// from the bounded LRU artwork disk cache, generating it via singleflight + extract on cache miss.
+func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
+	ctx context.Context,
+	videoPath string,
+	fileSize, fileMtime, durationMS int64,
+	ifNoneMatch string,
+	extract VideoThumbnailExtractor,
+) (data []byte, contentType string, etag string, notModified bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	p := strings.TrimSpace(videoPath)
+	if p == "" {
+		return nil, "", "", false, os.ErrNotExist
+	}
+	if hasPathTraversalSegment(p) {
+		return nil, "", "", false, fmt.Errorf("unsafe video thumbnail path: %q", videoPath)
+	}
+	clean := filepath.Clean(p)
+	if _, lErr := os.Lstat(clean); lErr != nil {
+		return nil, "", "", false, lErr
+	}
+	if !m.isLocalPathAllowed(clean) {
+		return nil, "", "", false, fmt.Errorf("forbidden video thumbnail path: %q", videoPath)
+	}
+	fi, sErr := os.Stat(clean)
+	if sErr != nil {
+		return nil, "", "", false, sErr
+	}
+	if !fi.Mode().IsRegular() || fi.Size() <= 0 {
+		return nil, "", "", false, fmt.Errorf("video thumbnail source is not a readable regular file: %s", clean)
+	}
+	if fileSize <= 0 {
+		fileSize = fi.Size()
+	}
+	if fileMtime == 0 {
+		fileMtime = fi.ModTime().Unix()
+	}
+
+	cacheFile, keyHash := m.videoThumbCachePath(clean, fileSize, fileMtime)
+	if cfi, cErr := os.Stat(cacheFile); cErr == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
+		touchCacheFileIfStale(cacheFile, cfi.ModTime())
+		tag := computeCachedVideoThumbETag(keyHash, cfi.Size())
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+			return nil, "", tag, true, nil
+		}
+		if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+			return d, detectArtworkContentType(".jpg", d), computeCachedVideoThumbETag(keyHash, int64(len(d))), false, nil
+		}
+	}
+
+	if extract == nil {
+		return nil, "", "", false, transcode.ErrTranscodeUnavailable
+	}
+	if m.isVideoThumbFailedRecently(keyHash) {
+		return nil, "", "", false, os.ErrNotExist
+	}
+
+	seekSec := chooseThumbnailSeekSec(durationMS)
+	sfKey := "video:" + keyHash
+	res, err := m.sf.Do(ctx, sfKey, func(workCtx context.Context) (artworkResult, error) {
+		if cfi, cErr := os.Stat(cacheFile); cErr == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
+			touchCacheFileIfStale(cacheFile, cfi.ModTime())
+			if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				return artworkResult{
+					data:        d,
+					contentType: detectArtworkContentType(".jpg", d),
+					etag:        computeCachedVideoThumbETag(keyHash, int64(len(d))),
+				}, nil
+			}
+		}
+
+		d, eErr := extract(workCtx, clean, seekSec, defaultVideoThumbMaxDim)
+		if eErr != nil {
+			if shouldNegativeCacheThumbError(eErr) {
+				m.recordVideoThumbFailure(keyHash)
+			}
+			return artworkResult{}, eErr
+		}
+		if len(d) == 0 || len(d) > maxArtworkBytes {
+			m.recordVideoThumbFailure(keyHash)
+			return artworkResult{}, errors.New("invalid extracted video thumbnail size")
+		}
+		m.clearVideoThumbFailure(keyHash)
+
+		if wErr := writeFileAtomically(cacheFile, d); wErr == nil {
+			newTotal := m.cacheBytes.Add(int64(len(d)))
+			if capBytes := m.configuredMaxBytes(); capBytes > 0 && (!m.cacheBytesReady.Load() || newTotal > capBytes) {
+				m.scheduleAutoPrune(capBytes)
+			}
+		}
+		return artworkResult{
+			data:        d,
+			contentType: detectArtworkContentType(".jpg", d),
+			etag:        computeCachedVideoThumbETag(keyHash, int64(len(d))),
+		}, nil
+	})
+	if err != nil {
+		return nil, "", "", false, err
+	}
+	if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, res.etag) {
+		return nil, "", res.etag, true, nil
+	}
+	return res.data, res.contentType, res.etag, false, nil
+}
+
+func (m *ArtworkManager) videoThumbCachePath(cleanPath string, fileSize, fileMtime int64) (string, string) {
+	key := fmt.Sprintf("v1|%s|%d|%d", cleanPath, fileSize, fileMtime)
+	sum := sha256.Sum256([]byte(key))
+	hashHex := hex.EncodeToString(sum[:])
+	return filepath.Join(m.CacheDir(), "video", hashHex+".jpg"), hashHex
+}
+
+func chooseThumbnailSeekSec(durationMS int64) float64 {
+	if durationMS <= 0 {
+		return 10.0
+	}
+	durSec := float64(durationMS) / 1000.0
+	if durSec <= 2.0 {
+		return 0
+	}
+	if durSec <= 15.0 {
+		return durSec * 0.25
+	}
+	seek := durSec * 0.10
+	if seek < 3.0 {
+		seek = 3.0
+	}
+	if seek > 300.0 {
+		seek = 300.0
+	}
+	if seek >= durSec-1.0 {
+		seek = durSec * 0.25
+	}
+	return seek
+}
+
+func shouldNegativeCacheThumbError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, transcode.ErrTranscodeUnavailable) ||
+		errors.Is(err, transcode.ErrManagerClosed) {
+		return false
+	}
+	return true
+}
+
+func (m *ArtworkManager) isVideoThumbFailedRecently(keyHash string) bool {
+	ttl := m.thumbFailTTL
+	if ttl <= 0 {
+		ttl = defaultThumbFailTTL
+	}
+	m.thumbFailMu.Lock()
+	defer m.thumbFailMu.Unlock()
+	if m.thumbFailAt == nil {
+		return false
+	}
+	ts, ok := m.thumbFailAt[keyHash]
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > ttl {
+		delete(m.thumbFailAt, keyHash)
+		return false
+	}
+	return true
+}
+
+func (m *ArtworkManager) recordVideoThumbFailure(keyHash string) {
+	ttl := m.thumbFailTTL
+	if ttl <= 0 {
+		ttl = defaultThumbFailTTL
+	}
+	now := time.Now()
+	m.thumbFailMu.Lock()
+	defer m.thumbFailMu.Unlock()
+	if m.thumbFailAt == nil {
+		m.thumbFailAt = make(map[string]time.Time)
+	}
+	if len(m.thumbFailAt) >= maxThumbFailEntries {
+		for k, ts := range m.thumbFailAt {
+			if now.Sub(ts) > ttl {
+				delete(m.thumbFailAt, k)
+			}
+		}
+		if len(m.thumbFailAt) >= maxThumbFailEntries {
+			m.thumbFailAt = make(map[string]time.Time)
+		}
+	}
+	m.thumbFailAt[keyHash] = now
+}
+
+func (m *ArtworkManager) clearVideoThumbFailure(keyHash string) {
+	m.thumbFailMu.Lock()
+	if m.thumbFailAt != nil {
+		delete(m.thumbFailAt, keyHash)
+	}
+	m.thumbFailMu.Unlock()
+}
+
+func computeCachedVideoThumbETag(keyHash string, fileSize int64) string {
+	prefix := keyHash
+	if len(prefix) > 24 {
+		prefix = prefix[:24]
+	}
+	return fmt.Sprintf("\"vid-%s-%x\"", prefix, fileSize)
 }
 
 func (m *ArtworkManager) scheduleAutoPrune(capBytes int64) {

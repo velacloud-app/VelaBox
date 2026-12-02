@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -994,5 +995,102 @@ func TestStartSweepsCrashOrphansAndPruneCacheEnforcesQuotaAndStartSecSeek(t *tes
 	}
 	if !m.SessionBelongsToFile(sid120, "movie-1") || m.SessionBelongsToFile(sid0, "movie-1") {
 		t.Fatalf("unexpected SessionBelongsToFile results after quota prune")
+	}
+}
+
+func TestExtractVideoThumbnail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock ffmpeg script requires Unix")
+	}
+
+	// 1. Missing ffmpeg -> ErrTranscodeUnavailable.
+	noFFCfg := newTestConfigManager(t, func(c *config.Config) {
+		c.Media.FFmpegPath = filepath.Join(t.TempDir(), "missing-ffmpeg")
+	})
+	noFFMgr := NewManager(noFFCfg)
+	defer func() { _ = noFFMgr.Close() }()
+	mediaFile := createFakeMediaFile(t)
+	if _, err := noFFMgr.ExtractVideoThumbnail(context.Background(), mediaFile, 5, 780); !errors.Is(err, ErrTranscodeUnavailable) {
+		t.Fatalf("expected ErrTranscodeUnavailable, got %v", err)
+	}
+
+	writeThumbScript := func(body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "fake-thumb-ffmpeg.sh")
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatalf("write fake thumb script: %v", err)
+		}
+		return p
+	}
+
+	// 2. Mock ffmpeg that verifies flags, fails when -ss 99 is passed (short video), and emits valid JPEG on retry at 0s.
+	argsLog := filepath.Join(t.TempDir(), "thumb-args.log")
+	fakeFF := writeThumbScript(fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+has_ss99=0
+for arg in "$@"; do
+  if [ "$arg" = "99.00" ]; then
+    has_ss99=1
+  fi
+done
+if [ "$has_ss99" = "1" ]; then
+  echo "seek past EOF" >&2
+  exit 1
+fi
+printf '\377\330\377\340\000\020JFIF\000\001\001\000\000\001\000\001\000\000\377\331'
+exit 0
+`, argsLog))
+
+	cfgMgr := newTestConfigManager(t, func(c *config.Config) {
+		c.Media.FFmpegPath = fakeFF
+		c.Media.EnableTranscode = false // thumbnail extraction must work even if live transcoding is disabled
+	})
+	m := NewManager(cfgMgr)
+	defer func() { _ = m.Close() }()
+
+	jpg, err := m.ExtractVideoThumbnail(context.Background(), mediaFile, 12.5, 960)
+	if err != nil {
+		t.Fatalf("ExtractVideoThumbnail(12.5s): %v", err)
+	}
+	if len(jpg) < 4 || jpg[0] != 0xFF || jpg[1] != 0xD8 {
+		t.Fatalf("expected valid JPEG magic bytes, got %x", jpg)
+	}
+
+	// Retry fallback at 0s when non-zero seek fails.
+	jpgRetry, err := m.ExtractVideoThumbnail(context.Background(), mediaFile, 99, 780)
+	if err != nil {
+		t.Fatalf("ExtractVideoThumbnail(99s retry): %v", err)
+	}
+	if len(jpgRetry) < 4 || jpgRetry[0] != 0xFF || jpgRetry[1] != 0xD8 {
+		t.Fatalf("expected valid JPEG after 0s retry, got %x", jpgRetry)
+	}
+
+	logBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args log: %v", err)
+	}
+	logStr := string(logBytes)
+	if !strings.Contains(logStr, "-ss 12.50") || !strings.Contains(logStr, "-frames:v 1") || !strings.Contains(logStr, "format=yuvj420p") || !strings.Contains(logStr, "-vcodec mjpeg") {
+		t.Fatalf("unexpected ffmpeg thumbnail args:\n%s", logStr)
+	}
+
+	// 3. Invalid non-JPEG output is rejected cleanly.
+	badFF := writeThumbScript(`#!/bin/sh
+printf 'NOT-A-JPEG'
+exit 0
+`)
+	badCfg := newTestConfigManager(t, func(c *config.Config) {
+		c.Media.FFmpegPath = badFF
+	})
+	badMgr := NewManager(badCfg)
+	defer func() { _ = badMgr.Close() }()
+	if _, err := badMgr.ExtractVideoThumbnail(context.Background(), mediaFile, 0, 780); err == nil {
+		t.Fatalf("expected error for invalid non-JPEG thumbnail output")
+	}
+
+	// 4. Closed manager returns ErrManagerClosed.
+	_ = m.Close()
+	if _, err := m.ExtractVideoThumbnail(context.Background(), mediaFile, 0, 780); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("expected ErrManagerClosed after Close(), got %v", err)
 	}
 }

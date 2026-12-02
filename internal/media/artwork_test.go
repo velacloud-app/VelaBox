@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"velabox/internal/transcode"
 )
 
 func TestFindLocalArtwork(t *testing.T) {
@@ -258,5 +261,127 @@ func TestArtworkManager_PathAndSizeValidation(t *testing.T) {
 	}
 	if _, _, _, err := mgr.ReadLocal("/etc/passwd"); err == nil {
 		t.Error("Expected error for non-image local extension")
+	}
+}
+
+func TestArtworkManager_VideoThumbnailCacheSingleflightETagAndNegativeCache(t *testing.T) {
+	fakeJPEG := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte("V"), 2048)...)
+	videoDir := t.TempDir()
+	videoPath := filepath.Join(videoDir, "ep01.mp4")
+	if err := os.WriteFile(videoPath, bytes.Repeat([]byte("M"), 512), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(videoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewArtworkManager(nil, nil)
+	defer mgr.Close()
+	mgr.SetCacheDir(filepath.Join(t.TempDir(), "artwork"))
+	mgr.SetMaxCacheBytes(10 * 1024 * 1024)
+
+	// 1. Concurrent extractions coalesce via singleflight -> extractor runs once.
+	var calls atomic.Int32
+	gateEntered := make(chan struct{})
+	releaseGate := make(chan struct{})
+	var gateOnce sync.Once
+
+	extractor := func(ctx context.Context, cleanPath string, seekSec float64, maxDim int) ([]byte, error) {
+		calls.Add(1)
+		if seekSec < 10 || seekSec > 15 {
+			return nil, errors.New("unexpected seekSec for 120s video")
+		}
+		gateOnce.Do(func() { close(gateEntered) })
+		<-releaseGate
+		return fakeJPEG, nil
+	}
+
+	const concurrency = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, concurrency)
+	for i := 0; i < concurrency; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, ct, tag, nm, rErr := mgr.ResolveVideoThumbnailWithETag(
+				context.Background(), videoPath, fi.Size(), fi.ModTime().Unix(), 120_000, "", extractor,
+			)
+			if rErr != nil {
+				errs <- rErr
+				return
+			}
+			if nm || !bytes.Equal(d, fakeJPEG) || ct != "image/jpeg" || tag == "" {
+				errs <- errors.New("unexpected video thumbnail response")
+			}
+		}()
+	}
+
+	<-gateEntered
+	close(releaseGate)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent video thumbnail error: %v", e)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected singleflight to invoke extractor once, got %d", got)
+	}
+
+	// 2. Subsequent hit reads from disk cache (extractor untouched) and supports 304 ETag short-circuit.
+	d2, ct2, tag2, nm2, err := mgr.ResolveVideoThumbnailWithETag(
+		context.Background(), videoPath, fi.Size(), fi.ModTime().Unix(), 120_000, "", nil,
+	)
+	if err != nil || nm2 || !bytes.Equal(d2, fakeJPEG) || ct2 != "image/jpeg" || tag2 == "" {
+		t.Fatalf("disk cache hit failed: err=%v nm=%v ct=%q tag=%q", err, nm2, ct2, tag2)
+	}
+	d304, _, tag304, nm304, err := mgr.ResolveVideoThumbnailWithETag(
+		context.Background(), videoPath, fi.Size(), fi.ModTime().Unix(), 120_000, tag2, nil,
+	)
+	if err != nil || !nm304 || len(d304) != 0 || tag304 != tag2 {
+		t.Fatalf("expected 304 short-circuit, got len=%d nm=%v tag=%q err=%v", len(d304), nm304, tag304, err)
+	}
+
+	// 3. Disk cache is accounted for by CacheStats & PruneCache.
+	count, totalBytes := mgr.CacheStats()
+	if count != 1 || totalBytes != int64(len(fakeJPEG)) {
+		t.Fatalf("unexpected CacheStats: count=%d bytes=%d", count, totalBytes)
+	}
+
+	// 4. Negative caching avoids repeatedly extracting a corrupt video, while ErrTranscodeUnavailable is not negatively cached.
+	badVideo := filepath.Join(videoDir, "corrupt.mp4")
+	if err := os.WriteFile(badVideo, []byte("corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var unavailCalls atomic.Int32
+	for i := 0; i < 2; i++ {
+		_, _, _, _, err = mgr.ResolveVideoThumbnailWithETag(context.Background(), badVideo, 7, 100, 30_000, "",
+			func(ctx context.Context, cleanPath string, seekSec float64, maxDim int) ([]byte, error) {
+				unavailCalls.Add(1)
+				return nil, transcode.ErrTranscodeUnavailable
+			})
+		if !errors.Is(err, transcode.ErrTranscodeUnavailable) {
+			t.Fatalf("expected ErrTranscodeUnavailable, got %v", err)
+		}
+	}
+	if unavailCalls.Load() != 2 {
+		t.Fatalf("ErrTranscodeUnavailable must not be negatively cached, calls=%d", unavailCalls.Load())
+	}
+
+	var failCalls atomic.Int32
+	for i := 0; i < 3; i++ {
+		_, _, _, _, _ = mgr.ResolveVideoThumbnailWithETag(context.Background(), badVideo, 7, 100, 30_000, "",
+			func(ctx context.Context, cleanPath string, seekSec float64, maxDim int) ([]byte, error) {
+				failCalls.Add(1)
+				return nil, errors.New("decode error")
+			})
+	}
+	if failCalls.Load() != 1 {
+		t.Fatalf("expected decode failure to be negatively cached (1 call), got %d", failCalls.Load())
+	}
+
+	// 5. Path traversal is rejected.
+	if _, _, _, _, err := mgr.ResolveVideoThumbnailWithETag(context.Background(), "/media/../etc/passwd", 10, 1, 1000, "", extractor); err == nil {
+		t.Fatalf("expected path traversal to be rejected")
 	}
 }

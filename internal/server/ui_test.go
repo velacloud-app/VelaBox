@@ -3618,13 +3618,38 @@ const state = vm.runInContext('state', ctx);
   ctx.togglePlayerAutoNext();
   assert.strictEqual(state.playerAutoNext, true, 'togglePlayerAutoNext turns auto-next back on');
 
-  // VelaPlay one-click import URL builder
+  // VelaPlay one-click import URL builder (native VelaBox media server)
   elements['cinema-webdav-url'].value = 'http://192.168.1.2:3000/webdav/';
   const vpImport = ctx.buildVelaPlayImportServerURL();
-  assert(vpImport.startsWith('velaplay://importserver?type=webdav&name=VelaBox&address='), 'buildVelaPlayImportServerURL builds velaplay://importserver link');
-  assert(vpImport.includes('username=family') && vpImport.includes('velabox='), 'VelaPlay import URL carries username and velabox companion base URL');
+  assert(vpImport.startsWith('velaplay://importserver?type=velabox&name=VelaBox&address='), 'buildVelaPlayImportServerURL builds native velabox importserver link');
+  assert(vpImport.includes('velabox='), 'VelaPlay import URL carries velabox companion base URL');
 
   await ctx.closeCinemaPlayer();
+
+  // 35. Cinema artwork card thumbnail hooks, fallback toggle & cached client-side frame fallback.
+  state.cinemaClientThumbs = {};
+  const wideHtml = ctx.renderCinemaWideCard({
+    id: 'ep-thumb-1',
+    item_type: 'episode',
+    series_title: '持械入宋',
+    title: '第 1 集',
+    season_number: 1,
+    episode_number: 1,
+    resolution: '1080p',
+    runtime_ms: 135000,
+    watch_state: { file_id: 'mf-thumb-1', position_ms: 9000, duration_ms: 135000 }
+  }, 'continue');
+  assert(wideHtml.includes('data-file-id="mf-thumb-1"'), 'renderCinemaWideCard carries data-file-id for client fallback');
+  assert(wideHtml.includes('onload="handleCinemaImgLoad(this)"') && wideHtml.includes('onerror="handleCinemaImgError(this)"'), 'renderCinemaWideCard wires load/error thumbnail handlers');
+  const fakeFb = { style: { display: '' }, classList: { contains: c => c === 'vc-poster-fallback' } };
+  const fakeImg = { style: { display: '' }, dataset: { fileId: 'mf-thumb-1' }, src: '/api/v1/media/artwork/ep-thumb-1/still', previousElementSibling: fakeFb, isConnected: true };
+  ctx.handleCinemaImgLoad(fakeImg);
+  assert.strictEqual(fakeFb.style.display, 'none', 'handleCinemaImgLoad hides fallback text sibling once image loads');
+  state.cinemaClientThumbs['mf-thumb-1'] = 'data:image/jpeg;base64,/9j/4AAQ';
+  ctx.handleCinemaImgError(fakeImg);
+  assert.strictEqual(fakeImg.src, 'data:image/jpeg;base64,/9j/4AAQ', 'handleCinemaImgError applies cached client thumbnail on 404');
+  assert.strictEqual(fakeImg.dataset.clientThumb, '1', 'handleCinemaImgError marks clientThumb=1 to prevent error loops');
+  assert.strictEqual(fakeFb.style.display, 'none', 'cached client thumbnail hides fallback text');
 
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {

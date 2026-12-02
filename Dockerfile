@@ -18,7 +18,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata su-exec wget \
+RUN apk add --no-cache ca-certificates tzdata su-exec wget ffmpeg \
     && mkdir -p /config /downloads /media
 
 COPY --from=builder /out/velabox /usr/local/bin/velabox

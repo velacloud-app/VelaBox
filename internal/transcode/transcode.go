@@ -40,15 +40,19 @@ var (
 )
 
 const (
-	defaultIdleTimeout      = 60 * time.Second
-	defaultActiveGrace      = 10 * time.Second
-	defaultReapInterval     = 15 * time.Second
-	defaultStartupTimeout   = 10 * time.Second
-	defaultPollInterval     = 100 * time.Millisecond
-	defaultStderrMaxBytes   = 8 << 10  // 8 KiB
-	defaultSubtitleTimeout  = 20 * time.Second
-	defaultSubtitleMaxBytes = 16 << 20 // 16 MiB
-	remuxCopyBufSize        = 32 << 10 // 32 KiB
+	defaultIdleTimeout          = 60 * time.Second
+	defaultActiveGrace          = 10 * time.Second
+	defaultReapInterval         = 15 * time.Second
+	defaultStartupTimeout       = 10 * time.Second
+	defaultPollInterval         = 100 * time.Millisecond
+	defaultStderrMaxBytes       = 8 << 10  // 8 KiB
+	defaultSubtitleTimeout      = 20 * time.Second
+	defaultSubtitleMaxBytes     = 16 << 20 // 16 MiB
+	defaultThumbnailTimeout     = 15 * time.Second
+	defaultThumbnailMaxBytes    = 4 << 20 // 4 MiB
+	defaultThumbnailConcurrency = 2
+	defaultThumbnailMaxDim      = 960
+	remuxCopyBufSize            = 32 << 10 // 32 KiB
 )
 
 var (
@@ -186,19 +190,22 @@ type Manager struct {
 	logger *slog.Logger
 
 	// Tunables (overridable in unit tests for deterministic fast execution).
-	idleTimeout      time.Duration
-	activeGrace      time.Duration
-	reapInterval     time.Duration
-	startupTimeout   time.Duration
-	pollInterval     time.Duration
-	subtitleTimeout  time.Duration
-	subtitleMaxBytes int64
-	cacheMaxBytes    int64 // optional test override; 0 uses cfg.Media.TranscodeCacheMaxMB
-	driDevicePath    string
-	nvidiaDevicePath string
+	idleTimeout       time.Duration
+	activeGrace       time.Duration
+	reapInterval      time.Duration
+	startupTimeout    time.Duration
+	pollInterval      time.Duration
+	subtitleTimeout   time.Duration
+	subtitleMaxBytes  int64
+	thumbnailTimeout  time.Duration
+	thumbnailMaxBytes int64
+	cacheMaxBytes     int64 // optional test override; 0 uses cfg.Media.TranscodeCacheMaxMB
+	driDevicePath     string
+	nvidiaDevicePath  string
 
-	capsMu sync.RWMutex
-	caps   cachedCaps
+	capsMu   sync.RWMutex
+	caps     cachedCaps
+	thumbSem chan struct{}
 
 	mu               sync.Mutex
 	sessions         map[string]*hlsSession
@@ -218,22 +225,25 @@ type Manager struct {
 // NewManager creates a new Transcode Manager backed by cfgMgr.
 func NewManager(cfgMgr *config.Manager) *Manager {
 	return &Manager{
-		cfgMgr:           cfgMgr,
-		logger:           slog.Default(),
-		idleTimeout:      defaultIdleTimeout,
-		activeGrace:      defaultActiveGrace,
-		reapInterval:     defaultReapInterval,
-		startupTimeout:   defaultStartupTimeout,
-		pollInterval:     defaultPollInterval,
-		subtitleTimeout:  defaultSubtitleTimeout,
-		subtitleMaxBytes: defaultSubtitleMaxBytes,
-		driDevicePath:    "/dev/dri/renderD128",
-		nvidiaDevicePath: "/dev/nvidia0",
-		sessions:         make(map[string]*hlsSession),
-		byKey:            make(map[sessionKey]*hlsSession),
-		activeRemuxPaths: make(map[string]int),
-		remuxCancels:     make(map[uint64]context.CancelFunc),
-		closeCh:          make(chan struct{}),
+		cfgMgr:            cfgMgr,
+		logger:            slog.Default(),
+		idleTimeout:       defaultIdleTimeout,
+		activeGrace:       defaultActiveGrace,
+		reapInterval:      defaultReapInterval,
+		startupTimeout:    defaultStartupTimeout,
+		pollInterval:      defaultPollInterval,
+		subtitleTimeout:   defaultSubtitleTimeout,
+		subtitleMaxBytes:  defaultSubtitleMaxBytes,
+		thumbnailTimeout:  defaultThumbnailTimeout,
+		thumbnailMaxBytes: defaultThumbnailMaxBytes,
+		driDevicePath:     "/dev/dri/renderD128",
+		nvidiaDevicePath:  "/dev/nvidia0",
+		thumbSem:          make(chan struct{}, defaultThumbnailConcurrency),
+		sessions:          make(map[string]*hlsSession),
+		byKey:             make(map[sessionKey]*hlsSession),
+		activeRemuxPaths:  make(map[string]int),
+		remuxCancels:      make(map[uint64]context.CancelFunc),
+		closeCh:           make(chan struct{}),
 	}
 }
 
@@ -1121,6 +1131,171 @@ func (m *Manager) ExtractEmbeddedSubtitleVTT(ctx context.Context, sourcePath str
 			return nil, fmt.Errorf("ffmpeg subtitle extraction failed (%w): %s", waitErr, tail)
 		}
 		return nil, fmt.Errorf("ffmpeg subtitle extraction failed: %w", waitErr)
+	}
+	return data, nil
+}
+
+// ExtractVideoThumbnail extracts a single JPEG frame from sourcePath at seekSec (seconds),
+// scaling the longer dimension to at most maxDimension pixels without upscaling.
+// Concurrency is bounded via a semaphore so bursts of artwork requests never starve the host.
+// If seeking past zero fails or returns no image, it retries once from 0s.
+func (m *Manager) ExtractVideoThumbnail(ctx context.Context, sourcePath string, seekSec float64, maxDimension int) ([]byte, error) {
+	if m == nil {
+		return nil, ErrTranscodeUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	caps := m.DetectCapabilities()
+	if !caps.FFmpegAvailable || caps.FFmpegPath == "" {
+		return nil, ErrTranscodeUnavailable
+	}
+
+	sourcePath = strings.TrimSpace(sourcePath)
+	if sourcePath == "" {
+		return nil, errors.New("sourcePath is required")
+	}
+	srcInfo, err := os.Stat(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("stat source media: %w", err)
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("source media is not a regular file: %s", sourcePath)
+	}
+
+	if seekSec < 0 || math.IsNaN(seekSec) || math.IsInf(seekSec, 0) {
+		seekSec = 0
+	}
+	if maxDimension <= 0 {
+		maxDimension = defaultThumbnailMaxDim
+	}
+	if maxDimension > 1920 {
+		maxDimension = 1920
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrManagerClosed
+	}
+	sem := m.thumbSem
+	m.inflightWG.Add(1)
+	m.mu.Unlock()
+	defer m.inflightWG.Done()
+
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-m.closeCh:
+			return nil, ErrManagerClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	data, err := m.runFFmpegThumbnail(ctx, caps.FFmpegPath, sourcePath, seekSec, maxDimension)
+	if err == nil {
+		return data, nil
+	}
+	if seekSec > 0 && ctx.Err() == nil {
+		select {
+		case <-m.closeCh:
+			return nil, ErrManagerClosed
+		default:
+		}
+		if retryData, retryErr := m.runFFmpegThumbnail(ctx, caps.FFmpegPath, sourcePath, 0, maxDimension); retryErr == nil {
+			return retryData, nil
+		}
+	}
+	return nil, err
+}
+
+func (m *Manager) runFFmpegThumbnail(ctx context.Context, ffmpegPath, sourcePath string, seekSec float64, maxDimension int) ([]byte, error) {
+	timeout := m.thumbnailTimeout
+	if timeout <= 0 {
+		timeout = defaultThumbnailTimeout
+	}
+	maxBytes := m.thumbnailMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultThumbnailMaxBytes
+	}
+
+	thumbCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-m.closeCh:
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+
+	vf := fmt.Sprintf("scale='if(gt(iw,ih),min(%d,iw),-2)':'if(gt(iw,ih),-2,min(%d,ih))',format=yuvj420p", maxDimension, maxDimension)
+	args := []string{
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+	}
+	if seekSec > 0 {
+		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 2, 64))
+	}
+	args = append(args,
+		"-i", sourcePath,
+		"-map", "0:v:0",
+		"-frames:v", "1",
+		"-vf", vf,
+		"-q:v", "4",
+		"-f", "image2pipe",
+		"-vcodec", "mjpeg",
+		"pipe:1",
+	)
+
+	cmd := exec.CommandContext(thumbCtx, ffmpegPath, args...)
+	stderr := newTailBuffer(defaultStderrMaxBytes)
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("thumbnail stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start ffmpeg thumbnail extraction: %w", err)
+	}
+
+	data, readErr := io.ReadAll(io.LimitReader(stdout, maxBytes+1))
+	exceeded := int64(len(data)) > maxBytes
+	if exceeded {
+		cancel()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
+	waitErr := cmd.Wait()
+
+	if exceeded {
+		return nil, fmt.Errorf("extracted thumbnail exceeds %d byte limit", maxBytes)
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("read thumbnail output: %w", readErr)
+	}
+	if thumbCtx.Err() != nil {
+		return nil, thumbCtx.Err()
+	}
+	if waitErr != nil {
+		tail := stderr.String()
+		if tail != "" {
+			return nil, fmt.Errorf("ffmpeg thumbnail extraction failed (%w): %s", waitErr, tail)
+		}
+		return nil, fmt.Errorf("ffmpeg thumbnail extraction failed: %w", waitErr)
+	}
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return nil, errors.New("ffmpeg thumbnail extraction produced invalid jpeg")
 	}
 	return data, nil
 }

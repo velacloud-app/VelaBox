@@ -1118,7 +1118,7 @@ func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, bas
 		if ep.ItemType == "episode" {
 			artKind = "still"
 		}
-		if ep.StillPath != "" || ep.PosterPath != "" {
+		if ep.ID != "" && (ep.StillPath != "" || ep.PosterPath != "" || ep.BackdropPath != "" || selected.ID != "") {
 			artToken := s.SignScopeToken("artwork", ep.ID)
 			artPath := fmt.Sprintf("/api/v1/media/artwork/%s/%s?size=w500&token=%s",
 				url.PathEscape(ep.ID), artKind, url.QueryEscape(artToken))
@@ -1896,7 +1896,8 @@ func subtitleRawContentType(filename string) string {
 }
 
 // ServeArtwork resolves and serves an item's poster, backdrop, logo, or still artwork
-// (falling back to parent season/series artwork for episodes and seasons) with ETag + 304 support.
+// (falling back to parent season/series artwork and on-demand FFmpeg video-frame thumbnails
+// when local/TMDB artwork is unavailable) with ETag + 304 support.
 func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, kind, size string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -1940,12 +1941,7 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 		return
 	}
 
-	candidates := artworkCandidatesFromRefs(refs, kind)
-	if len(candidates) == 0 {
-		http.NotFound(w, r)
-		return
-	}
-
+	plan := buildArtworkResolutionPlan(refs, kind)
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	var (
 		data        []byte
@@ -1954,12 +1950,51 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 		notModified bool
 		resolved    bool
 	)
-	for _, ref := range candidates {
-		localPath, tmdbPath := splitArtworkRef(ref)
-		d, ct, tag, nm, rErr := s.artwork.ResolveWithETag(r.Context(), localPath, tmdbPath, size, ifNoneMatch)
+	triedRefs := make(map[string]struct{}, len(plan.primaryRefs)+len(plan.fallbackRefs))
+	tryRefs := func(candidates []string) bool {
+		for _, ref := range candidates {
+			if _, seen := triedRefs[ref]; seen {
+				continue
+			}
+			triedRefs[ref] = struct{}{}
+			localPath, tmdbPath := splitArtworkRef(ref)
+			d, ct, tag, nm, rErr := s.artwork.ResolveWithETag(r.Context(), localPath, tmdbPath, size, ifNoneMatch)
+			if rErr == nil && (nm || len(d) > 0) {
+				data, contentType, etag, notModified, resolved = d, ct, tag, nm, true
+				return true
+			}
+		}
+		return false
+	}
+
+	tryVideoThumb := func() bool {
+		src, fErr := s.store.GetMediaArtworkSourceFile(itemID, refs.ItemType)
+		if fErr != nil || src == nil || strings.TrimSpace(src.Path) == "" {
+			return false
+		}
+		var extractor VideoThumbnailExtractor
+		if s.transcode != nil {
+			extractor = s.transcode.ExtractVideoThumbnail
+		}
+		d, ct, tag, nm, rErr := s.artwork.ResolveVideoThumbnailWithETag(
+			r.Context(), src.Path, src.Size, src.Mtime, src.DurationMS, ifNoneMatch, extractor,
+		)
 		if rErr == nil && (nm || len(d) > 0) {
 			data, contentType, etag, notModified, resolved = d, ct, tag, nm, true
-			break
+			return true
+		}
+		return false
+	}
+
+	if !tryRefs(plan.primaryRefs) {
+		if plan.videoFirst {
+			if !tryVideoThumb() {
+				tryRefs(plan.fallbackRefs)
+			}
+		} else {
+			if !tryRefs(plan.fallbackRefs) && plan.videoLast {
+				tryVideoThumb()
+			}
 		}
 	}
 	if !resolved {
@@ -1982,50 +2017,24 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 	}
 }
 
-func artworkCandidatesFromRefs(refs *store.MediaArtworkRefs, kind string) []string {
-	if refs == nil {
+type artworkResolutionPlan struct {
+	primaryRefs  []string
+	videoFirst   bool
+	fallbackRefs []string
+	videoLast    bool
+}
+
+func dedupArtworkRefs(raw []string) []string {
+	if len(raw) == 0 {
 		return nil
 	}
-	var raw []string
-	add := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if ref != "" {
-			raw = append(raw, ref)
-		}
-	}
-
-	switch kind {
-	case "poster":
-		add(refs.PosterPath)
-		if refs.ItemType == "episode" || refs.ItemType == "season" {
-			add(refs.ParentPoster)
-			add(refs.SeriesPoster)
-		}
-		if refs.ItemType == "episode" {
-			add(refs.StillPath)
-		}
-	case "backdrop":
-		add(refs.BackdropPath)
-		if refs.ItemType == "episode" || refs.ItemType == "season" {
-			add(refs.ParentBackdrop)
-			add(refs.SeriesBackdrop)
-		}
-		add(refs.StillPath)
-	case "logo":
-		add(refs.LogoPath)
-	case "still":
-		add(refs.StillPath)
-		add(refs.BackdropPath)
-		if refs.ItemType == "episode" || refs.ItemType == "season" {
-			add(refs.SeriesBackdrop)
-			add(refs.SeriesPoster)
-		}
-		add(refs.PosterPath)
-	}
-
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, r := range raw {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
 		if _, ok := seen[r]; ok {
 			continue
 		}
@@ -2033,6 +2042,62 @@ func artworkCandidatesFromRefs(refs *store.MediaArtworkRefs, kind string) []stri
 		out = append(out, r)
 	}
 	return out
+}
+
+func buildArtworkResolutionPlan(refs *store.MediaArtworkRefs, kind string) artworkResolutionPlan {
+	if refs == nil {
+		return artworkResolutionPlan{}
+	}
+	var primary, fallback []string
+	var videoFirst, videoLast bool
+	isChild := refs.ItemType == "episode" || refs.ItemType == "season"
+
+	switch kind {
+	case "poster":
+		primary = append(primary, refs.PosterPath)
+		if isChild {
+			primary = append(primary, refs.ParentPoster, refs.SeriesPoster)
+		}
+		if refs.ItemType == "episode" {
+			primary = append(primary, refs.StillPath)
+		}
+		fallback = append(fallback, refs.BackdropPath, refs.StillPath)
+		if isChild {
+			fallback = append(fallback, refs.ParentBackdrop, refs.SeriesBackdrop)
+		}
+		videoLast = true
+	case "backdrop":
+		primary = append(primary, refs.BackdropPath)
+		if isChild {
+			primary = append(primary, refs.ParentBackdrop, refs.SeriesBackdrop)
+		}
+		primary = append(primary, refs.StillPath)
+		videoFirst = true
+		fallback = append(fallback, refs.PosterPath)
+		if isChild {
+			fallback = append(fallback, refs.ParentPoster, refs.SeriesPoster)
+		}
+	case "logo":
+		primary = append(primary, refs.LogoPath)
+	case "still":
+		primary = append(primary, refs.StillPath, refs.BackdropPath)
+		if isChild {
+			fallback = append(fallback, refs.ParentBackdrop, refs.SeriesBackdrop, refs.SeriesPoster, refs.ParentPoster)
+		}
+		fallback = append(fallback, refs.PosterPath)
+		if refs.ItemType == "episode" || refs.ItemType == "movie" || refs.ItemType == "video" {
+			videoFirst = true
+		} else {
+			videoLast = true
+		}
+	}
+
+	return artworkResolutionPlan{
+		primaryRefs:  dedupArtworkRefs(primary),
+		videoFirst:   videoFirst,
+		fallbackRefs: dedupArtworkRefs(fallback),
+		videoLast:    videoLast,
+	}
 }
 
 func splitArtworkRef(ref string) (localPath, tmdbPath string) {
