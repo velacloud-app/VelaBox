@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/store"
@@ -423,8 +424,16 @@ func (s *Service) SyncDouban(ctx context.Context) (*DoubanSyncResult, error) {
 	res := &DoubanSyncResult{
 		StartedAt: time.Now(),
 	}
+	applog.Info("subscribe", "开始同步豆瓣想看/在看列表")
 	defer func() {
 		res.FinishedAt = time.Now()
+		if len(res.Errors) > 0 {
+			applog.Warnf("subscribe", "豆瓣同步结束（含 %d 条异常）：拉取 %d 条，新增订阅 %d，在库跳过 %d，已推送下载 %d（首条异常: %s）",
+				len(res.Errors), res.Fetched, res.Subscribed, res.SkippedEmby, res.Downloaded, res.Errors[0])
+		} else {
+			applog.Infof("subscribe", "豆瓣同步完成：拉取 %d 条，新增订阅 %d，在库跳过 %d，自动搜索 %d，推送下载 %d",
+				res.Fetched, res.Subscribed, res.SkippedEmby, res.Searched, res.Downloaded)
+		}
 	}()
 
 	cfg := s.getConfig()
@@ -682,7 +691,36 @@ func (s *Service) SearchSubscription(ctx context.Context, subID int64) (*SubSear
 	return s.searchSubscription(ctx, subID, false)
 }
 
-func (s *Service) searchSubscription(ctx context.Context, subID int64, skipEmbyCheck bool) (*SubSearchResult, error) {
+func (s *Service) searchSubscription(ctx context.Context, subID int64, skipEmbyCheck bool) (res *SubSearchResult, err error) {
+	defer func() {
+		if err != nil {
+			applog.Errorf("subscribe", "订阅 #%d 追踪搜索异常: %v", subID, err)
+			return
+		}
+		if res == nil || res.Status == "skipped" {
+			return
+		}
+		seasonTag := ""
+		if res.Season > 0 {
+			seasonTag = fmt.Sprintf(" S%02d", res.Season)
+		}
+		switch res.Status {
+		case "downloaded":
+			applog.Infof("subscribe", "订阅追踪命中并推送下载: 《%s》%s（候选 %d / 命中 %d / 推送 %d，资源: %s）",
+				res.Title, seasonTag, res.Candidates, res.Matched, res.Downloaded, strings.Join(res.DownloadedItems, "; "))
+		case "completed":
+			applog.Infof("subscribe", "订阅追踪已完成入库: 《%s》%s（%s）", res.Title, seasonTag, res.Message)
+		case "error":
+			applog.Errorf("subscribe", "订阅追踪失败: 《%s》%s -> %s", res.Title, seasonTag, res.Message)
+		default:
+			missInfo := ""
+			if len(res.MissingAfter) > 0 {
+				missInfo = fmt.Sprintf("，仍缺 %d 集", len(res.MissingAfter))
+			}
+			applog.Infof("subscribe", "订阅追踪巡检: 《%s》%s -> %s（候选 %d / 命中 %d%s）",
+				res.Title, seasonTag, firstNonEmptyStr(res.Message, res.Status), res.Candidates, res.Matched, missInfo)
+		}
+	}()
 	if !s.tryBeginSearch(subID) {
 		return &SubSearchResult{
 			SubscriptionID: subID,
@@ -1218,17 +1256,40 @@ func (s *Service) searchActiveSubscription(ctx context.Context, sub model.Subscr
 // SearchAllActive runs subscription search across all "active" subscriptions using a
 // bounded concurrent worker pool, reloading each live row right before searching to skip
 // subscriptions deleted, paused, or completed mid-sweep, and preserving deterministic order.
-func (s *Service) SearchAllActive(ctx context.Context) ([]SubSearchResult, error) {
+func (s *Service) SearchAllActive(ctx context.Context) (results []SubSearchResult, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	subs, err := s.List("active")
 	if err != nil {
+		applog.Errorf("subscribe", "拉取活跃订阅列表失败: %v", err)
 		return nil, err
 	}
 	if len(subs) == 0 {
+		applog.Debug("subscribe", "当前无活跃订阅需要巡检")
 		return []SubSearchResult{}, nil
 	}
+	applog.Infof("subscribe", "开始定时巡检 %d 个活跃订阅", len(subs))
+	defer func() {
+		if err != nil {
+			applog.Warnf("subscribe", "活跃订阅巡检中断: %v", err)
+			return
+		}
+		dlCount, doneCount, errCount := 0, 0, 0
+		for _, r := range results {
+			dlCount += r.Downloaded
+			if r.Status == "completed" {
+				doneCount++
+			} else if r.Status == "error" {
+				errCount++
+			}
+		}
+		if errCount > 0 {
+			applog.Warnf("subscribe", "活跃订阅巡检结束：共 %d 项，新推下载 %d，完结 %d，异常 %d", len(results), dlCount, doneCount, errCount)
+		} else {
+			applog.Infof("subscribe", "活跃订阅巡检完成：共 %d 项，新推下载 %d，完结 %d", len(results), dlCount, doneCount)
+		}
+	}()
 
 	if len(subs) == 1 {
 		if err := ctx.Err(); err != nil {
@@ -1300,7 +1361,7 @@ func (s *Service) SearchAllActive(ctx context.Context) ([]SubSearchResult, error
 	}
 	wg.Wait()
 
-	results := make([]SubSearchResult, 0, len(subs))
+	results = make([]SubSearchResult, 0, len(subs))
 	for i := range subs {
 		if filled[i] {
 			results = append(results, slots[i])

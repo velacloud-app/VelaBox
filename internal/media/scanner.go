@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"velabox/internal/ai"
+	"velabox/internal/applog"
 	"velabox/internal/model"
 	"velabox/internal/store"
 )
@@ -712,11 +713,21 @@ func (s *Service) ScanAllWithOptions(ctx context.Context, hydrate, force bool) (
 }
 
 func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model.MediaScanStatus, error) {
+	scanStart := time.Now()
 	s.updateScanStatus(func(cur *model.MediaScanStatus) {
 		cur.Warnings = nil
+		cur.Phase = "discovering"
+		cur.TotalFiles = 0
+		cur.CurrentPath = ""
+		cur.HydrateTotal = 0
+		cur.HydrateDone = 0
+		cur.HydrateSucceeded = 0
+		cur.HydrateFailed = 0
+		cur.CurrentItem = ""
 	})
 	libs, err := s.SyncConfiguredLibraries()
 	if err != nil {
+		applog.Errorf("media", "媒体库扫描初始化失败: %v", err)
 		fin := time.Now().UTC()
 		st := s.updateScanStatus(func(cur *model.MediaScanStatus) {
 			cur.Running = false
@@ -765,6 +776,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 		if firstErr == nil {
 			firstErr = e
 		}
+		applog.Errorf("media", "扫描异常: %v", e)
 		s.updateScanStatus(func(cur *model.MediaScanStatus) {
 			cur.ErrorCount++
 			cur.LastError = e.Error()
@@ -789,6 +801,76 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 			}
 		}
 	}
+
+	// Quick pre-count pass so UI displays exact total video file count and live percentage.
+	totalDiscovered := 0
+	for _, lib := range libs {
+		if !lib.Enabled || ctx.Err() != nil {
+			continue
+		}
+		for _, rawRoot := range lib.Paths {
+			root := filepath.Clean(strings.TrimSpace(rawRoot))
+			if root == "" || root == "." {
+				continue
+			}
+			rInfo, sErr := os.Stat(root)
+			if sErr != nil || !rInfo.IsDir() {
+				continue
+			}
+			var otherLibSubtrees []string
+			for _, other := range allLibRoots {
+				if other.libID == lib.ID {
+					continue
+				}
+				if other.path != root && isPathUnderDir(root, other.path) {
+					otherLibSubtrees = append(otherLibSubtrees, other.path)
+				}
+			}
+			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if walkErr != nil {
+					return nil
+				}
+				cleanPath := filepath.Clean(path)
+				name := d.Name()
+				if d.IsDir() {
+					if cleanPath != root {
+						if strings.HasPrefix(name, ".") || quarantineNames[strings.ToLower(name)] {
+							return filepath.SkipDir
+						}
+						if unknownPath != "" && (cleanPath == unknownPath || isPathUnderDir(unknownPath, cleanPath)) {
+							return filepath.SkipDir
+						}
+						for _, sub := range otherLibSubtrees {
+							if cleanPath == sub || isPathUnderDir(sub, cleanPath) {
+								return filepath.SkipDir
+							}
+						}
+					}
+					return nil
+				}
+				if strings.HasPrefix(name, ".") {
+					return nil
+				}
+				if !supportedVideoExts[strings.ToLower(filepath.Ext(name))] || isJunkSampleFilename(name) {
+					return nil
+				}
+				totalDiscovered++
+				return nil
+			})
+		}
+	}
+	s.updateScanStatus(func(cur *model.MediaScanStatus) {
+		cur.Phase = "scanning"
+		cur.TotalFiles = totalDiscovered
+	})
+	modeLabel := "仅扫描文件"
+	if hydrate {
+		modeLabel = "扫描并刮削"
+	}
+	applog.Infof("media", "开始媒体库%s（启用库 %d 个，待扫视频文件 %d 个）", modeLabel, len(libs), totalDiscovered)
 
 	for _, lib := range libs {
 		if !lib.Enabled {
@@ -892,6 +974,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 				activePaths[cleanPath] = struct{}{}
 				s.updateScanStatus(func(cur *model.MediaScanStatus) {
 					cur.ScannedFiles++
+					cur.CurrentPath = filepath.Base(cleanPath)
 				})
 
 				// Incremental skip: unchanged size & mtime and already probed (unless force rescan).
@@ -1017,8 +1100,20 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 	st := s.updateScanStatus(func(cur *model.MediaScanStatus) {
 		cur.Running = false
 		cur.Phase = finalPhase
+		cur.CurrentPath = ""
+		cur.CurrentItem = ""
 		cur.FinishedAt = &fin
 	})
+	elapsed := time.Since(scanStart).Round(100 * time.Millisecond)
+	if st.ErrorCount > 0 || st.HydrateFailed > 0 {
+		applog.Warnf("media", "媒体库%s结束（耗时 %s）：文件 %d/%d，新增 %d，更新 %d，缺失 %d，刮削 %d/%d（成功 %d / 异常 %d），文件异常 %d",
+			modeLabel, elapsed, st.ScannedFiles, st.TotalFiles, st.AddedItems, st.UpdatedItems, st.MissingFiles,
+			st.HydrateDone, st.HydrateTotal, st.HydrateSucceeded, st.HydrateFailed, st.ErrorCount)
+	} else {
+		applog.Infof("media", "媒体库%s完成（耗时 %s）：文件 %d/%d，新增 %d，更新 %d，缺失 %d，刮削 %d/%d（成功 %d）",
+			modeLabel, elapsed, st.ScannedFiles, st.TotalFiles, st.AddedItems, st.UpdatedItems, st.MissingFiles,
+			st.HydrateDone, st.HydrateTotal, st.HydrateSucceeded)
+	}
 	s.notifyScanComplete()
 	return st, firstErr
 }
@@ -2149,6 +2244,19 @@ func (s *Service) hydrateItemAsync(itemID string) {
 	s.hydrateMu.Unlock()
 }
 
+type pendingHydrateTarget struct {
+	id    string
+	title string
+	year  string
+}
+
+func boolCheckMark(v string) string {
+	if strings.TrimSpace(v) != "" {
+		return "✓"
+	}
+	return "✗"
+}
+
 func (s *Service) hydratePendingItems(ctx context.Context) int {
 	if s == nil || s.store == nil || !s.hasAnyHydrationProvider() {
 		return 0
@@ -2156,7 +2264,7 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 	hasTMDB := s.tmdb != nil && s.cfgMgr != nil && strings.TrimSpace(s.cfgMgr.ReadOnly().TMDB.APIKey) != ""
 
 	// Gather top-level movies and series needing TMDB / multi-source enrichment.
-	var toHydrate []string
+	var toHydrate []pendingHydrateTarget
 	offset := 0
 	const pageSize = 100
 	for {
@@ -2175,8 +2283,12 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 			if it.ItemType != "movie" && it.ItemType != "series" {
 				continue
 			}
-			if it.Overview == "" || it.PosterPath == "" || it.Rating == 0 || (hasTMDB && it.TMDBID == "") {
-				toHydrate = append(toHydrate, it.ID)
+			if it.Overview == "" || it.PosterPath == "" || it.BackdropPath == "" || it.Rating == 0 || (hasTMDB && it.TMDBID == "") {
+				toHydrate = append(toHydrate, pendingHydrateTarget{
+					id:    it.ID,
+					title: it.Title,
+					year:  it.Year,
+				})
 			}
 		}
 		offset += len(items)
@@ -2185,33 +2297,82 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 		}
 	}
 
-	if len(toHydrate) == 0 {
+	totalTargets := len(toHydrate)
+	s.updateScanStatus(func(cur *model.MediaScanStatus) {
+		cur.HydrateTotal = totalTargets
+		cur.HydrateDone = 0
+		cur.HydrateSucceeded = 0
+		cur.HydrateFailed = 0
+		cur.CurrentItem = ""
+	})
+	if totalTargets == 0 {
+		applog.Info("media", "所有影片与剧集均已具备基础元数据与海报，无需额外刮削")
 		return 0
 	}
+	applog.Infof("media", "进入元数据与海报刮削阶段，共待处理 %d 部影片/剧集", totalTargets)
 
-	jobs := make(chan string, len(toHydrate))
-	for _, id := range toHydrate {
-		jobs <- id
+	jobs := make(chan pendingHydrateTarget, totalTargets)
+	for _, tgt := range toHydrate {
+		jobs <- tgt
 	}
 	close(jobs)
 
 	workers := defaultHydrateWorkers
-	if len(toHydrate) < workers {
-		workers = len(toHydrate)
+	if totalTargets < workers {
+		workers = totalTargets
 	}
 
-	var hydrated atomic.Int64
-	var wg sync.WaitGroup
+	var (
+		doneCount atomic.Int64
+		hydrated  atomic.Int64
+		wg        sync.WaitGroup
+	)
 	wg.Add(workers)
 	for i := 0; i < workers; i++ {
 		go func() {
 			defer wg.Done()
-			for id := range jobs {
+			for tgt := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
-				if _, err := s.hydrateItem(ctx, id, false, true); err == nil {
-					hydrated.Add(1)
+				s.updateScanStatus(func(cur *model.MediaScanStatus) {
+					cur.CurrentItem = tgt.title
+				})
+				item, err := s.hydrateItem(ctx, tgt.id, false, true)
+				idx := int(doneCount.Add(1))
+				if err != nil {
+					applog.Errorf("media", "[%d/%d] 刮削异常: 《%s》 -> %v", idx, totalTargets, tgt.title, err)
+					s.updateScanStatus(func(cur *model.MediaScanStatus) {
+						cur.HydrateDone++
+						cur.HydrateFailed++
+						cur.LastError = fmt.Sprintf("刮削《%s》失败: %v", tgt.title, err)
+					})
+					continue
+				}
+				hydrated.Add(1)
+				s.updateScanStatus(func(cur *model.MediaScanStatus) {
+					cur.HydrateDone++
+					cur.HydrateSucceeded++
+				})
+				if item != nil && (item.PosterPath != "" || item.Overview != "" || item.TMDBID != "" || item.DoubanID != "") {
+					src := "本地/NFO"
+					switch {
+					case item.TMDBID != "":
+						src = "TMDB:" + item.TMDBID
+					case item.DoubanID != "":
+						src = "豆瓣:" + item.DoubanID
+					case strings.Contains(item.PosterPath, "bgm.tv"):
+						src = "Bangumi"
+					}
+					yearTag := ""
+					if item.Year != "" {
+						yearTag = "(" + item.Year + ")"
+					}
+					applog.Infof("media", "[%d/%d] 刮削正常: 《%s》%s [%s | 海报%s 背景%s Logo%s]",
+						idx, totalTargets, item.Title, yearTag, src,
+						boolCheckMark(item.PosterPath), boolCheckMark(item.BackdropPath), boolCheckMark(item.LogoPath))
+				} else {
+					applog.Warnf("media", "[%d/%d] 未匹配到远端元数据或海报: 《%s》", idx, totalTargets, tgt.title)
 				}
 			}
 		}()
@@ -2223,7 +2384,17 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 // HydrateItem refreshes single-item metadata (and season episodes for series) via TMDB
 // and writes Kodi-compatible .nfo files when write_nfo is enabled.
 func (s *Service) HydrateItem(ctx context.Context, itemID string) (*model.MediaItem, error) {
-	return s.hydrateItem(ctx, itemID, true, false)
+	item, err := s.hydrateItem(ctx, itemID, true, false)
+	if err != nil {
+		applog.Errorf("media", "单条刮削失败 (%s): %v", itemID, err)
+		return nil, err
+	}
+	if item != nil {
+		applog.Infof("media", "单条刮削完成: 《%s》 [TMDB:%s | 海报%s 背景%s Logo%s]",
+			item.Title, item.TMDBID,
+			boolCheckMark(item.PosterPath), boolCheckMark(item.BackdropPath), boolCheckMark(item.LogoPath))
+	}
+	return item, nil
 }
 
 // HydrateItemWithOptions refreshes metadata via TMDB; when overwrite is false, only empty

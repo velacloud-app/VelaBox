@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"time"
 
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/embyaudit"
 	"velabox/internal/model"
@@ -332,6 +334,14 @@ type FanartTester interface {
 	TestConnection(ctx context.Context, baseURL, apiKey, proxy string) (bool, string, error)
 }
 
+// LogService defines unified application log querying, retention stats, export, and clearing.
+type LogService interface {
+	Query(opts applog.QueryOptions) applog.QueryResult
+	Stats() applog.Stats
+	Clear() error
+	ExportText(w io.Writer, opts applog.QueryOptions) error
+}
+
 // Dependencies wires all optional module services into the HTTP server.
 // Any nil service is handled gracefully by returning HTTP 503 on its routes.
 type Dependencies struct {
@@ -346,6 +356,7 @@ type Dependencies struct {
 	Media             MediaService
 	WebDAV            http.Handler
 	StorageGuard      StorageGuardService
+	Logs              LogService
 	TMDBTester        TMDBTester
 	FanartTester      FanartTester
 	Version           string

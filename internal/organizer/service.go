@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"velabox/internal/ai"
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/qb"
@@ -564,6 +565,14 @@ type organizeRecordBuffer struct {
 
 func (b *organizeRecordBuffer) add(summary *model.OrganizeRunSummary, rec model.OrganizeRecord, persist bool) {
 	summary.Records = append(summary.Records, rec)
+	switch rec.Status {
+	case "success":
+		applog.Infof("organizer", "整理成功: %s -> %s (%s)", filepath.Base(rec.SourcePath), rec.TargetPath, rec.TransferMode)
+	case "failed":
+		applog.Errorf("organizer", "整理失败: %s — %s", filepath.Base(rec.SourcePath), rec.Message)
+	case "unknown":
+		applog.Warnf("organizer", "整理未识别: %s — %s", filepath.Base(rec.SourcePath), rec.Message)
+	}
 	if !persist || b == nil || b.st == nil {
 		return
 	}
@@ -1104,7 +1113,31 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 	}
 
 	summary.FinishedAt = s.now()
+	logOrganizeRunSummary("qB 下载完成整理", summary, nil)
 	return summary, nil
+}
+
+func logOrganizeRunSummary(label string, summary *model.OrganizeRunSummary, runErr error) {
+	if runErr != nil {
+		applog.Errorf("organizer", "%s 异常: %v", label, runErr)
+		return
+	}
+	if summary == nil {
+		return
+	}
+	dryTag := ""
+	if summary.DryRun {
+		dryTag = "（演练）"
+	}
+	if summary.Failed > 0 {
+		applog.Warnf("organizer", "%s%s 完成含失败: 成功 %d / 失败 %d / 未识别 %d / 跳过 %d / 隔离 %d / AI %d",
+			label, dryTag, summary.Organized, summary.Failed, summary.Unknown, summary.Skipped, summary.Quarantined, summary.AICalls)
+	} else if summary.Organized > 0 || summary.Unknown > 0 || summary.Quarantined > 0 || summary.Trigger == "ai_organize" {
+		applog.Infof("organizer", "%s%s 完成: 成功 %d / 未识别 %d / 跳过 %d / 隔离 %d / AI %d",
+			label, dryTag, summary.Organized, summary.Unknown, summary.Skipped, summary.Quarantined, summary.AICalls)
+	} else if summary.Skipped > 0 {
+		applog.Debugf("organizer", "%s%s 完成: 跳过 %d 项（无新增整理）", label, dryTag, summary.Skipped)
+	}
 }
 
 // SyncDirectories walks configured SyncDirs (matching syncDirID or all enabled) and organizes new video files.
@@ -1358,6 +1391,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 			recBuf.flush(summary)
 			failBuf.flush()
 			s.flushPendingSubReconciles(pendingSubReconciles)
+			logOrganizeRunSummary("目录同步整理", summary, walkErr)
 			return summary, walkErr
 		}
 	}
@@ -1371,6 +1405,7 @@ func (s *Service) SyncDirectories(ctx context.Context, syncDirID string, dryRun 
 	}
 
 	summary.FinishedAt = s.now()
+	logOrganizeRunSummary("目录同步整理", summary, nil)
 	return summary, nil
 }
 
@@ -1644,6 +1679,7 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 		if !dryRun && cfg.Server.DataDir != "" {
 			_ = writeAuditReport(auditBase, runID, summary)
 		}
+		logOrganizeRunSummary("AI 媒体库整理", summary, walkErr)
 		return summary, walkErr
 	}
 
@@ -1654,9 +1690,11 @@ func (s *Service) RunAIOrganize(ctx context.Context, targetDir string, dryRun bo
 	summary.FinishedAt = time.Now()
 	if !dryRun && cfg.Server.DataDir != "" {
 		if err := writeAuditReport(auditBase, runID, summary); err != nil {
+			logOrganizeRunSummary("AI 媒体库整理", summary, err)
 			return summary, fmt.Errorf("organizer: write audit report: %w", err)
 		}
 	}
+	logOrganizeRunSummary("AI 媒体库整理", summary, nil)
 	return summary, nil
 }
 

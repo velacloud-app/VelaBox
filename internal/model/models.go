@@ -979,17 +979,24 @@ type MediaCapabilities struct {
 }
 
 type MediaScanStatus struct {
-	Running      bool       `json:"running"`
-	Phase        string     `json:"phase,omitempty"`
-	ScannedFiles int        `json:"scanned_files"`
-	AddedItems   int        `json:"added_items"`
-	UpdatedItems int        `json:"updated_items"`
-	MissingFiles int        `json:"missing_files"`
-	ErrorCount   int        `json:"error_count"`
-	LastError    string     `json:"last_error,omitempty"`
-	Warnings     []string   `json:"warnings,omitempty"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	Running          bool       `json:"running"`
+	Phase            string     `json:"phase,omitempty"`
+	TotalFiles       int        `json:"total_files"`
+	ScannedFiles     int        `json:"scanned_files"`
+	CurrentPath      string     `json:"current_path,omitempty"`
+	AddedItems       int        `json:"added_items"`
+	UpdatedItems     int        `json:"updated_items"`
+	MissingFiles     int        `json:"missing_files"`
+	HydrateTotal     int        `json:"hydrate_total"`
+	HydrateDone      int        `json:"hydrate_done"`
+	HydrateSucceeded int        `json:"hydrate_succeeded"`
+	HydrateFailed    int        `json:"hydrate_failed"`
+	CurrentItem      string     `json:"current_item,omitempty"`
+	ErrorCount       int        `json:"error_count"`
+	LastError        string     `json:"last_error,omitempty"`
+	Warnings         []string   `json:"warnings,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	FinishedAt       *time.Time `json:"finished_at,omitempty"`
 }
 
 type MediaStats struct {

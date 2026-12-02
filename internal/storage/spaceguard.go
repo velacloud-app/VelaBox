@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/qb"
@@ -306,6 +307,7 @@ func (g *SpaceGuard) RunCleanup(ctx context.Context, trigger string, dryRun bool
 		report.MountsAfter = cloneMountStatuses(mountsBefore)
 		report.FinishedAt = deps.nowFn()
 		report.Summary = fmt.Sprintf("all %d mount(s) at or below %.1f%% threshold", len(mountsBefore), sgCfg.TriggerPercent)
+		applog.Debugf("storage", "空间守卫巡检正常 (%s): %s", trigger, report.Summary)
 		return report, nil
 	}
 
@@ -487,6 +489,28 @@ func (g *SpaceGuard) RunCleanup(ctx context.Context, trigger string, dryRun bool
 
 	report.Summary = buildReportSummary(report)
 	g.recordCompletedReport(report, deps.store)
+	errItems := 0
+	for _, it := range report.Items {
+		if it.Action == "error" || it.Error != "" {
+			errItems++
+		}
+	}
+	dryTag := ""
+	if dryRun {
+		dryTag = "·模拟"
+	}
+	freedMB := float64(report.TotalFreedBytes) / (1024 * 1024)
+	switch {
+	case report.CircuitTriggered:
+		applog.Warnf("storage", "空间守卫触发熔断 (%s%s): 释放 %.1f MB，处理 %d 项，异常 %d 项 (%s)",
+			trigger, dryTag, freedMB, len(report.Items), errItems, report.Summary)
+	case errItems > 0:
+		applog.Warnf("storage", "空间守卫清理含异常 (%s%s): 释放 %.1f MB，处理 %d 项，异常 %d 项 (%s)",
+			trigger, dryTag, freedMB, len(report.Items), errItems, report.Summary)
+	case report.TotalFreedBytes > 0 || len(report.Items) > 0 || forceRun:
+		applog.Infof("storage", "空间守卫清理完成 (%s%s): 释放 %.1f MB，处理 %d 项 (%s)",
+			trigger, dryTag, freedMB, len(report.Items), report.Summary)
+	}
 	return cloneReport(report), nil
 }
 

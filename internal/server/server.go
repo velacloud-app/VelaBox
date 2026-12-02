@@ -329,6 +329,9 @@ func (s *Server) buildHandler() http.Handler {
 	// Disk Space Guard (>96% Auto-Cleanup)
 	s.registerStorageRoutes(mux)
 
+	// Unified Application Logs (10 MiB rolling retention)
+	s.registerLogRoutes(mux)
+
 	// JSON 404 for unknown API paths
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "api endpoint not found")

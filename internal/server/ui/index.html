@@ -2207,15 +2207,222 @@
     /* VelaCinema Scan Progress Banner */
     .vc-scan-banner {
       display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px 15px;
+      border-radius: var(--rp-r-lg);
+      background: color-mix(in srgb, var(--rp-accent) 10%, var(--rp-surface));
+      border: 1px solid color-mix(in srgb, var(--rp-accent) 34%, transparent);
+      font-size: 13px;
+    }
+    .vc-scan-banner.is-err {
+      background: color-mix(in srgb, var(--rp-love) 10%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-love) 38%, transparent);
+    }
+    .vc-scan-banner.is-ok {
+      background: color-mix(in srgb, var(--rp-foam) 10%, var(--rp-surface));
+      border-color: color-mix(in srgb, var(--rp-foam) 36%, transparent);
+    }
+    .vc-scan-top {
+      display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       flex-wrap: wrap;
-      padding: 10px 14px;
+    }
+    .vc-scan-prog-track {
+      width: 100%;
+      height: 6px;
+      border-radius: var(--rp-r-pill);
+      background: color-mix(in srgb, var(--rp-muted) 22%, transparent);
+      overflow: hidden;
+    }
+    .vc-scan-prog-fill {
+      height: 100%;
+      border-radius: var(--rp-r-pill);
+      background: linear-gradient(90deg, var(--rp-accent), var(--rp-foam));
+      transition: width 0.25s ease;
+    }
+    .vc-scan-prog-fill.indeterminate {
+      width: 38% !important;
+      animation: vcScanSlide 1.3s ease-in-out infinite;
+    }
+    @keyframes vcScanSlide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+    .vc-scan-sub {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--rp-subtle);
+    }
+    .vc-scan-current {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--rp-mono);
+      font-size: 11.5px;
+      color: var(--rp-muted);
+    }
+
+    /* Unified Log Center */
+    .log-stats-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 900px) {
+      .log-stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .log-stat-card {
+      padding: 12px 14px;
       border-radius: var(--rp-r-lg);
-      background: color-mix(in srgb, var(--rp-accent) 12%, var(--rp-surface));
-      border: 1px solid color-mix(in srgb, var(--rp-accent) 36%, transparent);
-      font-size: 13px;
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-stat-card.clickable { cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease; }
+    .log-stat-card.clickable:hover { border-color: var(--rp-accent); transform: translateY(-1px); }
+    .log-stat-lbl { font-size: 12px; color: var(--rp-muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .log-stat-val { font-size: 20px; font-weight: 700; font-family: var(--rp-mono); line-height: 1.2; }
+    .log-disk-track {
+      width: 100%;
+      height: 6px;
+      border-radius: var(--rp-r-pill);
+      background: color-mix(in srgb, var(--rp-muted) 20%, transparent);
+      overflow: hidden;
+    }
+    .log-disk-fill {
+      height: 100%;
+      border-radius: var(--rp-r-pill);
+      background: var(--rp-accent);
+      transition: width 0.25s ease;
+    }
+    .log-disk-fill.warn { background: var(--rp-gold); }
+    .log-disk-fill.hot { background: var(--rp-love); }
+    .log-mod-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .log-mod-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--rp-r-pill);
+      border: 1px solid var(--rp-border);
+      background: var(--rp-surface);
+      color: var(--rp-subtle);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .log-mod-pill:hover { border-color: var(--rp-accent); color: var(--rp-text); }
+    .log-mod-pill.active {
+      background: color-mix(in srgb, var(--rp-accent) 16%, var(--rp-surface));
+      border-color: var(--rp-accent);
+      color: var(--rp-text);
+      font-weight: 600;
+    }
+    .log-mod-cnt {
+      font-family: var(--rp-mono);
+      font-size: 11px;
+      opacity: 0.78;
+    }
+    .log-console {
+      border-radius: var(--rp-r-lg);
+      border: 1px solid var(--rp-border);
+      background: var(--rp-surface);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .log-console-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--rp-border);
+      background: color-mix(in srgb, var(--rp-overlay) 65%, var(--rp-surface));
+      font-size: 12px;
+      color: var(--rp-muted);
+      flex-wrap: wrap;
+    }
+    .log-list {
+      max-height: 62vh;
+      min-height: 320px;
+      overflow-y: auto;
+      font-family: var(--rp-mono);
+      font-size: 12.2px;
+      line-height: 1.55;
+    }
+    .log-row {
+      display: grid;
+      grid-template-columns: 74px 54px 86px minmax(0, 1fr);
+      gap: 8px;
+      align-items: baseline;
+      padding: 6px 14px;
+      border-bottom: 1px solid color-mix(in srgb, var(--rp-border) 55%, transparent);
+      cursor: pointer;
+      transition: background 0.1s ease;
+    }
+    .log-row:hover { background: color-mix(in srgb, var(--rp-accent) 7%, transparent); }
+    .log-row.lvl-warn { background: color-mix(in srgb, var(--rp-gold) 7%, transparent); }
+    .log-row.lvl-error { background: color-mix(in srgb, var(--rp-love) 9%, transparent); }
+    .log-row.lvl-debug { opacity: 0.78; }
+    .log-ts { color: var(--rp-muted); font-size: 11.5px; white-space: nowrap; }
+    .log-lvl {
+      display: inline-flex;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+    .log-lvl.info { background: color-mix(in srgb, var(--rp-foam) 16%, transparent); color: var(--rp-foam); }
+    .log-lvl.warn { background: color-mix(in srgb, var(--rp-gold) 20%, transparent); color: var(--rp-gold); }
+    .log-lvl.error { background: color-mix(in srgb, var(--rp-love) 22%, transparent); color: var(--rp-love); }
+    .log-lvl.debug { background: color-mix(in srgb, var(--rp-muted) 16%, transparent); color: var(--rp-muted); }
+    .log-mod {
+      display: inline-flex;
+      justify-content: center;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-family: var(--rp-sans);
+      font-weight: 500;
+      background: color-mix(in srgb, var(--rp-accent) 12%, transparent);
+      color: var(--rp-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .log-msg {
+      color: var(--rp-text);
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+    .log-row.lvl-error .log-msg { color: color-mix(in srgb, var(--rp-love) 75%, var(--rp-text)); }
+    @media (max-width: 720px) {
+      .log-row {
+        grid-template-columns: 64px 48px minmax(0, 1fr);
+        gap: 6px;
+        padding: 7px 10px;
+      }
+      .log-msg { grid-column: 1 / -1; }
     }
 
     /* VelaCinema Hero Spotlight */
@@ -3149,6 +3356,11 @@
 
         <div class="rp-nav-group" data-group="settings">
           <div class="rp-group-title">系统</div>
+          <button class="rp-nav" data-tab="logs" data-group="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+            <span>运行日志</span>
+            <span class="rp-nav-cnt" id="nav-log-err-cnt" style="display:none;">0</span>
+          </button>
           <button class="rp-nav" data-tab="config" data-group="settings">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
             <span>系统配置</span>
@@ -3173,7 +3385,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.4.0</span>
+            <span id="version-badge">v1.5.0</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4308,6 +4520,88 @@
           </div>
         </section>
 
+        <!-- TAB: 运行日志 -->
+        <section id="tab-logs" class="tab-pane">
+          <div class="rp-head">
+            <div class="rp-head-row">
+              <div class="rp-title">
+                <h1 class="rp-h1">运行日志中心</h1>
+                <span class="rp-hint">汇集扫描刮削 · 订阅跟踪 · 馒头刷流 · qB 下载 · AI 整理 · 空间守卫与系统日志（上限 10 MB，超出自动滚动删除最早日志）</span>
+              </div>
+              <div class="rp-cluster">
+                <button class="rp-btn sm accent" id="logs-live-btn" onclick="toggleLogsLive()">● 实时刷新中</button>
+                <button class="rp-btn sm" onclick="loadLogs(true)">立即刷新</button>
+                <button class="rp-btn sm" onclick="downloadLogs()">导出 .log</button>
+                <button class="rp-btn sm danger" onclick="clearLogs()">清空日志</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="logs-scan-card" class="vc-scan-banner" style="display:none;"></div>
+
+          <div class="log-stats-grid">
+            <div class="log-stat-card">
+              <div class="log-stat-lbl">
+                <span>日志磁盘占用（满 10 MB 自动淘汰最早）</span>
+                <span class="rp-mono" id="logs-disk-files">0 分片</span>
+              </div>
+              <div class="log-stat-val" id="logs-disk-usage">0 KB / 10.00 MB</div>
+              <div class="log-disk-track"><div class="log-disk-fill" id="logs-disk-bar" style="width:0%"></div></div>
+            </div>
+            <div class="log-stat-card clickable" onclick="setLogsLevelFilter('all')" title="点击查看全部级别日志">
+              <div class="log-stat-lbl"><span>内存活跃日志</span><span class="rp-tag">全部</span></div>
+              <div class="log-stat-val" id="logs-stat-total">0</div>
+            </div>
+            <div class="log-stat-card clickable" onclick="setLogsLevelFilter('warn')" title="点击仅查看警告日志">
+              <div class="log-stat-lbl"><span>警告 (WARN)</span><span class="rp-tag warn">关注</span></div>
+              <div class="log-stat-val" id="logs-stat-warn" style="color:var(--rp-gold);">0</div>
+            </div>
+            <div class="log-stat-card clickable" onclick="setLogsLevelFilter('error')" title="点击仅查看异常日志">
+              <div class="log-stat-lbl"><span>异常 (ERROR)</span><span class="rp-tag err">排查</span></div>
+              <div class="log-stat-val" id="logs-stat-error" style="color:var(--rp-love);">0</div>
+            </div>
+          </div>
+
+          <div class="rp-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+            <div class="log-mod-pills" id="logs-module-pills">
+              <button class="log-mod-pill active" data-log-mod="all" onclick="setLogsModuleFilter('all')">全部 <span class="log-mod-cnt" id="log-cnt-all">0</span></button>
+              <button class="log-mod-pill" data-log-mod="media" onclick="setLogsModuleFilter('media')">媒体扫描/刮削 <span class="log-mod-cnt" id="log-cnt-media">0</span></button>
+              <button class="log-mod-pill" data-log-mod="subscribe" onclick="setLogsModuleFilter('subscribe')">豆瓣与订阅 <span class="log-mod-cnt" id="log-cnt-subscribe">0</span></button>
+              <button class="log-mod-pill" data-log-mod="brush" onclick="setLogsModuleFilter('brush')">馒头刷流 <span class="log-mod-cnt" id="log-cnt-brush">0</span></button>
+              <button class="log-mod-pill" data-log-mod="download" onclick="setLogsModuleFilter('download')">qB 下载 <span class="log-mod-cnt" id="log-cnt-download">0</span></button>
+              <button class="log-mod-pill" data-log-mod="organizer" onclick="setLogsModuleFilter('organizer')">AI 整理 <span class="log-mod-cnt" id="log-cnt-organizer">0</span></button>
+              <button class="log-mod-pill" data-log-mod="storage" onclick="setLogsModuleFilter('storage')">空间守卫 <span class="log-mod-cnt" id="log-cnt-storage">0</span></button>
+              <button class="log-mod-pill" data-log-mod="scheduler" onclick="setLogsModuleFilter('scheduler')">定时调度 <span class="log-mod-cnt" id="log-cnt-scheduler">0</span></button>
+              <button class="log-mod-pill" data-log-mod="system" onclick="setLogsModuleFilter('system')">系统与更新 <span class="log-mod-cnt" id="log-cnt-system">0</span></button>
+            </div>
+            <div class="rp-cluster" style="gap:8px;flex-wrap:wrap;">
+              <select id="logs-level-select" onchange="onLogsFilterChange()" style="width:170px;">
+                <option value="all">全部级别</option>
+                <option value="warn+">仅异常 (WARN + ERROR)</option>
+                <option value="error">仅错误 (ERROR)</option>
+                <option value="warn">仅警告 (WARN)</option>
+                <option value="info">仅信息 (INFO)</option>
+                <option value="debug">仅调试 (DEBUG)</option>
+              </select>
+              <input type="text" id="logs-search-input" placeholder="搜索片名、种子名、订阅名、路径或报错信息..." style="flex:1;min-width:220px;" oninput="debouncedLoadLogs()" onkeydown="if(event.key==='Enter')loadLogs(true)" />
+              <select id="logs-limit-select" onchange="onLogsFilterChange()" style="width:120px;">
+                <option value="100">显示 100 条</option>
+                <option value="200" selected>显示 200 条</option>
+                <option value="500">显示 500 条</option>
+                <option value="1000">显示 1000 条</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="log-console">
+            <div class="log-console-head">
+              <span id="logs-result-meta">正在加载日志...</span>
+              <span class="rp-label">点击任意一行可快速复制 · 最新日志在最上方</span>
+            </div>
+            <div class="log-list" id="logs-list"></div>
+          </div>
+        </section>
+
         <!-- TAB 6: 系统配置 -->
         <section id="tab-config" class="tab-pane">
           <div class="rp-head">
@@ -4361,7 +4655,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.4.0</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.0</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5145,6 +5439,18 @@
       storageGuardStatus: null,
       storageLogs: [],
       storageRunning: false,
+      logsModule: 'all',
+      logsLevel: 'all',
+      logsKeyword: '',
+      logsLimit: 200,
+      logsItems: [],
+      logsStats: null,
+      logsLatestId: 0,
+      logsLive: true,
+      logsPollTimer: null,
+      logsSearchTimer: null,
+      logsLoading: false,
+      cinemaScanJustFinished: false,
       pagers: {
         mteam:      { page: 1, pageSize: 20, total: 0, totalPages: 0 },
         brushTasks: { page: 1, pageSize: 20, total: 0, totalPages: 0 },
@@ -5275,6 +5581,7 @@
       { label: 'AI 未识别归位与缺失剧集补全', hint: '动作', run: () => openEmbyAuditFromDash() },
       { label: 'AI 豆瓣订阅准确度核验', hint: '动作', run: () => openSubAuditFromDash() },
       { label: '磁盘空间守卫设置 (>96%)', hint: '系统', run: () => openStorageSettings() },
+      { label: '运行日志中心（扫描/订阅/刷流/下载）', hint: '页面', run: () => switchTab('logs') },
       { label: '系统配置', hint: '页面', run: () => switchTab('config') },
       { label: '自动更新 / 检查新版本', hint: '系统', run: () => openUpdateSettings() },
       { label: '立即同步 qBittorrent 种子', hint: '动作', run: () => quickAction('/api/v1/qb/sync', '已完成 qB 同步') },
@@ -5812,6 +6119,7 @@
     function switchTab(tab) {
       if (tab !== 'ai') stopEmbyAuditPoll();
       if (tab !== 'config' && !state.updateApplying) stopUpdatePoll();
+      if (tab !== 'logs') stopLogsPoll();
       state.activeTab = tab;
       document.querySelectorAll('#side-links .rp-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('#mobile-hubbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -5857,6 +6165,7 @@
         case 'subscribe': loadSubscribeTab(); break;
         case 'emby': loadEmbyTab(); break;
         case 'ai': loadAITab(); break;
+        case 'logs': loadLogsTab(); break;
         case 'config': loadConfig(); break;
       }
     }
@@ -5872,7 +6181,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.4.0';
+        const ver = h.version || 'v1.5.0';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -10805,7 +11114,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.4.0';
+      const curVer = snap.current_version || 'v1.5.0';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12578,6 +12887,7 @@
           method: 'POST',
           body: { async: true, hydrate: !!scrape, force: false }
         });
+        state.cinemaScanJustFinished = false;
         toast(scrape ? '已启动后台扫描与 TMDB 刮削' : '已启动后台媒体库扫描');
         if (res && typeof res === 'object') renderCinemaScanBanner(res);
         state.cinemaScanPollErrors = 0;
@@ -12601,23 +12911,122 @@
       return triggerMediaScanFromAnywhere(!!scrape);
     }
 
+    function buildCinemaScanBannerHTML(st, showLogBtn) {
+      if (!st) return '';
+      const phase = String(st.phase || 'scanning');
+      const totalFiles = Number(st.total_files || 0);
+      const scannedFiles = Number(st.scanned_files || 0);
+      const added = Number(st.added_items || 0);
+      const updated = Number(st.updated_items || 0);
+      const errCnt = Number(st.error_count || 0);
+      const hydTotal = Number(st.hydrate_total || 0);
+      const hydDone = Number(st.hydrate_done || 0);
+      const hydOk = Number(st.hydrate_succeeded || 0);
+      const hydFail = Number(st.hydrate_failed || 0);
+      const curPath = String(st.current_path || '').trim();
+      const curItem = String(st.current_item || '').trim();
+
+      const logBtn = showLogBtn
+        ? `<button class="rp-btn sm quiet" onclick="openLogsForModule('media')">查看实时日志 →</button>`
+        : '';
+
+      if (st.running) {
+        let phaseLabel = '正在扫描媒体文件';
+        let pct = 0;
+        let indeterminate = false;
+        let detailText = '';
+        let curText = '';
+        if (phase === 'discovering') {
+          phaseLabel = '正在统计待扫视频文件...';
+          indeterminate = true;
+          detailText = totalFiles > 0 ? `已发现 ${totalFiles} 个待扫视频文件` : '正在遍历已启用的媒体库目录';
+        } else if (phase === 'hydrating') {
+          phaseLabel = '正在刮削元数据与海报';
+          if (hydTotal > 0) {
+            pct = Math.min(100, Math.round((hydDone / hydTotal) * 100));
+            detailText = `刮削进度 ${hydDone} / ${hydTotal} (${pct}%) · 正常 ${hydOk} · 异常/未匹配 ${hydFail}（文件已扫 ${scannedFiles}${totalFiles > 0 ? '/' + totalFiles : ''}）`;
+          } else {
+            indeterminate = true;
+            detailText = `准备刮削元数据与海报（已扫 ${scannedFiles} 文件，新增 ${added}，更新 ${updated}）`;
+          }
+          if (curItem) curText = `当前刮削: 《${curItem}》`;
+        } else {
+          phaseLabel = '正在扫描媒体文件';
+          if (totalFiles > 0) {
+            pct = Math.min(100, Math.round((scannedFiles / totalFiles) * 100));
+            detailText = `文件进度 ${scannedFiles} / ${totalFiles} (${pct}%) · 新增 ${added} · 更新 ${updated}${errCnt ? ` · 异常 ${errCnt}` : ''}`;
+          } else {
+            indeterminate = true;
+            detailText = `已扫 ${scannedFiles} 文件 · 新增 ${added} · 更新 ${updated}${errCnt ? ` · 异常 ${errCnt}` : ''}`;
+          }
+          if (curPath) curText = `当前文件: ${curPath}`;
+        }
+        return `<div class="vc-scan-top">
+            <div class="rp-cluster" style="gap:8px;flex-wrap:wrap;">
+              <span class="rp-tag accent vc-pulse"><span class="rp-tag-dot"></span>${esc(phaseLabel)}</span>
+              <span class="rp-mono" style="font-size:12.5px;">${esc(detailText)}</span>
+            </div>
+            <div class="rp-cluster" style="gap:6px;">${logBtn}</div>
+          </div>
+          <div class="vc-scan-prog-track"><div class="vc-scan-prog-fill${indeterminate ? ' indeterminate' : ''}" style="width:${indeterminate ? 38 : pct}%"></div></div>
+          ${curText ? `<div class="vc-scan-sub"><span class="vc-scan-current" title="${esc(curText)}">${esc(curText)}</span></div>` : ''}`;
+      }
+
+      if (st.last_error) {
+        return `<div class="vc-scan-top">
+            <div class="rp-cluster" style="gap:8px;flex-wrap:wrap;">
+              <span class="rp-tag err">上次扫描异常</span>
+              <span class="rp-label">${esc(st.last_error)}</span>
+            </div>
+            <div class="rp-cluster" style="gap:6px;">
+              ${logBtn}
+              <button class="rp-btn sm quiet" onclick="dismissCinemaScanBanner()">关闭</button>
+            </div>
+          </div>`;
+      }
+
+      if (state.cinemaScanJustFinished) {
+        const hydSummary = hydTotal > 0 ? ` · 刮削 ${hydDone}/${hydTotal}（正常 ${hydOk}，异常/未匹配 ${hydFail}）` : '';
+        const errPart = errCnt > 0 ? ` · 文件异常 ${errCnt}` : '';
+        return `<div class="vc-scan-top">
+            <div class="rp-cluster" style="gap:8px;flex-wrap:wrap;">
+              <span class="rp-tag ${errCnt > 0 || hydFail > 0 ? 'warn' : 'ok'}">扫描并刮削已完成</span>
+              <span class="rp-mono" style="font-size:12.5px;">共扫 ${scannedFiles}${totalFiles > 0 ? '/' + totalFiles : ''} 文件 · 新增 ${added} · 更新 ${updated}${errPart}${hydSummary}</span>
+            </div>
+            <div class="rp-cluster" style="gap:6px;">
+              ${logBtn}
+              <button class="rp-btn sm quiet" onclick="dismissCinemaScanBanner()">关闭</button>
+            </div>
+          </div>`;
+      }
+      return '';
+    }
+
+    function dismissCinemaScanBanner() {
+      state.cinemaScanJustFinished = false;
+      const el = document.getElementById('cinema-scan-banner');
+      if (el) { el.style.display = 'none'; el.innerHTML = ''; }
+      const logCard = document.getElementById('logs-scan-card');
+      if (logCard) { logCard.style.display = 'none'; logCard.innerHTML = ''; }
+    }
+
     function renderCinemaScanBanner(st) {
       state.cinemaScanStatus = st;
-      const el = document.getElementById('cinema-scan-banner');
-      if (!el) return;
-      if (!st || (!st.running && !st.last_error)) {
-        el.style.display = 'none';
-        return;
-      }
-      el.style.display = 'flex';
-      if (st.running) {
-        el.innerHTML = `<div class="rp-cluster" style="gap:8px;">
-            <span class="rp-tag accent vc-pulse"><span class="rp-tag-dot"></span>正在扫描媒体库</span>
-            <span>阶段: <strong>${esc(st.phase || 'scanning')}</strong></span>
-            <span class="rp-mono rp-label">已扫 ${st.scanned_files || 0} 文件 · 新增 ${st.added_items || 0} · 更新 ${st.updated_items || 0}${st.error_count ? ` · 异常 ${st.error_count}` : ''}</span>
-          </div>`;
-      } else if (st.last_error) {
-        el.innerHTML = `<div class="rp-cluster" style="gap:8px;"><span class="rp-tag err">上次扫描异常</span><span class="rp-label">${esc(st.last_error)}</span></div>`;
+      const targets = [
+        { el: document.getElementById('cinema-scan-banner'), showLogBtn: true },
+        { el: document.getElementById('logs-scan-card'), showLogBtn: false }
+      ];
+      const shouldShow = !!(st && (st.running || st.last_error || state.cinemaScanJustFinished));
+      for (const t of targets) {
+        if (!t.el) continue;
+        if (!shouldShow) {
+          t.el.style.display = 'none';
+          t.el.className = 'vc-scan-banner';
+          continue;
+        }
+        t.el.style.display = 'flex';
+        t.el.className = 'vc-scan-banner' + (st.running ? '' : (st.last_error ? ' is-err' : ' is-ok'));
+        t.el.innerHTML = buildCinemaScanBannerHTML(st, t.showLogBtn);
       }
     }
 
@@ -12636,9 +13045,12 @@
         try {
           const st = await api('/api/v1/media/scan/status');
           state.cinemaScanPollErrors = 0;
+          if (!st || !st.running) {
+            state.cinemaScanJustFinished = true;
+          }
           renderCinemaScanBanner(st);
           if (st && st.running) {
-            const nextDelay = (typeof document !== 'undefined' && document.hidden) ? 4000 : 1800;
+            const nextDelay = (typeof document !== 'undefined' && document.hidden) ? 4000 : 1200;
             state.cinemaScanPollTimer = setTimeout(tick, nextDelay);
           } else {
             const warns = Array.isArray(st?.warnings) ? st.warnings.filter(Boolean) : [];
@@ -12647,7 +13059,8 @@
             } else if (warns.length > 0) {
               toast(`媒体库扫描完成：新增 ${st?.added_items || 0}，更新 ${st?.updated_items || 0}（提示：${warns[0]}）`, 'warn');
             } else {
-              toast(`媒体库扫描完成：新增 ${st?.added_items || 0}，更新 ${st?.updated_items || 0}`);
+              const hydNote = st?.hydrate_total ? `，刮削正常 ${st.hydrate_succeeded || 0}/${st.hydrate_total}` : '';
+              toast(`媒体库扫描完成：新增 ${st?.added_items || 0}，更新 ${st?.updated_items || 0}${hydNote}`);
             }
             state.embyAuditDirty = true;
             state.cinemaHubDirty = true;
@@ -12659,6 +13072,9 @@
             }
             if (state.activeTab === 'emby') {
               loadEmbyTab();
+            }
+            if (state.activeTab === 'logs') {
+              loadLogs(false);
             }
           }
         } catch (_) {
@@ -14115,6 +14531,319 @@
       }
     }
 
+    // --- Unified Log Center (10 MiB Rolling Persistence) ---
+    const LOG_MODULE_LABELS = {
+      media: '媒体刮削',
+      subscribe: '订阅跟踪',
+      brush: '馒头刷流',
+      download: 'qB 下载',
+      organizer: 'AI 整理',
+      ai: 'AI 分析',
+      audit: '库核验',
+      storage: '空间守卫',
+      scheduler: '定时调度',
+      updater: '自动更新',
+      system: '系统'
+    };
+
+    const LOG_MODULE_QUERY_MAP = {
+      all: '',
+      media: 'media',
+      subscribe: 'subscribe',
+      brush: 'brush',
+      download: 'download',
+      organizer: 'organizer,ai,audit',
+      storage: 'storage',
+      scheduler: 'scheduler',
+      system: 'system,updater'
+    };
+
+    function formatLogBytes(bytes) {
+      const n = Number(bytes || 0);
+      if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+      if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+      return n + ' B';
+    }
+
+    function formatLogShortTime(ts) {
+      const s = String(ts || '');
+      const tIdx = s.indexOf('T');
+      if (tIdx >= 0 && s.length >= tIdx + 9) return s.slice(tIdx + 1, tIdx + 9);
+      return s.slice(0, 19);
+    }
+
+    function openLogsForModule(mod) {
+      state.logsModule = mod || 'all';
+      switchTab('logs');
+    }
+
+    function loadLogsTab() {
+      syncLogsModulePills();
+      syncLogsLiveButton();
+      loadLogs(true);
+      refreshScanStatusForLogs();
+      if (state.logsLive) startLogsPoll();
+    }
+
+    async function refreshScanStatusForLogs() {
+      try {
+        const st = await api('/api/v1/media/scan/status');
+        if (st) {
+          renderCinemaScanBanner(st);
+          if (st.running) startCinemaScanPoll();
+        }
+      } catch (_) {}
+    }
+
+    function syncLogsModulePills() {
+      document.querySelectorAll('#logs-module-pills .log-mod-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.logMod === state.logsModule);
+      });
+    }
+
+    function syncLogsLiveButton() {
+      const btn = document.getElementById('logs-live-btn');
+      if (!btn) return;
+      if (state.logsLive) {
+        btn.classList.add('accent');
+        btn.textContent = '● 实时刷新中';
+      } else {
+        btn.classList.remove('accent');
+        btn.textContent = '已暂停刷新';
+      }
+    }
+
+    function toggleLogsLive() {
+      state.logsLive = !state.logsLive;
+      syncLogsLiveButton();
+      if (state.logsLive) {
+        loadLogs(false);
+        startLogsPoll();
+      } else {
+        stopLogsPoll();
+      }
+    }
+
+    function stopLogsPoll() {
+      if (state.logsPollTimer) {
+        clearTimeout(state.logsPollTimer);
+        state.logsPollTimer = null;
+      }
+    }
+
+    function startLogsPoll() {
+      stopLogsPoll();
+      if (!state.logsLive || state.activeTab !== 'logs') return;
+      const tick = async () => {
+        state.logsPollTimer = null;
+        if (!state.logsLive || state.activeTab !== 'logs') return;
+        if (typeof document === 'undefined' || !document.hidden) {
+          await loadLogs(false);
+        }
+        if (state.logsLive && state.activeTab === 'logs') {
+          const delay = (typeof document !== 'undefined' && document.hidden) ? 5000 : 2000;
+          state.logsPollTimer = setTimeout(tick, delay);
+        }
+      };
+      state.logsPollTimer = setTimeout(tick, 2000);
+    }
+
+    function setLogsModuleFilter(mod) {
+      state.logsModule = mod || 'all';
+      syncLogsModulePills();
+      loadLogs(true);
+    }
+
+    function setLogsLevelFilter(lvl) {
+      state.logsLevel = lvl || 'all';
+      const sel = document.getElementById('logs-level-select');
+      if (sel) sel.value = state.logsLevel;
+      loadLogs(true);
+    }
+
+    function onLogsFilterChange() {
+      const lvlSel = document.getElementById('logs-level-select');
+      const limSel = document.getElementById('logs-limit-select');
+      if (lvlSel) state.logsLevel = lvlSel.value || 'all';
+      if (limSel) state.logsLimit = parseInt(limSel.value || '200', 10) || 200;
+      loadLogs(true);
+    }
+
+    function debouncedLoadLogs() {
+      if (state.logsSearchTimer) clearTimeout(state.logsSearchTimer);
+      state.logsSearchTimer = setTimeout(() => {
+        const inp = document.getElementById('logs-search-input');
+        state.logsKeyword = inp ? inp.value.trim() : '';
+        loadLogs(true);
+      }, 240);
+    }
+
+    function buildLogsQueryParams(includeLimit) {
+      const params = new URLSearchParams();
+      const modQuery = LOG_MODULE_QUERY_MAP[state.logsModule] || (state.logsModule !== 'all' ? state.logsModule : '');
+      if (modQuery) params.set('module', modQuery);
+      if (state.logsLevel && state.logsLevel !== 'all') params.set('level', state.logsLevel);
+      const inp = document.getElementById('logs-search-input');
+      const kw = inp ? inp.value.trim() : state.logsKeyword;
+      state.logsKeyword = kw;
+      if (kw) params.set('q', kw);
+      if (includeLimit) params.set('limit', String(state.logsLimit || 200));
+      return params;
+    }
+
+    async function loadLogs(reset) {
+      if (state.logsLoading) return;
+      state.logsLoading = true;
+      try {
+        const params = buildLogsQueryParams(true);
+        if (!reset && state.logsLatestId > 0) {
+          params.set('after_id', String(state.logsLatestId));
+        }
+        const res = await api('/api/v1/logs?' + params.toString());
+        if (!res) return;
+        const incoming = Array.isArray(res.items) ? res.items.slice().reverse() : [];
+        if (reset || state.logsLatestId <= 0) {
+          state.logsItems = incoming;
+        } else if (incoming.length > 0) {
+          const seen = new Set(state.logsItems.map(x => x.id));
+          const merged = incoming.filter(x => !seen.has(x.id)).concat(state.logsItems);
+          const cap = Math.max(state.logsLimit || 200, 100);
+          state.logsItems = merged.slice(0, cap);
+        }
+        if (typeof res.latest_id === 'number' && res.latest_id > 0) {
+          state.logsLatestId = res.latest_id;
+        } else if (reset) {
+          state.logsLatestId = 0;
+        }
+        state.logsStats = res.stats || null;
+        renderLogsUI(res);
+      } catch (e) {
+        if (reset) reportErr('加载运行日志失败', e);
+      } finally {
+        state.logsLoading = false;
+      }
+    }
+
+    function renderLogsUI(res) {
+      const st = state.logsStats || (res && res.stats) || {};
+      const totalBytes = Number(st.total_bytes || 0);
+      const maxBytes = Number(st.max_bytes || (10 * 1024 * 1024));
+      const pct = maxBytes > 0 ? Math.min(100, (totalBytes / maxBytes) * 100) : 0;
+
+      const diskEl = document.getElementById('logs-disk-usage');
+      if (diskEl) diskEl.textContent = `${formatLogBytes(totalBytes)} / ${formatLogBytes(maxBytes)}`;
+      const filesEl = document.getElementById('logs-disk-files');
+      if (filesEl) filesEl.textContent = `${st.file_count || 0} 分片 (${pct.toFixed(1)}%)`;
+      const barEl = document.getElementById('logs-disk-bar');
+      if (barEl) {
+        barEl.style.width = `${pct.toFixed(1)}%`;
+        barEl.className = 'log-disk-fill' + (pct >= 85 ? ' hot' : (pct >= 65 ? ' warn' : ''));
+      }
+
+      const byLvl = st.counts_by_level || {};
+      const byMod = st.counts_by_module || {};
+      const totalEl = document.getElementById('logs-stat-total');
+      if (totalEl) totalEl.textContent = String(st.total_entries || 0);
+      const warnEl = document.getElementById('logs-stat-warn');
+      if (warnEl) warnEl.textContent = String(byLvl.warn || 0);
+      const errEl = document.getElementById('logs-stat-error');
+      if (errEl) errEl.textContent = String(byLvl.error || 0);
+
+      const navErr = document.getElementById('nav-log-err-cnt');
+      if (navErr) {
+        const ec = Number(byLvl.error || 0);
+        navErr.textContent = String(ec);
+        navErr.style.display = ec > 0 ? '' : 'none';
+      }
+
+      const modCounts = {
+        all: st.total_entries || 0,
+        media: byMod.media || 0,
+        subscribe: byMod.subscribe || 0,
+        brush: byMod.brush || 0,
+        download: byMod.download || 0,
+        organizer: (byMod.organizer || 0) + (byMod.ai || 0) + (byMod.audit || 0),
+        storage: byMod.storage || 0,
+        scheduler: byMod.scheduler || 0,
+        system: (byMod.system || 0) + (byMod.updater || 0)
+      };
+      for (const k of Object.keys(modCounts)) {
+        const cEl = document.getElementById('log-cnt-' + k);
+        if (cEl) cEl.textContent = String(modCounts[k]);
+      }
+
+      const items = state.logsItems || [];
+      const metaEl = document.getElementById('logs-result-meta');
+      if (metaEl) {
+        metaEl.textContent = `当前显示 ${items.length} 条日志 · 内存缓冲共 ${st.total_entries || 0} 条 · 上限 ${formatLogBytes(maxBytes)} 自动滚动清理`;
+      }
+
+      const listEl = document.getElementById('logs-list');
+      if (!listEl) return;
+      if (items.length === 0) {
+        listEl.innerHTML = `<div style="padding:36px 16px;text-align:center;color:var(--rp-muted);font-family:var(--rp-sans);">当前筛选条件下暂无日志记录</div>`;
+        return;
+      }
+      listEl.innerHTML = items.map((e, idx) => {
+        const lvl = String(e.level || 'info').toLowerCase();
+        const modKey = String(e.module || 'system').toLowerCase();
+        const modLabel = LOG_MODULE_LABELS[modKey] || modKey;
+        const shortTs = formatLogShortTime(e.ts);
+        return `<div class="log-row lvl-${esc(lvl)}" onclick="copyLogEntry(${idx})" title="点击复制整行日志">
+          <span class="log-ts" title="${esc(e.ts || '')}">${esc(shortTs)}</span>
+          <span class="log-lvl ${esc(lvl)}">${esc(lvl)}</span>
+          <span class="log-mod" title="${esc(modKey)}">${esc(modLabel)}</span>
+          <span class="log-msg">${esc(e.message || '')}</span>
+        </div>`;
+      }).join('');
+    }
+
+    function copyLogEntry(idx) {
+      const e = (state.logsItems || [])[idx];
+      if (!e) return;
+      const line = `${e.ts || ''} [${String(e.level || 'info').toUpperCase()}] [${e.module || 'system'}] ${e.message || ''}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(line).then(() => toast('已复制该条日志')).catch(() => prompt('请复制日志:', line));
+      } else {
+        prompt('请复制日志:', line);
+      }
+    }
+
+    async function downloadLogs() {
+      try {
+        const params = buildLogsQueryParams(false);
+        const headers = {};
+        if (state.apiKey) headers['X-API-Key'] = state.apiKey;
+        const resp = await fetch('/api/v1/logs/download?' + params.toString(), { headers });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `velabox-logs-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('日志已导出');
+      } catch (e) {
+        reportErr('导出日志失败', e);
+      }
+    }
+
+    async function clearLogs() {
+      if (!confirm('确定要清空所有已保存的运行日志吗？此操作不可恢复。')) return;
+      try {
+        await api('/api/v1/logs', { method: 'DELETE' });
+        state.logsItems = [];
+        state.logsLatestId = 0;
+        toast('已清空运行日志');
+        loadLogs(true);
+      } catch (e) {
+        reportErr('清空日志失败', e);
+      }
+    }
+
     function applyInitialURLRoute() {
       if (typeof location === 'undefined') return false;
       const search = String(location.search || '');
@@ -14148,7 +14877,7 @@
         return true;
       }
       const targetTab = tabParam || hash;
-      if (targetTab && ['cinema', 'mteam', 'qb', 'subscribe', 'emby', 'ai', 'config'].includes(targetTab)) {
+      if (targetTab && ['cinema', 'mteam', 'qb', 'subscribe', 'emby', 'ai', 'logs', 'config'].includes(targetTab)) {
         switchTab(targetTab);
         return true;
       }

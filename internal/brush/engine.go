@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/mteam"
@@ -717,7 +718,7 @@ func (e *Engine) recordTaskRun(taskID int64, at time.Time) {
 // RunTask executes a single brush task by ID: fetches candidates, enriches RSS items if needed,
 // filters by BrushRule, deduplicates, submits to qBittorrent (with optional fraction download),
 // and persists BrushTorrent records & task statistics.
-func (e *Engine) RunTask(ctx context.Context, taskID int64) (*RunResult, error) {
+func (e *Engine) RunTask(ctx context.Context, taskID int64) (res *RunResult, err error) {
 	if e.store == nil {
 		return nil, errors.New("store is nil")
 	}
@@ -731,7 +732,27 @@ func (e *Engine) RunTask(ctx context.Context, taskID int64) (*RunResult, error) 
 	e.runMu.Lock()
 	defer e.runMu.Unlock()
 
-	return e.runTaskLocked(ctx, taskID, nil)
+	res, err = e.runTaskLocked(ctx, taskID, nil)
+	if err != nil {
+		applog.Errorf("brush", "刷流任务 #%d 执行失败: %v", taskID, err)
+		return res, err
+	}
+	if res != nil {
+		switch {
+		case len(res.Errors) > 0:
+			applog.Warnf("brush", "刷流任务「%s」结束（含 %d 条异常）：抓取 %d，过滤 %d，重复 %d，新增下载 %d（首条异常: %s）",
+				res.TaskName, len(res.Errors), res.Fetched, res.FilteredOut, res.Duplicates, res.Added, res.Errors[0])
+		case res.SkipReason != "":
+			applog.Infof("brush", "刷流任务「%s」已跳过：%s", res.TaskName, res.SkipReason)
+		case res.Added > 0:
+			applog.Infof("brush", "刷流任务「%s」完成：抓取 %d，过滤 %d，重复 %d，新增下载 %d（部分下载 %d）",
+				res.TaskName, res.Fetched, res.FilteredOut, res.Duplicates, res.Added, res.Fractioned)
+		default:
+			applog.Debugf("brush", "刷流任务「%s」巡检无新种子：抓取 %d，过滤 %d，重复 %d",
+				res.TaskName, res.Fetched, res.FilteredOut, res.Duplicates)
+		}
+	}
+	return res, nil
 }
 
 func (e *Engine) runTaskLocked(ctx context.Context, taskID int64, passCache *runPassCache) (*RunResult, error) {
@@ -1608,7 +1629,7 @@ func (e *Engine) ApplyFractionDownload(ctx context.Context, hash string, rule mo
 // CheckAndCleanTorrents inspects all active (state != "N") brush tasks' torrents in qBittorrent,
 // enforces free-promotion deadlines (1 B/s throttling or deletion), evaluates BrushRemoveRule,
 // guards protected torrents against deletion, and flushes SQLite state & task statistics in one batch.
-func (e *Engine) CheckAndCleanTorrents(ctx context.Context) (*CleanResult, error) {
+func (e *Engine) CheckAndCleanTorrents(ctx context.Context) (res *CleanResult, err error) {
 	if e.store == nil {
 		return nil, errors.New("store is nil")
 	}
@@ -1618,6 +1639,22 @@ func (e *Engine) CheckAndCleanTorrents(ctx context.Context) (*CleanResult, error
 
 	e.cleanMu.Lock()
 	defer e.cleanMu.Unlock()
+	defer func() {
+		if err != nil {
+			applog.Errorf("brush", "刷流自动删种巡检失败: %v", err)
+			return
+		}
+		if res == nil {
+			return
+		}
+		if len(res.Errors) > 0 {
+			applog.Warnf("brush", "刷流清理结束（含 %d 条异常）：检查 %d 种子，清理 %d，限速 %d，保护跳过 %d（%s）",
+				len(res.Errors), res.TorrentsChecked, res.Deleted, res.SpeedLimited, res.ProtectedSkipped, res.Errors[0])
+		} else if res.Deleted > 0 || res.SpeedLimited > 0 || res.MissingRemoved > 0 {
+			applog.Infof("brush", "刷流自动清理完成：检查 %d 种子，删除 %d，限速 %d，清除失踪记录 %d，保护跳过 %d",
+				res.TorrentsChecked, res.Deleted, res.SpeedLimited, res.MissingRemoved, res.ProtectedSkipped)
+		}
+	}()
 
 	cfg := e.getConfig()
 	loc := e.location()
@@ -1628,7 +1665,7 @@ func (e *Engine) CheckAndCleanTorrents(ctx context.Context) (*CleanResult, error
 		return nil, fmt.Errorf("list brush tasks: %w", err)
 	}
 
-	res := &CleanResult{}
+	res = &CleanResult{}
 
 	activeTasks := make([]model.BrushTask, 0, len(tasks))
 	activeTaskSet := make(map[int64]struct{}, len(tasks))

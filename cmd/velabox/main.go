@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"velabox/internal/ai"
+	"velabox/internal/applog"
 	"velabox/internal/bangumi"
 	"velabox/internal/brush"
 	"velabox/internal/config"
@@ -39,10 +41,11 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.4.0"
+var version = "v1.5.0"
 
 type application struct {
 	cfgMgr        *config.Manager
+	logStore      *applog.Store
 	store         *store.Store
 	mteamClient   *mteam.Client
 	qbClient      *qb.Client
@@ -197,9 +200,30 @@ func buildApplication(cfgPath string) (*application, error) {
 		_ = os.Setenv("TZ", cfg.Server.TZ)
 	}
 
+	logDir := filepath.Join(cfg.Server.DataDir, "logs")
+	logStore, logErr := applog.NewStore(logDir, applog.Options{
+		MaxTotalBytes: applog.DefaultMaxTotalBytes,
+		SegmentBytes:  applog.DefaultSegmentBytes,
+		MemCapacity:   applog.DefaultMemCapacity,
+		Echo:          os.Stdout,
+	})
+	if logErr != nil {
+		log.Printf("[Boot] warn: failed to initialize persistent log store (%s): %v", logDir, logErr)
+	} else {
+		applog.SetDefault(logStore)
+		log.SetOutput(applog.StdLogWriter(logStore, os.Stdout))
+		slog.SetDefault(slog.New(applog.NewSlogHandler(logStore, slog.NewTextHandler(os.Stdout, nil))))
+	}
+
 	dbPath := filepath.Join(cfg.Server.DataDir, "velabox.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
+		if logStore != nil {
+			if applog.Default() == logStore {
+				applog.SetDefault(nil)
+			}
+			_ = logStore.Close()
+		}
 		return nil, err
 	}
 
@@ -297,6 +321,7 @@ func buildApplication(cfgPath string) (*application, error) {
 
 	app := &application{
 		cfgMgr:                 cfgMgr,
+		logStore:               logStore,
 		store:                  st,
 		mteamClient:            mteamClient,
 		qbClient:               qbClient,
@@ -357,6 +382,7 @@ func buildApplication(cfgPath string) (*application, error) {
 		Media:             &serverMediaAdapter{svc: mediaSvc, st: st},
 		WebDAV:            webdavHandler,
 		StorageGuard:      spaceGuard,
+		Logs:              logStore,
 		TMDBTester:        aiAnalyzer.TMDB(),
 		FanartTester:      fanartClient,
 		Version:           version,
@@ -900,6 +926,13 @@ func (a *application) close() {
 
 		if a.store != nil {
 			_ = a.store.Close()
+		}
+
+		if a.logStore != nil {
+			if applog.Default() == a.logStore {
+				applog.SetDefault(nil)
+			}
+			_ = a.logStore.Close()
 		}
 	})
 }

@@ -111,7 +111,7 @@ func TestUIDOMIDIntegrity(t *testing.T) {
 
 	// Verify all dynamically composed pane IDs exist.
 	dynamicIDs := []string{
-		"tab-dashboard", "tab-cinema", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-ai", "tab-config",
+		"tab-dashboard", "tab-cinema", "tab-mteam", "tab-qb", "tab-subscribe", "tab-emby", "tab-ai", "tab-logs", "tab-config",
 		"cinema-pane-home", "cinema-pane-library", "cinema-pane-collections", "cinema-pane-connect",
 		"mt-pane-search", "mt-pane-tasks", "mt-pane-torrents",
 		"sub-pane-list", "sub-pane-unavailable", "sub-pane-history", "sub-pane-douban",

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"velabox/internal/applog"
 	"velabox/internal/config"
 	"velabox/internal/model"
 	"velabox/internal/qb"
@@ -290,10 +291,27 @@ func (m *Manager) SyncCategories(ctx context.Context) (int, error) {
 
 // Submit applies the download plan (with request overrides), submits the torrent to qBittorrent,
 // resolves its hash when possible, and persists the resulting DownloadTask in SQLite.
-func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.DownloadTask, error) {
+func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (task *model.DownloadTask, err error) {
 	if m.qb == nil {
 		return nil, errors.New("qbittorrent client is nil")
 	}
+	defer func() {
+		kind := "普通下载"
+		if req.IsBrush {
+			kind = "刷流下载"
+		}
+		title := strings.TrimSpace(req.Title)
+		if title == "" && task != nil {
+			title = task.Title
+		}
+		if err != nil {
+			applog.Errorf("download", "提交%s失败: 《%s》 -> %v", kind, title, err)
+			return
+		}
+		if task != nil {
+			applog.Infof("download", "已提交%s到 qBittorrent: 《%s》 [分类:%s | 类型:%s]", kind, task.Title, task.Category, task.MediaType)
+		}
+	}()
 	urlStr := strings.TrimSpace(req.URL)
 	if len(req.TorrentData) == 0 && urlStr == "" {
 		return nil, errors.New("either torrent URL or torrent file data is required")
@@ -439,7 +457,7 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*model.Downloa
 	}
 
 	now := m.now()
-	task := &model.DownloadTask{
+	task = &model.DownloadTask{
 		Hash:      extractedHash,
 		Name:      firstNonEmpty(req.Title, req.Filename, urlStr),
 		Source:    source,
@@ -712,7 +730,21 @@ func (m *Manager) SyncTorrents(ctx context.Context) (*SyncResult, error) {
 	}
 	m.syncMu.Lock()
 	defer m.syncMu.Unlock()
-	return m.syncTorrentsLocked(ctx)
+	res, err := m.syncTorrentsLocked(ctx)
+	if err != nil {
+		applog.Errorf("download", "同步 qBittorrent 种子状态失败: %v", err)
+		return nil, err
+	}
+	if res != nil {
+		if res.CompletedUnorganized > 0 {
+			applog.Infof("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d / 待整理入库 %d）",
+				res.Total, res.Downloading, res.Seeding, res.CompletedUnorganized)
+		} else {
+			applog.Debugf("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d）",
+				res.Total, res.Downloading, res.Seeding)
+		}
+	}
+	return res, nil
 }
 
 // SyncTorrentsIfStale returns a cloned lightweight SyncResult summary (without pinning
@@ -925,7 +957,7 @@ func (m *Manager) syncTorrentsLocked(ctx context.Context) (*SyncResult, error) {
 
 // Control performs pause, resume, recheck, or delete on a single torrent hash.
 // Deleting a protected torrent is rejected with ErrTorrentProtected unless force is true.
-func (m *Manager) Control(ctx context.Context, hash, action string, deleteFiles bool, force bool) error {
+func (m *Manager) Control(ctx context.Context, hash, action string, deleteFiles bool, force bool) (err error) {
 	if m.qb == nil {
 		return errors.New("qbittorrent client is nil")
 	}
@@ -933,6 +965,17 @@ func (m *Manager) Control(ctx context.Context, hash, action string, deleteFiles 
 	if hash == "" {
 		return errors.New("empty torrent hash")
 	}
+	defer func() {
+		shortHash := hash
+		if len(shortHash) > 10 {
+			shortHash = shortHash[:10]
+		}
+		if err != nil {
+			applog.Errorf("download", "操作种子 %s (%s) 失败: %v", shortHash, action, err)
+		} else {
+			applog.Infof("download", "已执行种子操作: %s -> %s（删文件=%v，强制=%v）", shortHash, action, deleteFiles, force)
+		}
+	}()
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "pause", "stop":
 		if err := m.qb.PauseTorrents(ctx, []string{hash}); err != nil {
@@ -977,11 +1020,27 @@ func (m *Manager) Control(ctx context.Context, hash, action string, deleteFiles 
 
 // RunAutoRemove evaluates cfg.AutoRemove.Rules against all qBittorrent torrents, skipping
 // protected torrents whenever a rule sets RespectProtection=true, and deletes eligible torrents in batches.
-func (m *Manager) RunAutoRemove(ctx context.Context) (*AutoRemoveResult, error) {
+func (m *Manager) RunAutoRemove(ctx context.Context) (res *AutoRemoveResult, err error) {
 	if m.qb == nil {
 		return nil, errors.New("qbittorrent client is nil")
 	}
-	res := &AutoRemoveResult{
+	defer func() {
+		if err != nil {
+			applog.Errorf("download", "普通种子自动删种执行失败: %v", err)
+			return
+		}
+		if res == nil || res.Disabled {
+			return
+		}
+		if res.Failed > 0 {
+			applog.Warnf("download", "普通自动删种完成（含异常）：检查 %d，删除 %d，保护跳过 %d，失败 %d",
+				res.Checked, res.Deleted, res.SkippedProtected, res.Failed)
+		} else if res.Deleted > 0 {
+			applog.Infof("download", "普通自动删种完成：检查 %d，删除 %d，保护跳过 %d",
+				res.Checked, res.Deleted, res.SkippedProtected)
+		}
+	}()
+	res = &AutoRemoveResult{
 		Details: []AutoRemoveDetail{},
 	}
 
