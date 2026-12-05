@@ -749,6 +749,26 @@ const state = vm.runInContext('state', ctx);
   await new Promise(r => setImmediate(r));
   assert.strictEqual(fetchCalls.filter(c => c.url === '/api/v1/brush/stats').length, 1, 'M2 brush/stats fetched exactly once');
 
+  // 11b. loadBrushTasks renders task list immediately even while /api/v1/brush/stats is still pending
+  resetLogs();
+  let resolveSlowStats;
+  elements['br-tasks-body'].innerHTML = '';
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/brush/stats')) {
+      return await new Promise(r => { resolveSlowStats = r; });
+    }
+    if (url.startsWith('/api/v1/brush/tasks')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [{ id: 7, name: 'FastTask', source_type: 'mteam_large_pack', state: 'Y', rule: {} }] }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: [] }) };
+  };
+  await ctx.loadBrushTasks();
+  assert(elements['br-tasks-body'].innerHTML.includes('FastTask'), 'loadBrushTasks must render tasks immediately before /api/v1/brush/stats resolves');
+  assert.strictEqual(typeof resolveSlowStats, 'function', 'brush/stats request should have been initiated in parallel');
+  resolveSlowStats({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: { qb_connected: true, live_upload_speed: 2048, tasks: [{ task_id: 7, active_count: 3, live_upload_speed: 2048 }] } }) });
+  await new Promise(r => setImmediate(r));
+  assert(elements['br-tasks-body'].innerHTML.includes('活跃 3'), 'brush/stats resolution should progressively enrich rendered task row');
+
   // 12. [M5] Partial errors surfaced in runBrushTask, searchOneSub, loadEmbyItems
   resetLogs();
   fetchHandler = async (url) => {

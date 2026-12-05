@@ -41,7 +41,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.5.3"
+var version = "v1.5.4"
 
 type application struct {
 	cfgMgr        *config.Manager
@@ -231,9 +231,10 @@ func buildApplication(cfgPath string) (*application, error) {
 	qbClient := qb.NewClient(cfgMgr)
 	downloadMgr := download.NewManager(cfgMgr, st, qbClient)
 	brushEngine := brush.NewEngine(cfgMgr, st, mteamClient, &brushQBAdapter{
-		client:   qbClient,
-		cfgMgr:   cfgMgr,
-		onMutate: downloadMgr.InvalidateTorrentCache,
+		client:      qbClient,
+		cfgMgr:      cfgMgr,
+		downloadMgr: downloadMgr,
+		onMutate:    downloadMgr.InvalidateTorrentCache,
 	})
 	doubanClient := douban.NewClient(cfgMgr)
 	bangumiClient := bangumi.NewClient(cfgMgr, st)
@@ -386,7 +387,7 @@ func buildApplication(cfgPath string) (*application, error) {
 		TMDBTester:        aiAnalyzer.TMDB(),
 		FanartTester:      fanartClient,
 		Version:           version,
-		DashboardCacheTTL: 3 * time.Second,
+		DashboardCacheTTL: 5 * time.Second,
 		OnConfigUpdate: func(updated config.Config) {
 			if app.downloadMgr != nil {
 				app.downloadMgr.InvalidateTorrentCache()

@@ -2660,3 +2660,65 @@ func TestStoreOrganizeRetryAndFailuresPersistence(t *testing.T) {
 		t.Fatalf("DeleteAllOrganizeFailures(dir_sync): n=%d err=%v", n, err)
 	}
 }
+
+func TestGetDownloadTasksByHashesAndBrushTaskIndex(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "batch.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if m, err := st.GetDownloadTasksByHashes(nil); err != nil || len(m) != 0 {
+		t.Fatalf("empty GetDownloadTasksByHashes: m=%v err=%v", m, err)
+	}
+	if err := st.UpsertDownloadTask(&model.DownloadTask{
+		Hash:          "AbCdEf01",
+		Name:          "Show.S01E01.mkv",
+		Source:        "subscribe",
+		State:         "uploading",
+		Progress:      1.0,
+		Organized:     true,
+		OrganizeError: "",
+	}); err != nil {
+		t.Fatalf("upsert task 1: %v", err)
+	}
+	if err := st.UpsertDownloadTask(&model.DownloadTask{
+		Hash:          "99887766",
+		Name:          "Show.S01E02.mkv",
+		Source:        "subscribe",
+		State:         "downloading",
+		Progress:      0.5,
+		OrganizeError: "pending",
+	}); err != nil {
+		t.Fatalf("upsert task 2: %v", err)
+	}
+
+	got, err := st.GetDownloadTasksByHashes([]string{"abcdef01", "ABCDEF01", "99887766", "missing-hash", ""})
+	if err != nil {
+		t.Fatalf("GetDownloadTasksByHashes: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 matched download tasks, got %d: %+v", len(got), got)
+	}
+	if !got["abcdef01"].Organized || got["99887766"].OrganizeError != "pending" {
+		t.Fatalf("unexpected batch download tasks: %+v", got)
+	}
+
+	// Verify idx_brush_torrents_task_id covers status=all filtered by task_id.
+	var planDetail string
+	rows, err := st.readDB.Query(`EXPLAIN QUERY PLAN SELECT id FROM brush_torrents WHERE task_id = ? ORDER BY id DESC LIMIT 20 OFFSET 0`, 1)
+	if err != nil {
+		t.Fatalf("explain brush_torrents plan: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err == nil {
+			planDetail += detail + " | "
+		}
+	}
+	if !strings.Contains(planDetail, "idx_brush_torrents_task_id") {
+		t.Fatalf("expected idx_brush_torrents_task_id in query plan, got: %s", planDetail)
+	}
+}

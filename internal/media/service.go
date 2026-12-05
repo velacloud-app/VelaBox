@@ -82,6 +82,14 @@ type Service struct {
 	webdavRoots    []webdav.Root
 	webdavRootsExp time.Time
 
+	readCacheMu      sync.RWMutex
+	localHubGen      atomic.Uint64
+	hubCache         map[string]cachedMediaHub
+	hubFlights       map[string]*mediaHubFlight
+	collectionsCache map[string]cachedMediaCollections
+	librariesCache   cachedMediaLibraries
+	statsCache       map[string]cachedMediaStats
+
 	scanMu                 sync.Mutex
 	scanStatus             model.MediaScanStatus
 	scanRunning            atomic.Bool
@@ -133,7 +141,11 @@ func NewService(cfgMgr *config.Manager, st *store.Store, tmdbClient *ai.TMDBClie
 		pendingProgress:       make(map[string]model.MediaWatchState),
 		inFlightProgress:      make(map[string]model.MediaWatchState),
 		progressFlushInterval: defaultProgressFlushFreq,
-		activeStreams:          make(map[string]int),
+		activeStreams:         make(map[string]int),
+		hubCache:              make(map[string]cachedMediaHub),
+		hubFlights:            make(map[string]*mediaHubFlight),
+		collectionsCache:      make(map[string]cachedMediaCollections),
+		statsCache:            make(map[string]cachedMediaStats),
 		missingGraceWindow:     defaultMissingGraceWindow,
 		quickReconcileInterval: defaultQuickReconcileInterval,
 		watchDebounceQuiet:     defaultWatchDebounceQuiet,
@@ -2341,6 +2353,7 @@ func (s *Service) RecordProgress(profileID, itemID, fileID string, positionMS, d
 	}
 	s.pendingProgress[key] = state
 	s.progressMu.Unlock()
+	s.localHubGen.Add(1)
 
 	immediate := event == "pause" || event == "seek" || event == "ended" || event == "stop" || (!prevWatched && watched)
 	if immediate {
@@ -2454,6 +2467,7 @@ func (s *Service) SetWatchFlags(profileID, itemID string, watched, favorited, in
 	if err != nil {
 		return nil, err
 	}
+	s.localHubGen.Add(1)
 	// If a concurrent RecordProgress tick arrived during SetMediaWatchFlags, carry the newly
 	// written flags onto the buffered entry so the next flush preserves them.
 	if updated != nil {

@@ -62,6 +62,15 @@ type qbVersioner interface {
 	GetVersion(ctx context.Context) (string, error)
 }
 
+// qbSnapshotLister is an optional read-only fast-path interface used by UI endpoints
+// (GetStats, ListTorrentsDetailed*) to reuse a shared SWR qBittorrent torrent snapshot
+// instead of issuing multi-batch hash HTTP queries on every page visit.
+type qbSnapshotLister interface {
+	ListTorrentsSnapshot(ctx context.Context) ([]model.QBTorrent, error)
+}
+
+const brushUILiveTimeout = 4 * time.Second
+
 // MTeamClient defines the M-Team operations required by the brush engine,
 // matching *mteam.Client.
 type MTeamClient interface {
@@ -455,7 +464,21 @@ func (e *Engine) enrichBrushTorrentsWithQB(ctx context.Context, status string, l
 		return list
 	}
 
-	qbList, qbErr := e.qb.ListTorrents(ctx, activeHashes, "", "")
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qbCtx, cancel := context.WithTimeout(ctx, brushUILiveTimeout)
+	defer cancel()
+
+	var (
+		qbList []model.QBTorrent
+		qbErr  error
+	)
+	if snap, ok := e.qb.(qbSnapshotLister); ok {
+		qbList, qbErr = snap.ListTorrentsSnapshot(qbCtx)
+	} else {
+		qbList, qbErr = e.qb.ListTorrents(qbCtx, activeHashes, "", "")
+	}
 	if qbErr != nil {
 		return list
 	}
@@ -528,8 +551,23 @@ func (e *Engine) GetStats(ctx context.Context) (*model.BrushStats, error) {
 	var qbByHash map[string]model.QBTorrent
 	qbConnected := false
 	if e.qb != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		qbCtx, cancel := context.WithTimeout(ctx, brushUILiveTimeout)
+		defer cancel()
+
 		if len(hashes) > 0 {
-			if qtList, qbErr := e.qb.ListTorrents(ctx, hashes, "", ""); qbErr == nil {
+			var (
+				qtList []model.QBTorrent
+				qbErr  error
+			)
+			if snap, ok := e.qb.(qbSnapshotLister); ok {
+				qtList, qbErr = snap.ListTorrentsSnapshot(qbCtx)
+			} else {
+				qtList, qbErr = e.qb.ListTorrents(qbCtx, hashes, "", "")
+			}
+			if qbErr == nil {
 				qbConnected = true
 				qbByHash = make(map[string]model.QBTorrent, len(qtList))
 				for _, qt := range qtList {
@@ -537,11 +575,15 @@ func (e *Engine) GetStats(ctx context.Context) (*model.BrushStats, error) {
 				}
 			}
 		} else if ver, ok := e.qb.(qbVersioner); ok {
-			if _, qbErr := ver.GetVersion(ctx); qbErr == nil {
+			if _, qbErr := ver.GetVersion(qbCtx); qbErr == nil {
+				qbConnected = true
+			}
+		} else if snap, ok := e.qb.(qbSnapshotLister); ok {
+			if _, qbErr := snap.ListTorrentsSnapshot(qbCtx); qbErr == nil {
 				qbConnected = true
 			}
 		} else {
-			if _, qbErr := e.qb.ListTorrents(ctx, nil, "", ""); qbErr == nil {
+			if _, qbErr := e.qb.ListTorrents(qbCtx, nil, "", ""); qbErr == nil {
 				qbConnected = true
 			}
 		}

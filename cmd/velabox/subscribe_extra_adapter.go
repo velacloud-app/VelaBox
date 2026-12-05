@@ -593,11 +593,19 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 		sort.SliceStable(allRecs, func(i, j int) bool {
 			return allRecs[i].DownloadedAt.After(allRecs[j].DownloadedAt)
 		})
+		hashes := make([]string, 0, len(allRecs))
+		for _, rec := range allRecs {
+			if strings.TrimSpace(rec.TorrentHash) != "" {
+				hashes = append(hashes, rec.TorrentHash)
+			}
+		}
+		tasksByHash, _ := a.st.GetDownloadTasksByHashes(hashes)
+
 		views := make([]model.SubDownloadRecordView, 0, len(allRecs))
 		for _, rec := range allRecs {
 			v := model.SubDownloadRecordView{SubscriptionDownload: rec}
-			if rec.TorrentHash != "" {
-				if dt, dtErr := a.st.GetDownloadTaskByHash(rec.TorrentHash); dtErr == nil && dt != nil {
+			if h := strings.ToLower(strings.TrimSpace(rec.TorrentHash)); h != "" {
+				if dt, ok := tasksByHash[h]; ok {
 					v.OrganizeError = dt.OrganizeError
 					v.QBState = dt.State
 					v.Organized = dt.Organized
@@ -694,9 +702,29 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 		return ov
 	}
 
-	// 4a. Douban season search (fast and reliable in China; cached 6h).
+	// 4a & 4b. Fetch Douban season search + TMDB TV details concurrently so cold misses
+	// wait max(Douban, TMDB) instead of sum(Douban + TMDB).
+	var (
+		metaWG      sync.WaitGroup
+		dbItems     []model.DoubanItem
+		tmdbDetails *ai.TMDBTVDetails
+	)
 	if a.douban != nil && strings.TrimSpace(sub.Title) != "" {
-		dbItems := a.cachedDoubanSeasonSearch(ctx, sub.Title)
+		metaWG.Add(1)
+		go func() {
+			defer metaWG.Done()
+			dbItems = a.cachedDoubanSeasonSearch(ctx, sub.Title)
+		}()
+	}
+	metaWG.Add(1)
+	go func() {
+		defer metaWG.Done()
+		tmdbDetails = a.cachedTMDBTVDetails(ctx, *sub)
+	}()
+	metaWG.Wait()
+
+	// 4a. Merge Douban season search results (fast and reliable in China; cached 6h).
+	if a.douban != nil && strings.TrimSpace(sub.Title) != "" {
 		for _, it := range dbItems {
 			if it.MediaType != model.MediaTypeTV && it.MediaType != model.MediaTypeAnime {
 				continue
@@ -770,8 +798,8 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 		}
 	}
 
-	// 4b. TMDB TV details (tight 2.5s timeout so unreachable TMDB never slows UI).
-	if tmdbDetails := a.cachedTMDBTVDetails(ctx, *sub); tmdbDetails != nil {
+	// 4b. Merge TMDB TV details fetched concurrently above.
+	if tmdbDetails != nil {
 		if detail.Overview == "" && tmdbDetails.Overview != "" {
 			detail.Overview = tmdbDetails.Overview
 		}

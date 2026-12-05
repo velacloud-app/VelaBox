@@ -2582,3 +2582,85 @@ func TestRunTaskSkipReasons(t *testing.T) {
 		t.Fatalf("unexpected SkipReason for max downloading: %q", resDLCap.SkipReason)
 	}
 }
+
+type snapshotFastPathMockQB struct {
+	*mockQB
+	snapCalls atomic.Int32
+	liveCalls atomic.Int32
+}
+
+func (q *snapshotFastPathMockQB) ListTorrents(ctx context.Context, hashes []string, category string, tag string) ([]model.QBTorrent, error) {
+	q.liveCalls.Add(1)
+	return q.mockQB.ListTorrents(ctx, hashes, category, tag)
+}
+
+func (q *snapshotFastPathMockQB) ListTorrentsSnapshot(ctx context.Context) ([]model.QBTorrent, error) {
+	q.snapCalls.Add(1)
+	return q.mockQB.ListTorrents(ctx, nil, "", "")
+}
+
+func TestBrushEngine_UsesQBSnapshotListerForStatsAndTorrents(t *testing.T) {
+	cfgMgr, st := setupTestEnv(t)
+	baseQB := newMockQB()
+	baseQB.torrents["snap_hash_1"] = model.QBTorrent{
+		Hash:       "snap_hash_1",
+		Name:       "BrushPack",
+		Size:       20 * bytesPerGB,
+		Progress:   0.75,
+		State:      "downloading",
+		DlSpeed:    50 << 20,
+		UpSpeed:    30 << 20,
+		Uploaded:   15 * bytesPerGB,
+		Downloaded: 10 * bytesPerGB,
+		Ratio:      1.5,
+		Category:   "brush",
+		Tags:       "VELABOX,BRUSH",
+	}
+	mqb := &snapshotFastPathMockQB{mockQB: baseQB}
+	eng := NewEngine(cfgMgr, st, &mockMTeam{}, mqb)
+
+	taskID, err := eng.SaveTask(&model.BrushTask{
+		Name:       "FastStats",
+		SourceType: "mteam_large_pack",
+		State:      "Y",
+	})
+	if err != nil {
+		t.Fatalf("save task: %v", err)
+	}
+	if _, err := st.AddBrushTorrent(&model.BrushTorrent{
+		TaskID: taskID,
+		Title:  "BrushPack",
+		Size:   20 * bytesPerGB,
+		Hash:   "snap_hash_1",
+	}); err != nil {
+		t.Fatalf("add brush torrent: %v", err)
+	}
+
+	// 1. GetStats uses qbSnapshotLister instead of live multi-batch ListTorrents.
+	stats, err := eng.GetStats(context.Background())
+	if err != nil || !stats.QBConnected || stats.LiveUploadSpeed != 30<<20 || stats.DownloadingCount != 1 {
+		t.Fatalf("GetStats snapshot fast-path failed: stats=%+v err=%v", stats, err)
+	}
+	if mqb.snapCalls.Load() != 1 || mqb.liveCalls.Load() != 0 {
+		t.Fatalf("expected GetStats to call ListTorrentsSnapshot=1 and live ListTorrents=0, got snap=%d live=%d",
+			mqb.snapCalls.Load(), mqb.liveCalls.Load())
+	}
+
+	// 2. ListTorrentsDetailedPaged also uses qbSnapshotLister.
+	page, total, err := eng.ListTorrentsDetailedPaged(context.Background(), taskID, "active", 20, 0)
+	if err != nil || total != 1 || len(page) != 1 || page[0].UpSpeed != 30<<20 || page[0].Progress != 0.75 {
+		t.Fatalf("ListTorrentsDetailedPaged snapshot fast-path failed: total=%d page=%+v err=%v", total, page, err)
+	}
+	if mqb.snapCalls.Load() != 2 || mqb.liveCalls.Load() != 0 {
+		t.Fatalf("expected ListTorrentsDetailedPaged to call ListTorrentsSnapshot=2 and live ListTorrents=0, got snap=%d live=%d",
+			mqb.snapCalls.Load(), mqb.liveCalls.Load())
+	}
+
+	// 3. CheckAndCleanTorrents still uses live ListTorrents for deletion/limit safety.
+	if _, err := eng.CheckAndCleanTorrents(context.Background()); err != nil {
+		t.Fatalf("CheckAndCleanTorrents: %v", err)
+	}
+	if mqb.liveCalls.Load() == 0 {
+		t.Fatalf("expected CheckAndCleanTorrents to query live ListTorrents directly")
+	}
+}

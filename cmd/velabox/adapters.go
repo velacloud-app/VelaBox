@@ -34,9 +34,10 @@ import (
 // --- Adapter: *qb.Client -> brush.QBClient (+ ResumeTorrents for fraction download) ---
 
 type brushQBAdapter struct {
-	client   *qb.Client
-	cfgMgr   *config.Manager
-	onMutate func()
+	client      *qb.Client
+	cfgMgr      *config.Manager
+	downloadMgr *download.Manager
+	onMutate    func()
 }
 
 func (a *brushQBAdapter) MapPath(qbPath string) (string, error) {
@@ -54,6 +55,13 @@ func (a *brushQBAdapter) notifyMutate() {
 
 func (a *brushQBAdapter) ListTorrents(ctx context.Context, hashes []string, category string, tag string) ([]model.QBTorrent, error) {
 	return a.client.ListTorrents(ctx, hashes, category, tag)
+}
+
+func (a *brushQBAdapter) ListTorrentsSnapshot(ctx context.Context) ([]model.QBTorrent, error) {
+	if a.downloadMgr != nil {
+		return a.downloadMgr.ListTorrentsSWR(ctx, 3*time.Second, 30*time.Second)
+	}
+	return a.client.ListTorrents(ctx, nil, "", "")
 }
 
 func (a *brushQBAdapter) GetTorrentFiles(ctx context.Context, hash string) ([]model.QBTorrentFile, error) {
@@ -127,6 +135,9 @@ func (a *brushQBAdapter) ResumeTorrents(ctx context.Context, hashes []string) er
 }
 
 func (a *brushQBAdapter) GetVersion(ctx context.Context) (string, error) {
+	if a.downloadMgr != nil {
+		return a.downloadMgr.GetVersionCached(ctx)
+	}
 	return a.client.GetVersion(ctx)
 }
 

@@ -43,6 +43,9 @@ func (a *serverMediaAdapter) RefreshCapabilities() model.MediaCapabilities {
 }
 
 func (a *serverMediaAdapter) ListLibraries() ([]model.MediaLibrary, error) {
+	if a.svc != nil {
+		return a.svc.ListLibraries()
+	}
 	if a.st == nil {
 		return nil, errors.New("media store unavailable")
 	}
@@ -153,6 +156,9 @@ func (a *serverMediaAdapter) DeleteCollection(id string) error {
 }
 
 func (a *serverMediaAdapter) GetStats(profileID string) (model.MediaStats, error) {
+	if a.svc != nil {
+		return a.svc.GetStats(profileID)
+	}
 	if a.st == nil {
 		return model.MediaStats{}, errors.New("media store unavailable")
 	}

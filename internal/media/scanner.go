@@ -621,6 +621,9 @@ func (s *Service) notifyScanComplete() {
 	if s == nil {
 		return
 	}
+	if s.artwork != nil {
+		s.artwork.ClearLocalStatCache()
+	}
 	s.scanMu.Lock()
 	fn := s.onScanComplete
 	s.scanMu.Unlock()

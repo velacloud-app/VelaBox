@@ -133,16 +133,18 @@ type Status struct {
 const (
 	defaultTorrentSnapshotTTL = 2 * time.Second
 	qbVersionCacheTTL         = 60 * time.Second
+	qbCategoriesCacheTTL      = 60 * time.Second
 )
 
 type torrentListFlight struct {
-	done    chan struct{}
-	gen     uint64
-	host    string
-	list    []model.QBTorrent
-	err     error
-	waiters int
-	cancel  context.CancelFunc
+	done       chan struct{}
+	gen        uint64
+	host       string
+	list       []model.QBTorrent
+	err        error
+	waiters    int
+	background bool
+	cancel     context.CancelFunc
 }
 
 // Manager coordinates download planning, torrent submission, state sync, manual control, and auto-removal.
@@ -168,6 +170,11 @@ type Manager struct {
 	cachedVer     string
 	cachedVerHost string
 	cachedVerAt   time.Time
+
+	catsMu         sync.RWMutex
+	cachedCats     map[string]qb.CategoryInfo
+	cachedCatsHost string
+	cachedCatsAt   time.Time
 
 	spaceGuardMu sync.RWMutex
 	spaceGuard   SpaceGuardChecker
@@ -286,7 +293,9 @@ func (m *Manager) SyncCategories(ctx context.Context) (int, error) {
 		return 0, errors.New("qbittorrent client is nil")
 	}
 	cfg := m.configSnapshot()
-	return m.qb.SyncCategories(ctx, cfg.QBittorrent.DownloadPlan)
+	n, err := m.qb.SyncCategories(ctx, cfg.QBittorrent.DownloadPlan)
+	m.clearCachedCategories()
+	return n, err
 }
 
 // Submit applies the download plan (with request overrides), submits the torrent to qBittorrent,
@@ -1227,6 +1236,7 @@ func (m *Manager) InvalidateTorrentCache() {
 	m.torCacheAt = time.Time{}
 	m.torFlight = nil
 	m.torCacheMu.Unlock()
+	m.clearCachedCategories()
 }
 
 // seedTorrentCache populates the short-lived torrent list snapshot from a freshly fetched
@@ -1246,6 +1256,73 @@ func (m *Manager) seedTorrentCache(host string, torrents []model.QBTorrent) {
 // singleflight-coalesced snapshot so concurrent status and list requests share a single RPC.
 func (m *Manager) ListTorrentsSnapshot(ctx context.Context) ([]model.QBTorrent, error) {
 	return m.ListTorrentsCached(ctx, defaultTorrentSnapshotTTL)
+}
+
+// ListTorrentsSWR returns cached live qBittorrent torrents using Stale-While-Revalidate:
+//   - age < freshAge: immediate memory hit.
+//   - freshAge <= age < staleAge: immediate return of last cached snapshot while a single
+//     detached background goroutine refreshes the snapshot.
+//   - cold, invalidated, or age >= staleAge: falls through to ListTorrentsCached(ctx, freshAge).
+func (m *Manager) ListTorrentsSWR(ctx context.Context, freshAge, staleAge time.Duration) ([]model.QBTorrent, error) {
+	if m.qb == nil {
+		return nil, errors.New("qbittorrent client is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if freshAge <= 0 {
+		return m.ListTorrentsCached(ctx, 0)
+	}
+	host := m.currentQBHost()
+
+	m.torCacheMu.Lock()
+	if m.torCacheList != nil && m.torCacheHost == host && !m.torCacheAt.IsZero() {
+		age := m.now().Sub(m.torCacheAt)
+		if age < freshAge {
+			cp := cloneTorrents(m.torCacheList)
+			m.torCacheMu.Unlock()
+			return cp, nil
+		}
+		if staleAge > freshAge && age < staleAge {
+			cp := cloneTorrents(m.torCacheList)
+			if m.torFlight == nil {
+				flightCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				f := &torrentListFlight{
+					done:       make(chan struct{}),
+					gen:        m.torCacheGen,
+					host:       host,
+					background: true,
+					cancel:     cancel,
+				}
+				m.torFlight = f
+				go func() {
+					defer cancel()
+					list, err := m.qb.ListTorrents(flightCtx, nil, "", "")
+					m.torCacheMu.Lock()
+					f.list = list
+					f.err = err
+					if m.torFlight == f {
+						m.torFlight = nil
+					}
+					if err == nil && f.gen == m.torCacheGen {
+						m.torCacheHost = f.host
+						m.torCacheList = cloneTorrents(list)
+						m.torCacheAt = m.now()
+					}
+					m.torCacheMu.Unlock()
+					close(f.done)
+				}()
+			}
+			m.torCacheMu.Unlock()
+			return cp, nil
+		}
+	}
+	m.torCacheMu.Unlock()
+
+	return m.ListTorrentsCached(ctx, freshAge)
 }
 
 // ListTorrentsCached returns all live qBittorrent torrents, coalescing concurrent callers
@@ -1332,7 +1409,7 @@ func (m *Manager) waitTorrentFlight(ctx context.Context, f *torrentListFlight) (
 	case <-ctx.Done():
 		m.torCacheMu.Lock()
 		f.waiters--
-		if f.waiters == 0 {
+		if !f.background && f.waiters == 0 {
 			if m.torFlight == f {
 				m.torFlight = nil
 			}
@@ -1378,6 +1455,65 @@ func (m *Manager) clearCachedVersion() {
 	m.cachedVerHost = ""
 	m.cachedVerAt = time.Time{}
 	m.verMu.Unlock()
+}
+
+// GetVersionCached returns the cached qBittorrent version string (60s TTL) or probes live.
+func (m *Manager) GetVersionCached(ctx context.Context) (string, error) {
+	if m.qb == nil {
+		return "", errors.New("qbittorrent client is nil")
+	}
+	host := m.configSnapshot().QBittorrent.Host
+	if ver, ok := m.getCachedVersion(host); ok {
+		return ver, nil
+	}
+	ver, err := m.qb.GetVersion(ctx)
+	if err != nil {
+		m.clearCachedVersion()
+		return "", err
+	}
+	m.setCachedVersion(host, ver)
+	return ver, nil
+}
+
+func cloneCategoriesMap(src map[string]qb.CategoryInfo) map[string]qb.CategoryInfo {
+	if len(src) == 0 {
+		return map[string]qb.CategoryInfo{}
+	}
+	out := make(map[string]qb.CategoryInfo, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func (m *Manager) getCachedCategories(host string) (map[string]qb.CategoryInfo, bool) {
+	normHost := normalizeQBHost(host)
+	m.catsMu.RLock()
+	defer m.catsMu.RUnlock()
+	if m.cachedCats != nil && m.cachedCatsHost == normHost && !m.cachedCatsAt.IsZero() && m.now().Sub(m.cachedCatsAt) < qbCategoriesCacheTTL {
+		return cloneCategoriesMap(m.cachedCats), true
+	}
+	return nil, false
+}
+
+func (m *Manager) setCachedCategories(host string, cats map[string]qb.CategoryInfo) {
+	if cats == nil {
+		return
+	}
+	normHost := normalizeQBHost(host)
+	m.catsMu.Lock()
+	m.cachedCats = cloneCategoriesMap(cats)
+	m.cachedCatsHost = normHost
+	m.cachedCatsAt = m.now()
+	m.catsMu.Unlock()
+}
+
+func (m *Manager) clearCachedCategories() {
+	m.catsMu.Lock()
+	m.cachedCats = nil
+	m.cachedCatsHost = ""
+	m.cachedCatsAt = time.Time{}
+	m.catsMu.Unlock()
 }
 
 // GetTransferSummary returns lightweight live qBittorrent connectivity, version (cached),
@@ -1484,31 +1620,37 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	cachedVer, hasCachedVer := m.getCachedVersion(host)
+	cachedCats, hasCachedCats := m.getCachedCategories(host)
+
 	var (
 		wg          sync.WaitGroup
 		errOnce     sync.Once
 		firstErr    error
-		version     string
+		version     = cachedVer
 		verErr      error
 		info        *qb.TransferInfo
 		infoErr     error
 		torrents    []model.QBTorrent
 		torErr      error
-		cats        map[string]qb.CategoryInfo
+		cats        = cachedCats
 		catsErr     error
 		unorgHashes []string
 		unorgErr    error
 	)
 
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		version, verErr = m.qb.GetVersion(subCtx)
-		if verErr != nil {
-			errOnce.Do(func() { firstErr = verErr })
-			cancel()
-		}
-	}()
+	if !hasCachedVer {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			version, verErr = m.qb.GetVersion(subCtx)
+			if verErr != nil {
+				errOnce.Do(func() { firstErr = verErr })
+				cancel()
+			}
+		}()
+	}
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		info, infoErr = m.qb.GetTransferInfo(subCtx)
@@ -1525,10 +1667,16 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 			cancel()
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		cats, catsErr = m.qb.ListCategories(subCtx)
-	}()
+	if !hasCachedCats {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cats, catsErr = m.qb.ListCategories(subCtx)
+			if catsErr == nil && cats != nil {
+				m.setCachedCategories(host, cats)
+			}
+		}()
+	}
 	if m.store != nil {
 		wg.Add(1)
 		go func() {
@@ -1538,7 +1686,14 @@ func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	}
 	wg.Wait()
 
-	if verErr == nil {
+	if verErr == nil && infoErr == nil && torErr == nil {
+		if !hasCachedVer {
+			m.setCachedVersion(host, version)
+		}
+		st.Connected = true
+		st.Version = version
+		st.TransferInfo = info
+	} else if verErr == nil && !hasCachedVer {
 		m.setCachedVersion(host, version)
 		st.Connected = true
 		st.Version = version

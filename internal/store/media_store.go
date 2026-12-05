@@ -35,6 +35,7 @@ type MediaItemQuery struct {
 	Limit       int
 	Offset      int
 	SkipEnrich  bool // skips file/episode/watch-state enrichment when only lightweight summary rows are needed
+	SkipCount   bool // skips the COUNT(1) query when total row count is not needed (e.g. related/hero lookups)
 }
 
 // MediaEvictionCandidate describes a media file evaluated by Disk Space Guard eviction planning.
@@ -185,6 +186,9 @@ func (s *Store) UpsertMediaLibrary(lib *model.MediaLibrary) error {
 		boolToInt(lib.Enabled), boolToInt(lib.WriteNFO),
 		nullTimePtrUTC(lib.LastScannedAt), lib.CreatedAt, lib.UpdatedAt,
 	)
+	if err == nil {
+		s.bumpMediaWriteGen()
+	}
 	return err
 }
 
@@ -310,6 +314,9 @@ func (s *Store) UpdateMediaLibraryScanTime(id string, t time.Time) error {
 		t = t.UTC()
 	}
 	_, err := s.db.Exec(`UPDATE media_libraries SET last_scanned_at=?, updated_at=? WHERE id=?`, t, time.Now().UTC(), id)
+	if err == nil {
+		s.bumpMediaWriteGen()
+	}
 	return err
 }
 
@@ -351,7 +358,7 @@ func (s *Store) DeleteMediaLibrary(id string) error {
 	if _, err := tx.Exec(`DELETE FROM media_libraries WHERE id=?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 type rowScanner interface {
@@ -480,7 +487,7 @@ func (s *Store) UpsertMediaItem(item *model.MediaItem) error {
 	if err := execUpsertMediaItemTx(tx, item, preserveAdded); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 func execUpsertMediaItemTx(tx *sql.Tx, item *model.MediaItem, preserveAdded int) error {
@@ -599,7 +606,7 @@ func (s *Store) UpsertMediaItemsBatch(items []model.MediaItem) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // GetMediaItem fetches a single media item enriched with WatchState, Files, Subtitles, Markers, LibraryName,
@@ -1004,7 +1011,7 @@ func (s *Store) UpdateMediaItemTags(id string, tags []string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // MergeMediaItemInto transactionally moves media_files, media_watch_state, media_markers,
@@ -1058,7 +1065,7 @@ func (s *Store) MergeMediaItemInto(sourceID, targetID string) error {
 	if _, err := tx.Exec(`UPDATE media_items SET updated_at=? WHERE id=?`, now, targetID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 func mergeSeriesChildrenTx(tx *sql.Tx, sourceSeriesID, targetSeriesID string, now time.Time) error {
@@ -1395,7 +1402,7 @@ func (s *Store) DeleteMediaItem(id string) error {
 	if err := deleteMediaItemsCascadeTx(tx, ids); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // PruneZeroFileMediaItems removes completely file-less orphan items (zero rows in media_files,
@@ -1499,7 +1506,7 @@ func (s *Store) PruneZeroFileMediaItems() (int, error) {
 		totalPruned += len(seriesIDs)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return 0, err
 	}
 	return totalPruned, nil
@@ -1572,7 +1579,7 @@ func (s *Store) PruneLibraryOutOfScopeFiles(libraryID string, allowedPaths []str
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return 0, err
 	}
 	prunedItems, err := s.PruneZeroFileMediaItems()
@@ -1705,12 +1712,14 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 	}
 
 	var total int
-	countSQL := `SELECT COUNT(1) FROM media_items i` + joins + whereClause
-	if err := s.readDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	if total == 0 || offset >= total {
-		return []model.MediaItem{}, total, nil
+	if !q.SkipCount {
+		countSQL := `SELECT COUNT(1) FROM media_items i` + joins + whereClause
+		if err := s.readDB.QueryRow(countSQL, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+		if total == 0 || offset >= total {
+			return []model.MediaItem{}, total, nil
+		}
 	}
 
 	sortKey := strings.ToLower(strings.TrimSpace(q.Sort))
@@ -1740,6 +1749,9 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 		if err := s.enrichMediaItems(items, profileID); err != nil {
 			return nil, 0, err
 		}
+	}
+	if q.SkipCount {
+		total = len(items)
 	}
 	return items, total, nil
 }
@@ -2530,7 +2542,7 @@ func (s *Store) UpsertMediaFile(f *model.MediaFile) error {
 	); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // UpsertMediaFilesBatch upserts multiple media files in a single transaction with prepared statements.
@@ -2587,7 +2599,7 @@ func (s *Store) UpsertMediaFilesBatch(files []model.MediaFile) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // GetMediaFile fetches a media file by ID. Returns sql.ErrNoRows if not found.
@@ -2850,7 +2862,7 @@ func (s *Store) MarkMissingMediaFilesWithGrace(libraryID string, activePaths map
 		return 0, 0, err
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return 0, 0, err
 	}
 	return len(markFileIDs), len(pruneFileIDs), nil
@@ -2869,6 +2881,9 @@ func (s *Store) MarkMediaFileMissingByID(fileID string) (bool, error) {
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.bumpMediaWriteGen()
+	}
 	return n > 0, nil
 }
 
@@ -3035,7 +3050,7 @@ func (s *Store) ReconcileLibraryMediaFiles(
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return 0, 0, 0, err
 	}
 	return len(markFileIDs), restored, len(pruneFileIDs), nil
@@ -3183,7 +3198,7 @@ func (s *Store) DeleteMediaFileByPath(path string) (removedItemID string, err er
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return "", err
 	}
 	return removedItemID, nil
@@ -3240,7 +3255,7 @@ func (s *Store) ReplaceMediaSubtitles(fileID string, subs []model.MediaSubtitle)
 			}
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // GetMediaSubtitle fetches a single subtitle row by ID. Returns sql.ErrNoRows if not found.
@@ -3375,7 +3390,7 @@ func (s *Store) ReplaceMediaMarkers(itemID string, source string, markers []mode
 			}
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ListMediaMarkers returns markers for itemID, merging series_default fallback markers from seriesID
@@ -3459,6 +3474,7 @@ func (s *Store) EnsureDefaultMediaProfile() (model.MediaProfile, error) {
 		defaultMediaProfileID, defaultMediaProfileName, "", 0, now); err != nil {
 		return model.MediaProfile{}, err
 	}
+	s.bumpMediaWriteGen()
 	return s.getMediaProfile(defaultMediaProfileID)
 }
 
@@ -3517,6 +3533,9 @@ func (s *Store) SaveMediaProfile(p *model.MediaProfile) error {
 			is_kids=excluded.is_kids`,
 		p.ID, p.Name, p.Avatar, boolToInt(p.IsKids), p.CreatedAt,
 	)
+	if err == nil {
+		s.bumpMediaWriteGen()
+	}
 	return err
 }
 
@@ -3541,7 +3560,7 @@ func (s *Store) DeleteMediaProfile(id string) error {
 	if _, err := tx.Exec(`DELETE FROM media_profiles WHERE id=?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // UpsertMediaWatchStatesBatch persists a batch of playback watch states in a single transaction.
@@ -3597,7 +3616,7 @@ func (s *Store) UpsertMediaWatchStatesBatch(states []model.MediaWatchState) erro
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return err
 	}
 	return nil
@@ -3657,7 +3676,7 @@ func (s *Store) MergeMediaWatchStatesBatch(states []model.MediaWatchState) error
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ListMediaWatchStatesByProfile loads all watch states for profileID keyed by item_id.
@@ -3835,7 +3854,7 @@ func (s *Store) SetMediaWatchFlags(profileID, itemID string, watched, favorited,
 	); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitMediaTx(tx); err != nil {
 		return nil, err
 	}
 	return &ws, nil
@@ -4137,6 +4156,9 @@ func (s *Store) UpsertMediaCollection(c *model.MediaCollection) error {
 		c.ID, c.Name, c.Kind, c.TMDBSetID, c.RuleJSON,
 		c.PosterPath, c.BackdropPath, c.Overview, c.UpdatedAt,
 	)
+	if err == nil {
+		s.bumpMediaWriteGen()
+	}
 	return err
 }
 
@@ -4186,7 +4208,7 @@ func (s *Store) AddItemToCollection(collectionID, itemID string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ListMediaCollections returns all collections with their current valid item counts.
@@ -4265,7 +4287,7 @@ func (s *Store) SetMediaCollectionItems(collectionID string, itemIDs []string) e
 	if _, err := tx.Exec(`UPDATE media_collections SET updated_at=? WHERE id=?`, time.Now().UTC(), collectionID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ListMediaCollectionItems returns enriched member items of collectionID ordered by sort_order ASC.
@@ -4303,7 +4325,7 @@ func (s *Store) DeleteMediaCollection(id string) error {
 	if _, err := tx.Exec(`DELETE FROM media_collections WHERE id=?`, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // SyncTMDBCollections auto-creates/updates kind='tmdb_set' collections for movies sharing
@@ -4455,7 +4477,7 @@ func (s *Store) SyncTMDBCollections() error {
 		}
 	}
 
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ---------- Disk Cleanup Logs ----------
@@ -4519,7 +4541,7 @@ func (s *Store) SaveDiskCleanupReport(report *model.DiskCleanupReport) error {
 		)`, diskCleanupLogRetention); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return s.commitMediaTx(tx)
 }
 
 // ListDiskCleanupReports returns the most recent disk cleanup audit reports.

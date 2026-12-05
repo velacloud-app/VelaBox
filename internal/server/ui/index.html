@@ -3689,7 +3689,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.3</span>
+            <span id="version-badge">v1.5.4</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4975,7 +4975,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.3</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.4</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5744,10 +5744,12 @@
       cinemaSub: 'home',
       cinemaProfileId: localStorage.getItem('velabox_cinema_profile') || 'default',
       cinemaProfiles: [],
+      cinemaProfilesLoadedAt: 0,
       cinemaHub: null,
       cinemaHeroItems: [],
       cinemaHeroIdx: 0,
       cinemaLibraries: [],
+      cinemaLibrariesLoadedAt: 0,
       cinemaActiveLib: '',
       cinemaLibraryItems: [],
       cinemaCollections: [],
@@ -6541,20 +6543,20 @@
           loadDashboardRecent();
           break;
         case 'mteam':
-          if (state.mteamSub === 'tasks') loadBrushTasks();
-          else if (state.mteamSub === 'torrents') { loadBrushStats(); loadBrushTorrents(true); }
+          if (state.mteamSub === 'tasks') loadBrushTasks(!!explicit);
+          else if (state.mteamSub === 'torrents') { loadBrushStats(!!explicit); loadBrushTorrents(true); }
           else if (state.mteamSub === 'search') {
             if (state.mteamMode === 'large_packs' && Array.isArray(state.mteamAllLargePacks) && state.mteamAllLargePacks.length > 0) {
-              loadLargePacks();
+              loadLargePacks(!!explicit);
             } else if (state.mteamMode === 'search' && ((Array.isArray(state.mteamItems) && state.mteamItems.length > 0) || (explicit && (document.getElementById('mt-keyword')?.value || '').trim()))) {
               searchMTeam(true);
             }
           }
           break;
-        case 'qb': loadQBTab(); break;
-        case 'cinema': loadCinemaTab(); break;
+        case 'qb': loadQBTab(!!explicit); break;
+        case 'cinema': loadCinemaTab(!!explicit); break;
         case 'subscribe': loadSubscribeTab(); break;
-        case 'emby': loadEmbyTab(); break;
+        case 'emby': loadEmbyTab(!!explicit); break;
         case 'ai': loadAITab(); break;
         case 'logs': loadLogsTab(); break;
         case 'config': loadConfig(); break;
@@ -6572,7 +6574,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.3';
+        const ver = h.version || 'v1.5.4';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -7082,13 +7084,14 @@
       renderPager('mt-results-pager', 'mteam', { sizes: [20, 50, 100] });
     }
 
-    async function loadLargePacks() {
+    async function loadLargePacks(forceRefresh = false) {
       const seq = nextReqSeq('mteam');
       try {
         const p = new URLSearchParams();
         const g = document.getElementById('mt-min-gb').value.trim(), c = document.getElementById('mt-cats').value.trim();
         if (g) p.set('min_gb', g);
         if (c) p.set('categories', c);
+        if (forceRefresh) p.set('refresh', '1');
         const res = (await api('/api/v1/mteam/large-packs' + (p.toString() ? '?' + p.toString() : ''))) || {};
         if (!isLatestReq('mteam', seq)) return;
         state.mteamMode = 'large_packs';
@@ -7165,9 +7168,11 @@
       document.getElementById('br-stat-cnt-meta').textContent = `下载 ${st.total_downloads || 0} · 删种 ${st.total_removes || 0}`;
     }
 
-    async function loadBrushStats() {
+    async function loadBrushStats(forceRefresh = false) {
+      const seq = nextReqSeq('brushStats');
       try {
-        const st = await api('/api/v1/brush/stats');
+        const st = await api(forceRefresh ? '/api/v1/brush/stats?refresh=1' : '/api/v1/brush/stats');
+        if (!isLatestReq('brushStats', seq)) return;
         if (st) {
           renderBrushStats(st);
           if (state.brushTasks && state.brushTasks.length > 0) renderBrushTasks();
@@ -7175,17 +7180,20 @@
       } catch (_) {}
     }
 
-    async function loadBrushTasks() {
+    async function loadBrushTasks(forceRefresh = false) {
+      const seq = nextReqSeq('brushTasks');
+      // Fetch live stats in parallel without blocking the SQLite task table render.
+      loadBrushStats(forceRefresh);
       try {
-        const [list, st] = await Promise.all([
-          api('/api/v1/brush/tasks'),
-          api('/api/v1/brush/stats').catch(() => state.brushStats)
-        ]);
+        const list = await api('/api/v1/brush/tasks');
+        if (!isLatestReq('brushTasks', seq)) return;
         state.brushTasks = Array.isArray(list) ? list : [];
-        if (st) renderBrushStats(st);
         document.getElementById('nav-brush-cnt').textContent = state.brushTasks.filter(t => t.state === 'Y').length;
         renderBrushTasks();
-      } catch (e) { reportErr('加载刷流任务失败', e); }
+      } catch (e) {
+        if (!isLatestReq('brushTasks', seq)) return;
+        reportErr('加载刷流任务失败', e);
+      }
     }
 
     function renderBrushTasks() {
@@ -7558,10 +7566,10 @@
       if (tFilter) tFilter.style.display = tab === 'tasks' ? 'flex' : 'none';
       if (tab === 'live') loadQBTorrents(true); else loadQBTasks(true);
     }
-    async function loadQBTab() { loadQBStatus(); if (state.qbSubtab === 'live') loadQBTorrents(true); else loadQBTasks(true); }
-    async function loadQBStatus() {
+    async function loadQBTab(forceRefresh = false) { loadQBStatus(forceRefresh); if (state.qbSubtab === 'live') loadQBTorrents(true); else loadQBTasks(true); }
+    async function loadQBStatus(forceRefresh = false) {
       try {
-        const st = (await api('/api/v1/qb/status')) || {};
+        const st = (await api(forceRefresh ? '/api/v1/qb/status?refresh=1' : '/api/v1/qb/status')) || {};
         const tr = st.transfer_info || {}, cnt = st.counts || {};
         document.getElementById('qb-tele-state').textContent = `在线 ${st.version || ''}`;
         document.getElementById('qb-tele-dl').textContent = fmtBytes(tr.dl_info_speed || 0) + '/s';
@@ -9415,8 +9423,8 @@
         if (sub === 'records') loadOrganizeRecords(true);
       }
     }
-    async function loadEmbyTab() {
-      loadEmbyStatus();
+    async function loadEmbyTab(forceRefresh = false) {
+      loadEmbyStatus(forceRefresh);
       loadEmbyLibraries();
       loadEmbyItems(true);
     }
@@ -10818,9 +10826,9 @@
         reportErr('教育目录整理失败', e);
       }
     }
-    async function loadEmbyStatus() {
+    async function loadEmbyStatus(forceRefresh = false) {
       try {
-        const s = (await api('/api/v1/emby/status')) || {};
+        const s = (await api(forceRefresh ? '/api/v1/emby/status?refresh=1' : '/api/v1/emby/status')) || {};
         const c = s.counts || {};
         document.getElementById('emby-conn-pill').className = 'rp-tag ok';
         document.getElementById('emby-conn-pill').innerHTML = '<span class="rp-tag-dot"></span>已连接';
@@ -11513,7 +11521,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.3';
+      const curVer = snap.current_version || 'v1.5.4';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12110,9 +12118,9 @@
       box.innerHTML = `<div class="rp-row" style="min-height:0;"><span class="rp-label">最近清理审计日志</span><button class="rp-btn sm quiet" onclick="loadStorageLogs(false)">刷新日志</button></div>${rows}`;
     }
 
-    async function loadStorageGuard() {
+    async function loadStorageGuard(forceRefresh = false) {
       try {
-        const sg = await api('/api/v1/storage/status');
+        const sg = await api(forceRefresh ? '/api/v1/storage/status?refresh=1' : '/api/v1/storage/status');
         if (sg && typeof sg === 'object') {
           renderStorageGuard(sg);
           if (sg.last_report && state.storageLogs.length === 0) {
@@ -12499,12 +12507,12 @@
       return { movie: '电影', series: '剧集', season: '季', episode: '单集', video: '视频' }[t] || (t || '媒体');
     }
 
-    async function loadCinemaTab() {
-      loadCinemaProfiles();
+    async function loadCinemaTab(forceRefresh = false) {
+      loadCinemaProfiles(forceRefresh);
       if (state.cinemaSub === 'home') {
         await loadCinemaHub();
       } else if (state.cinemaSub === 'library') {
-        await Promise.all([loadCinemaLibraries(), loadCinemaLibrary(true)]);
+        await Promise.all([loadCinemaLibraries(forceRefresh), loadCinemaLibrary(true)]);
       } else if (state.cinemaSub === 'collections') {
         await loadCinemaCollections();
       } else if (state.cinemaSub === 'connect') {
@@ -12534,12 +12542,16 @@
       else if (sub === 'connect') loadCinemaConnect();
     }
 
-    async function loadCinemaProfiles() {
+    async function loadCinemaProfiles(forceRefresh = false) {
+      if (!forceRefresh && state.cinemaProfilesLoadedAt && state.cinemaProfiles.length > 0 && (Date.now() - state.cinemaProfilesLoadedAt < 60000)) {
+        return;
+      }
       try {
         const res = await api('/api/v1/media/profiles');
         const list = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
         if (list.length > 0) {
           state.cinemaProfiles = list;
+          state.cinemaProfilesLoadedAt = Date.now();
           if (!list.some(p => p.id === state.cinemaProfileId)) {
             state.cinemaProfileId = list[0].id;
             localStorage.setItem('velabox_cinema_profile', state.cinemaProfileId);
@@ -12588,7 +12600,7 @@
         const created = await api('/api/v1/media/profiles', { method: 'POST', body: { name, is_kids } });
         toast(`已创建档案「${name}」`);
         closeModal('cinema-profile-modal');
-        await loadCinemaProfiles();
+        await loadCinemaProfiles(true);
         if (created && created.id) {
           state.cinemaProfileId = created.id;
           localStorage.setItem('velabox_cinema_profile', state.cinemaProfileId);
@@ -12608,8 +12620,8 @@
           state.cinemaProfileId = 'default';
           localStorage.setItem('velabox_cinema_profile', 'default');
         }
-        await loadCinemaProfiles();
-        loadCinemaTab();
+        await loadCinemaProfiles(true);
+        loadCinemaTab(true);
       } catch (e) { reportErr('删除档案失败', e); }
     }
 
@@ -12939,10 +12951,14 @@
       }
     }
 
-    async function loadCinemaLibraries() {
+    async function loadCinemaLibraries(forceRefresh = false) {
+      if (!forceRefresh && !state.cinemaHubDirty && state.cinemaLibrariesLoadedAt && state.cinemaLibraries.length > 0 && (Date.now() - state.cinemaLibrariesLoadedAt < 15000)) {
+        return;
+      }
       try {
         const res = await api('/api/v1/media/libraries');
         state.cinemaLibraries = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+        state.cinemaLibrariesLoadedAt = Date.now();
         renderCinemaLibraryPills();
       } catch (_) {}
     }

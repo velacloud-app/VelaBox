@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -16,12 +17,27 @@ func (s *Server) registerStorageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/storage/logs", s.handleStorageLogs)
 }
 
+func (s *Server) getStorageStatusCached(ctx context.Context, forceRefresh bool) (model.StorageGuardStatus, error) {
+	return s.storageStatusCache.Get(ctx, forceRefresh, func(fetchCtx context.Context) (model.StorageGuardStatus, error) {
+		return s.deps.StorageGuard.Status(fetchCtx), nil
+	})
+}
+
 func (s *Server) handleStorageStatus(w http.ResponseWriter, r *http.Request) {
 	if s.deps.StorageGuard == nil {
 		writeServiceUnavailable(w, "storage_guard")
 		return
 	}
-	writeOK(w, s.deps.StorageGuard.Status(r.Context()))
+	forceRefresh := parseQueryBool(r, "refresh")
+	st, err := s.getStorageStatusCached(r.Context(), forceRefresh)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load storage status failed: %v", err))
+		return
+	}
+	writeOK(w, st)
 }
 
 func (s *Server) handleStorageCleanup(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +86,7 @@ func (s *Server) handleStorageCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if report != nil && !report.DryRun {
+		s.invalidateStorageStatusCache()
 		s.invalidateDashboardCache()
 		s.invalidateQBTorrentsCache()
 	}

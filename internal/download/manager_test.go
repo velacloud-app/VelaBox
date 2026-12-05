@@ -2279,3 +2279,113 @@ func TestRunAutoRemoveDisabledFlagAndMessage(t *testing.T) {
 		t.Fatalf("expected Disabled=false and empty Message when active rule exists, got %+v", res4)
 	}
 }
+
+func TestListTorrentsSWRAndGetStatusCachedVersionAndCategories(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(tmp, "config.yaml"))
+	if err != nil {
+		t.Fatalf("config manager: %v", err)
+	}
+	st, err := store.Open(filepath.Join(tmp, "velabox.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var listVer atomic.Int32
+	bgStarted := make(chan struct{})
+	bgRelease := make(chan struct{})
+	var bgOnce sync.Once
+
+	iqb := &instrumentedStatusQB{
+		infoFn: func(ctx context.Context) (*qb.TransferInfo, error) {
+			return &qb.TransferInfo{DlInfoSpeed: 100, UpInfoSpeed: 200}, nil
+		},
+		listFn: func(ctx context.Context, _ []string, _, _ string) ([]model.QBTorrent, error) {
+			n := listVer.Add(1)
+			if n == 2 {
+				bgOnce.Do(func() { close(bgStarted) })
+				<-bgRelease
+			}
+			return []model.QBTorrent{{Hash: fmt.Sprintf("h-%d", n), Name: "T", State: "uploading"}}, nil
+		},
+		catsFn: func(ctx context.Context) (map[string]qb.CategoryInfo, error) {
+			return map[string]qb.CategoryInfo{"movies": {Name: "movies", SavePath: "/dl/movies"}}, nil
+		},
+	}
+
+	mgr := NewManagerWithQB(cfgMgr, st, iqb)
+	curTime := time.Date(2026, 12, 5, 19, 0, 0, 0, time.UTC)
+	var timeMu sync.Mutex
+	mgr.now = func() time.Time {
+		timeMu.Lock()
+		defer timeMu.Unlock()
+		return curTime
+	}
+
+	ctx := context.Background()
+
+	// 1. GetStatus primes version, categories, and torrent snapshot caches.
+	s1, err := mgr.GetStatus(ctx)
+	if err != nil || !s1.Connected || s1.Version != "v5.0.0" || len(s1.Categories) != 1 {
+		t.Fatalf("GetStatus #1: st=%+v err=%v", s1, err)
+	}
+	if iqb.verCalls.Load() != 1 || iqb.catsCalls.Load() != 1 || iqb.listCalls.Load() != 1 {
+		t.Fatalf("after GetStatus #1 expected ver=1 cats=1 list=1, got ver=%d cats=%d list=%d",
+			iqb.verCalls.Load(), iqb.catsCalls.Load(), iqb.listCalls.Load())
+	}
+
+	// 2. Second GetStatus within 60s reuses cached version and categories (ver=1, cats=1).
+	s2, err := mgr.GetStatus(ctx)
+	if err != nil || !s2.Connected || s2.Version != "v5.0.0" || len(s2.Categories) != 1 {
+		t.Fatalf("GetStatus #2: st=%+v err=%v", s2, err)
+	}
+	if iqb.verCalls.Load() != 1 || iqb.catsCalls.Load() != 1 {
+		t.Fatalf("expected version and categories reused on GetStatus #2, got ver=%d cats=%d",
+			iqb.verCalls.Load(), iqb.catsCalls.Load())
+	}
+
+	// 3. ListTorrentsSWR fresh hit (<3s) makes zero extra RPCs.
+	swrFresh, err := mgr.ListTorrentsSWR(ctx, 3*time.Second, 30*time.Second)
+	if err != nil || len(swrFresh) != 1 || swrFresh[0].Hash != "h-1" || iqb.listCalls.Load() != 1 {
+		t.Fatalf("SWR fresh hit: list=%+v err=%v calls=%d", swrFresh, err, iqb.listCalls.Load())
+	}
+
+	// 4. Advance into stale window (5s): returns h-1 immediately without blocking, refreshes to h-2 in background.
+	timeMu.Lock()
+	curTime = curTime.Add(5 * time.Second)
+	timeMu.Unlock()
+
+	start := time.Now()
+	swrStale, err := mgr.ListTorrentsSWR(ctx, 3*time.Second, 30*time.Second)
+	if err != nil || len(swrStale) != 1 || swrStale[0].Hash != "h-1" {
+		t.Fatalf("SWR stale hit should return h-1 immediately: list=%+v err=%v", swrStale, err)
+	}
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("SWR stale hit blocked unexpectedly for %v", time.Since(start))
+	}
+	<-bgStarted
+	close(bgRelease)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got, gErr := mgr.ListTorrentsSWR(ctx, 3*time.Second, 30*time.Second)
+		if gErr == nil && len(got) == 1 && got[0].Hash == "h-2" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got, _ := mgr.ListTorrentsSWR(ctx, 3*time.Second, 30*time.Second); len(got) != 1 || got[0].Hash != "h-2" {
+		t.Fatalf("expected background refresh to populate h-2, got %+v", got)
+	}
+
+	// 5. InvalidateTorrentCache clears both torrent snapshot and categories cache.
+	mgr.InvalidateTorrentCache()
+	if _, err := mgr.GetStatus(ctx); err != nil {
+		t.Fatalf("GetStatus after invalidate: %v", err)
+	}
+	if iqb.catsCalls.Load() != 2 || iqb.listCalls.Load() != 3 {
+		t.Fatalf("expected categories and torrent cache refreshed after invalidate, got cats=%d list=%d",
+			iqb.catsCalls.Load(), iqb.listCalls.Load())
+	}
+}

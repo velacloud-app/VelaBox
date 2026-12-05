@@ -341,6 +341,27 @@ type ArtworkManager struct {
 	thumbFailMu  sync.Mutex
 	thumbFailAt  map[string]time.Time
 	thumbFailTTL time.Duration
+
+	localStatMu        sync.RWMutex
+	localStatCache     map[string]localStatEntry
+	localStatTTL       time.Duration
+	localSmallMemBytes int64
+}
+
+const (
+	defaultLocalStatCacheTTL   = 5 * time.Minute
+	maxLocalStatCacheEntries   = 4096
+	maxLocalSmallMemCacheBytes = 16 << 20 // 16 MiB RAM cap for small local posters (< thumb threshold)
+)
+
+type localStatEntry struct {
+	ext         string
+	size        int64
+	mtime       int64
+	etag        string
+	verifiedAt  time.Time
+	smallBytes  []byte
+	smallCT     string
 }
 
 // NewArtworkManager constructs an ArtworkManager backed by cfgMgr and an optional custom http.Client.
@@ -351,6 +372,7 @@ func NewArtworkManager(cfgMgr *config.Manager, httpClient *http.Client) *Artwork
 		proxyClients:      make(map[string]*http.Client),
 		autoPruneCooldown: defaultAutoPruneCooldown,
 		thumbFailTTL:      defaultThumbFailTTL,
+		localStatTTL:      defaultLocalStatCacheTTL,
 	}
 }
 
@@ -360,6 +382,112 @@ func (m *ArtworkManager) SetPathPolicy(fn func(path string) bool) {
 	m.mu.Lock()
 	m.pathPolicy = fn
 	m.mu.Unlock()
+	m.ClearLocalStatCache()
+}
+
+// ClearLocalStatCache clears cached local artwork file metadata and small in-memory poster copies.
+func (m *ArtworkManager) ClearLocalStatCache() {
+	if m == nil {
+		return
+	}
+	m.localStatMu.Lock()
+	m.localStatCache = nil
+	m.localSmallMemBytes = 0
+	m.localStatMu.Unlock()
+}
+
+// InvalidateLocalStatCache evicts a single local artwork path from the stat/small-poster cache.
+func (m *ArtworkManager) InvalidateLocalStatCache(path string) {
+	if m == nil {
+		return
+	}
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		return
+	}
+	m.localStatMu.Lock()
+	if e, ok := m.localStatCache[clean]; ok {
+		m.localSmallMemBytes -= int64(len(e.smallBytes))
+		if m.localSmallMemBytes < 0 {
+			m.localSmallMemBytes = 0
+		}
+		delete(m.localStatCache, clean)
+	}
+	m.localStatMu.Unlock()
+}
+
+func (m *ArtworkManager) lookupLocalStatCache(clean string) (localStatEntry, bool) {
+	if m == nil || m.localStatTTL <= 0 {
+		return localStatEntry{}, false
+	}
+	m.localStatMu.RLock()
+	e, ok := m.localStatCache[clean]
+	m.localStatMu.RUnlock()
+	if !ok || time.Since(e.verifiedAt) >= m.localStatTTL {
+		return localStatEntry{}, false
+	}
+	return e, true
+}
+
+func (m *ArtworkManager) storeLocalStatCache(clean, ext string, fi os.FileInfo, smallData []byte, smallCT string) {
+	if m == nil || m.localStatTTL <= 0 || fi == nil {
+		return
+	}
+	now := time.Now()
+	entry := localStatEntry{
+		ext:        ext,
+		size:       fi.Size(),
+		mtime:      fi.ModTime().UnixNano(),
+		etag:       computeLocalFileETag(fi),
+		verifiedAt: now,
+	}
+	m.localStatMu.Lock()
+	defer m.localStatMu.Unlock()
+	if m.localStatCache == nil {
+		m.localStatCache = make(map[string]localStatEntry)
+	}
+	if prev, ok := m.localStatCache[clean]; ok {
+		m.localSmallMemBytes -= int64(len(prev.smallBytes))
+		if m.localSmallMemBytes < 0 {
+			m.localSmallMemBytes = 0
+		}
+		// Preserve previously cached small bytes if metadata still matches and caller didn't supply new bytes.
+		if len(smallData) == 0 && len(prev.smallBytes) > 0 && prev.size == entry.size && prev.mtime == entry.mtime {
+			smallData = prev.smallBytes
+			smallCT = prev.smallCT
+		}
+	}
+	if len(m.localStatCache) >= maxLocalStatCacheEntries {
+		for k, v := range m.localStatCache {
+			if now.Sub(v.verifiedAt) >= m.localStatTTL {
+				m.localSmallMemBytes -= int64(len(v.smallBytes))
+				delete(m.localStatCache, k)
+			}
+		}
+		if len(m.localStatCache) >= maxLocalStatCacheEntries {
+			m.localStatCache = make(map[string]localStatEntry)
+			m.localSmallMemBytes = 0
+		}
+	}
+	if len(smallData) > 0 && int64(len(smallData)) < m.thumbMinSourceBytes() {
+		if m.localSmallMemBytes+int64(len(smallData)) > maxLocalSmallMemCacheBytes {
+			// Drop cached byte payloads while retaining lightweight stat entries.
+			for k, v := range m.localStatCache {
+				if len(v.smallBytes) > 0 {
+					v.smallBytes = nil
+					v.smallCT = ""
+					m.localStatCache[k] = v
+				}
+			}
+			m.localSmallMemBytes = 0
+		}
+		if m.localSmallMemBytes+int64(len(smallData)) <= maxLocalSmallMemCacheBytes {
+			entry.smallBytes = smallData
+			entry.smallCT = smallCT
+			m.localSmallMemBytes += int64(len(smallData))
+		}
+	}
+	m.localStatCache[clean] = entry
 }
 
 // Close waits for any in-flight asynchronous cache prune goroutine to finish cleanly.
@@ -378,6 +506,7 @@ func (m *ArtworkManager) SetCacheDir(dir string) {
 	m.cacheBytes.Store(0)
 	m.cacheBytesReady.Store(false)
 	m.lastAutoPruneUnix.Store(0)
+	m.ClearLocalStatCache()
 }
 
 // SetImageBaseURL overrides the TMDB image CDN base URL (useful for tests).
@@ -726,13 +855,42 @@ func (m *ArtworkManager) readLocalConditional(localPath, ifNoneMatch string) (da
 }
 
 func (m *ArtworkManager) readLocalSizedConditional(ctx context.Context, localPath, size, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
+	cleanSize := strings.ToLower(strings.TrimSpace(size))
+	targetWidth := artworkTargetWidth(cleanSize)
+	if p := strings.TrimSpace(localPath); p != "" && !hasPathTraversalSegment(p) && targetWidth > 0 {
+		clean := filepath.Clean(p)
+		if cached, ok := m.lookupLocalStatCache(clean); ok {
+			// Fast path: serve cached SSD thumbnails or in-memory small posters without calling
+			// os.Lstat/os.Stat on potentially sleeping NAS mechanical array drives.
+			if cached.size >= m.thumbMinSourceBytes() && !strings.EqualFold(cached.ext, ".webp") {
+				basePath, keyHash := m.thumbCacheBasePath(clean, cached.size, cached.mtime, cleanSize)
+				if thumbPath, thumbExt, tfi, found := m.findCachedThumbFile(basePath, cached.ext); found {
+					touchCacheFileIfStale(thumbPath, tfi.ModTime())
+					tag := computeCachedThumbETag(keyHash, tfi.Size())
+					if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+						return nil, "", tag, true, nil
+					}
+					if d, rErr := os.ReadFile(thumbPath); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+						return d, detectArtworkContentType(thumbExt, d), computeCachedThumbETag(keyHash, int64(len(d))), false, nil
+					}
+				}
+			} else {
+				if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, cached.etag) {
+					return nil, "", cached.etag, true, nil
+				}
+				if len(cached.smallBytes) > 0 {
+					return cached.smallBytes, cached.smallCT, cached.etag, false, nil
+				}
+			}
+		}
+	}
+
 	clean, ext, fi, err := m.statValidatedLocalArtwork(localPath)
 	if err != nil {
 		return nil, "", "", false, err
 	}
-	cleanSize := strings.ToLower(strings.TrimSpace(size))
-	targetWidth := artworkTargetWidth(cleanSize)
 	if targetWidth > 0 && fi.Size() >= m.thumbMinSourceBytes() && !strings.EqualFold(ext, ".webp") {
+		m.storeLocalStatCache(clean, ext, fi, nil, "")
 		return m.serveCachedThumbnailConditional(
 			ctx,
 			clean,
@@ -746,7 +904,15 @@ func (m *ArtworkManager) readLocalSizedConditional(ctx context.Context, localPat
 			ifNoneMatch,
 		)
 	}
-	return readLocalValidatedConditional(clean, ext, fi, ifNoneMatch)
+	data, contentType, etag, notModified, err = readLocalValidatedConditional(clean, ext, fi, ifNoneMatch)
+	if err == nil {
+		if notModified {
+			m.storeLocalStatCache(clean, ext, fi, nil, "")
+		} else {
+			m.storeLocalStatCache(clean, ext, fi, data, contentType)
+		}
+	}
+	return data, contentType, etag, notModified, err
 }
 
 func readLocalValidatedConditional(clean, ext string, fi os.FileInfo, ifNoneMatch string) (data []byte, contentType string, etag string, notModified bool, err error) {
@@ -1053,6 +1219,7 @@ func (m *ArtworkManager) WriteSidecarFromRef(ctx context.Context, targetDir, bas
 	if err := writeFileAtomically(finalPath, data); err != nil {
 		return "", err
 	}
+	m.InvalidateLocalStatCache(finalPath)
 
 	if overwrite {
 		for _, otherExt := range supportedArtworkExts {
@@ -1062,6 +1229,7 @@ func (m *ArtworkManager) WriteSidecarFromRef(ctx context.Context, targetDir, bas
 			oldPath := filepath.Join(cleanDir, name+otherExt)
 			if fi, sErr := os.Lstat(oldPath); sErr == nil && fi.Mode().IsRegular() {
 				_ = os.Remove(oldPath)
+				m.InvalidateLocalStatCache(oldPath)
 			}
 		}
 	}

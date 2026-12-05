@@ -64,7 +64,8 @@ const (
 	maxPaginationPage   = 1_000_000
 	gzipMinLength       = 1024
 	maxGzipPooledBufCap = 64 << 10 // 64 KiB
-	qbTorrentsCacheTTL  = 2 * time.Second
+	qbTorrentsCacheTTL  = 3 * time.Second
+	qbTorrentsStaleTTL  = 30 * time.Second
 )
 
 var gzipWriterPool = sync.Pool{
@@ -100,22 +101,30 @@ type PagedResult struct {
 }
 
 type dashboardFlight struct {
-	done    chan struct{}
-	gen     uint64
-	payload []byte
-	err     error
-	waiters int
-	cancel  context.CancelFunc
+	done       chan struct{}
+	gen        uint64
+	payload    []byte
+	err        error
+	waiters    int
+	background bool
+	cancel     context.CancelFunc
 }
 
 type qbTorrentsFlight struct {
-	done    chan struct{}
-	gen     uint64
-	cat     string
-	list    []model.QBTorrent
-	err     error
-	waiters int
-	cancel  context.CancelFunc
+	done       chan struct{}
+	gen        uint64
+	cat        string
+	list       []model.QBTorrent
+	err        error
+	waiters    int
+	background bool
+	cancel     context.CancelFunc
+}
+
+type embyStatusSnapshot struct {
+	ServerName  string
+	Counts      *model.EmbyCounts
+	CountsError string
 }
 
 // Server exposes the REST API and embedded Chinese Web UI.
@@ -138,6 +147,14 @@ type Server struct {
 	qbCacheList    []model.QBTorrent
 	qbCacheFlights map[string]*qbTorrentsFlight
 
+	brushStatsCache    *swrCache[*model.BrushStats]
+	qbStatusCache      *swrCache[any]
+	embyStatusCache    *swrCache[embyStatusSnapshot]
+	storageStatusCache *swrCache[model.StorageGuardStatus]
+	largePacksCache    *keyedSWRCache[[]model.MTeamTorrent]
+
+	slowReqThreshold time.Duration
+
 	organizingInFlight atomic.Int32
 }
 
@@ -147,9 +164,15 @@ func New(cfgMgr *config.Manager, deps Dependencies) *Server {
 		deps.Version = "dev"
 	}
 	s := &Server{
-		cfgMgr:    cfgMgr,
-		deps:      deps,
-		startedAt: time.Now(),
+		cfgMgr:             cfgMgr,
+		deps:               deps,
+		startedAt:          time.Now(),
+		brushStatsCache:    newSWRCache[*model.BrushStats](brushStatsFreshTTL, brushStatsStaleTTL, 6*time.Second),
+		qbStatusCache:      newSWRCache[any](qbStatusFreshTTL, qbStatusStaleTTL, 6*time.Second),
+		embyStatusCache:    newSWRCache[embyStatusSnapshot](embyStatusFreshTTL, embyStatusStaleTTL, 6*time.Second),
+		storageStatusCache: newSWRCache[model.StorageGuardStatus](storageStatusFresh, storageStatusStale, 6*time.Second),
+		largePacksCache:    newKeyedSWRCache[[]model.MTeamTorrent](largePacksFreshTTL, largePacksStaleTTL, 15*time.Second, maxLargePacksKeySize),
+		slowReqThreshold:   slowRequestThreshold,
 	}
 	s.handler = s.buildHandler()
 	return s
@@ -337,15 +360,19 @@ func (s *Server) buildHandler() http.Handler {
 		writeError(w, http.StatusNotFound, "api endpoint not found")
 	})
 
-	return s.recoverMiddleware(s.authMiddleware(s.gzipMiddleware(mux)))
+	return s.recoverMiddleware(s.slowRequestMiddleware(s.authMiddleware(s.gzipMiddleware(mux))))
 }
 
 type statusTrackResponseWriter struct {
 	http.ResponseWriter
-	committed bool
+	committed  bool
+	statusCode int
 }
 
 func (tw *statusTrackResponseWriter) WriteHeader(code int) {
+	if !tw.committed {
+		tw.statusCode = code
+	}
 	if code >= 200 || code == http.StatusSwitchingProtocols {
 		tw.committed = true
 	}
@@ -766,6 +793,32 @@ func (s *Server) invalidateQBTorrentsCache() {
 	s.qbCacheCat = ""
 	s.qbCacheFlights = nil
 	s.qbCacheMu.Unlock()
+	s.qbStatusCache.Invalidate()
+	s.brushStatsCache.Invalidate()
+}
+
+func (s *Server) invalidateBrushCache() {
+	s.brushStatsCache.Invalidate()
+}
+
+func (s *Server) invalidateEmbyStatusCache() {
+	s.embyStatusCache.Invalidate()
+}
+
+func (s *Server) invalidateStorageStatusCache() {
+	s.storageStatusCache.Invalidate()
+}
+
+func (s *Server) invalidateLargePacksCache() {
+	s.largePacksCache.InvalidateAll()
+}
+
+func (s *Server) invalidateAllReadCaches() {
+	s.invalidateQBTorrentsCache()
+	s.invalidateDashboardCache()
+	s.invalidateEmbyStatusCache()
+	s.invalidateStorageStatusCache()
+	s.invalidateLargePacksCache()
 }
 
 func (s *Server) invalidateDashboardCache() {
@@ -777,9 +830,11 @@ func (s *Server) invalidateDashboardCache() {
 	s.dashCacheMu.Unlock()
 }
 
-// InvalidateDashboardCache clears the cached dashboard response so subsequent reads fetch fresh data.
+// InvalidateDashboardCache clears the cached dashboard and status snapshots so subsequent reads fetch fresh data.
 func (s *Server) InvalidateDashboardCache() {
 	s.invalidateDashboardCache()
+	s.invalidateEmbyStatusCache()
+	s.invalidateStorageStatusCache()
 }
 
 // --- Health & Embedded UI ---
@@ -851,11 +906,27 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duration) ([]byte, error) {
 	now := time.Now()
+	staleTTL := ttl * 10
+	if staleTTL < 60*time.Second {
+		staleTTL = 60 * time.Second
+	}
+
 	s.dashCacheMu.Lock()
-	if len(s.dashCachePayload) > 0 && now.Sub(s.dashCacheAt) < ttl {
-		payload := s.dashCachePayload
-		s.dashCacheMu.Unlock()
-		return payload, nil
+	if len(s.dashCachePayload) > 0 {
+		age := now.Sub(s.dashCacheAt)
+		if age < ttl {
+			payload := s.dashCachePayload
+			s.dashCacheMu.Unlock()
+			return payload, nil
+		}
+		if age < staleTTL {
+			payload := s.dashCachePayload
+			if s.dashFlight == nil {
+				s.startDashboardFlightLocked(true)
+			}
+			s.dashCacheMu.Unlock()
+			return payload, nil
+		}
 	}
 	if f := s.dashFlight; f != nil {
 		f.waiters++
@@ -863,15 +934,25 @@ func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duratio
 		return s.waitDashboardFlight(ctx, f)
 	}
 
+	f := s.startDashboardFlightLocked(false)
+	s.dashCacheMu.Unlock()
+	return s.waitDashboardFlight(ctx, f)
+}
+
+func (s *Server) startDashboardFlightLocked(background bool) *dashboardFlight {
 	flightCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	waiters := 1
+	if background {
+		waiters = 0
+	}
 	f := &dashboardFlight{
-		done:    make(chan struct{}),
-		gen:     s.dashCacheGen,
-		waiters: 1,
-		cancel:  cancel,
+		done:       make(chan struct{}),
+		gen:        s.dashCacheGen,
+		waiters:    waiters,
+		background: background,
+		cancel:     cancel,
 	}
 	s.dashFlight = f
-	s.dashCacheMu.Unlock()
 
 	go func() {
 		defer cancel()
@@ -890,8 +971,7 @@ func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duratio
 		close(f.done)
 		s.dashCacheMu.Unlock()
 	}()
-
-	return s.waitDashboardFlight(ctx, f)
+	return f
 }
 
 func (s *Server) waitDashboardFlight(ctx context.Context, f *dashboardFlight) ([]byte, error) {
@@ -901,7 +981,7 @@ func (s *Server) waitDashboardFlight(ctx context.Context, f *dashboardFlight) ([
 	case <-ctx.Done():
 		s.dashCacheMu.Lock()
 		f.waiters--
-		if f.waiters == 0 {
+		if !f.background && f.waiters <= 0 {
 			if s.dashFlight == f {
 				s.dashFlight = nil
 			}
@@ -1208,8 +1288,9 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 			defer wg.Done()
 			sgCtx, sgCancel := context.WithTimeout(ctx, 4*time.Second)
 			defer sgCancel()
-			st := s.deps.StorageGuard.Status(sgCtx)
-			storageSummary = &st
+			if st, err := s.getStorageStatusCached(sgCtx, false); err == nil {
+				storageSummary = &st
+			}
 		}()
 	}
 
@@ -1373,8 +1454,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("save config failed: %v", err))
 		return
 	}
-	s.invalidateQBTorrentsCache()
-	s.invalidateDashboardCache()
+	s.invalidateAllReadCaches()
 	if s.deps.OnConfigUpdate != nil {
 		s.deps.OnConfigUpdate(updated)
 	}
@@ -1961,7 +2041,11 @@ func (s *Server) handleMTeamLargePacks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	minGB, cats := s.parseLargePackParams(r)
-	torrents, err := s.deps.MTeam.FetchLargePacks(r.Context(), minGB, cats)
+	forceRefresh := parseQueryBool(r, "refresh")
+	cacheKey := fmt.Sprintf("%.3f|%s", minGB, strings.Join(cats, ","))
+	torrents, err := s.largePacksCache.Get(r.Context(), cacheKey, forceRefresh, func(fetchCtx context.Context) ([]model.MTeamTorrent, error) {
+		return s.deps.MTeam.FetchLargePacks(fetchCtx, minGB, cats)
+	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("fetch large packs failed: %v", err))
 		return
@@ -2102,6 +2186,7 @@ func (s *Server) handleBrushSaveTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task.ID = id
+	s.invalidateBrushCache()
 	s.invalidateDashboardCache()
 	writeOK(w, task)
 }
@@ -2140,6 +2225,7 @@ func (s *Server) handleBrushUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("update brush task failed: %v", err))
 		return
 	}
+	s.invalidateBrushCache()
 	s.invalidateDashboardCache()
 	writeOK(w, task)
 }
@@ -2149,7 +2235,10 @@ func (s *Server) handleBrushStats(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "brush")
 		return
 	}
-	stats, err := s.deps.Brush.GetStats(r.Context())
+	forceRefresh := parseQueryBool(r, "refresh")
+	stats, err := s.brushStatsCache.Get(r.Context(), forceRefresh, func(fetchCtx context.Context) (*model.BrushStats, error) {
+		return s.deps.Brush.GetStats(fetchCtx)
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("get brush stats failed: %v", err))
 		return
@@ -2171,6 +2260,7 @@ func (s *Server) handleBrushDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("delete brush task failed: %v", err))
 		return
 	}
+	s.invalidateBrushCache()
 	s.invalidateDashboardCache()
 	writeOK(w, map[string]any{"deleted": id})
 }
@@ -2293,7 +2383,10 @@ func (s *Server) handleQBStatus(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "download")
 		return
 	}
-	st, err := s.deps.Download.GetStatus(r.Context())
+	forceRefresh := parseQueryBool(r, "refresh")
+	st, err := s.qbStatusCache.Get(r.Context(), forceRefresh, func(fetchCtx context.Context) (any, error) {
+		return s.deps.Download.GetStatus(fetchCtx)
+	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("qbittorrent status failed: %v", err))
 		return
@@ -2453,10 +2546,29 @@ func matchesQBTorrentFilter(t *model.QBTorrent, categoryFilter, stateFilter, key
 
 func (s *Server) getQBTorrentsPagedCached(ctx context.Context, cacheKey string, hasCatSvc bool, catSvc DownloadCategoryTorrentsService) ([]model.QBTorrent, error) {
 	s.qbCacheMu.Lock()
-	if s.qbCacheList != nil && time.Since(s.qbCacheAt) < qbTorrentsCacheTTL && (s.qbCacheCat == "" || s.qbCacheCat == cacheKey) {
-		list := s.qbCacheList
-		s.qbCacheMu.Unlock()
-		return list, nil
+	if s.qbCacheList != nil && (s.qbCacheCat == "" || s.qbCacheCat == cacheKey) {
+		age := time.Since(s.qbCacheAt)
+		if age < qbTorrentsCacheTTL {
+			list := s.qbCacheList
+			s.qbCacheMu.Unlock()
+			return list, nil
+		}
+		if age < qbTorrentsStaleTTL {
+			list := s.qbCacheList
+			var existing *qbTorrentsFlight
+			if s.qbCacheFlights != nil {
+				if f := s.qbCacheFlights[""]; f != nil {
+					existing = f
+				} else if f := s.qbCacheFlights[cacheKey]; f != nil {
+					existing = f
+				}
+			}
+			if existing == nil {
+				s.startQBTorrentsFlightLocked(cacheKey, hasCatSvc, catSvc, true)
+			}
+			s.qbCacheMu.Unlock()
+			return list, nil
+		}
 	}
 	var existing *qbTorrentsFlight
 	if s.qbCacheFlights != nil {
@@ -2472,19 +2584,29 @@ func (s *Server) getQBTorrentsPagedCached(ctx context.Context, cacheKey string, 
 		return s.waitQBTorrentsFlight(ctx, existing)
 	}
 
+	f := s.startQBTorrentsFlightLocked(cacheKey, hasCatSvc, catSvc, false)
+	s.qbCacheMu.Unlock()
+	return s.waitQBTorrentsFlight(ctx, f)
+}
+
+func (s *Server) startQBTorrentsFlightLocked(cacheKey string, hasCatSvc bool, catSvc DownloadCategoryTorrentsService, background bool) *qbTorrentsFlight {
 	if s.qbCacheFlights == nil {
 		s.qbCacheFlights = make(map[string]*qbTorrentsFlight)
 	}
 	flightCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	waiters := 1
+	if background {
+		waiters = 0
+	}
 	f := &qbTorrentsFlight{
-		done:    make(chan struct{}),
-		gen:     s.qbCacheGen,
-		cat:     cacheKey,
-		waiters: 1,
-		cancel:  cancel,
+		done:       make(chan struct{}),
+		gen:        s.qbCacheGen,
+		cat:        cacheKey,
+		waiters:    waiters,
+		background: background,
+		cancel:     cancel,
 	}
 	s.qbCacheFlights[cacheKey] = f
-	s.qbCacheMu.Unlock()
 
 	go func() {
 		defer cancel()
@@ -2517,8 +2639,7 @@ func (s *Server) getQBTorrentsPagedCached(ctx context.Context, cacheKey string, 
 		close(f.done)
 		s.qbCacheMu.Unlock()
 	}()
-
-	return s.waitQBTorrentsFlight(ctx, f)
+	return f
 }
 
 func (s *Server) waitQBTorrentsFlight(ctx context.Context, f *qbTorrentsFlight) ([]model.QBTorrent, error) {
@@ -2528,7 +2649,7 @@ func (s *Server) waitQBTorrentsFlight(ctx context.Context, f *qbTorrentsFlight) 
 	case <-ctx.Done():
 		s.qbCacheMu.Lock()
 		f.waiters--
-		if f.waiters == 0 {
+		if !f.background && f.waiters <= 0 {
 			if s.qbCacheFlights != nil && s.qbCacheFlights[f.cat] == f {
 				delete(s.qbCacheFlights, f.cat)
 			}
@@ -3317,35 +3438,49 @@ func (s *Server) handleEmbyStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "媒体库服务未配置")
 		return
 	}
-	var (
-		wg         sync.WaitGroup
-		serverName string
-		connErr    error
-		counts     *model.EmbyCounts
-		countErr   error
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		serverName, connErr = s.deps.Emby.TestConnection(r.Context())
-	}()
-	go func() {
-		defer wg.Done()
-		counts, countErr = s.deps.Emby.GetCounts(r.Context())
-	}()
-	wg.Wait()
-	if connErr != nil {
-		writeError(w, http.StatusBadGateway, fmt.Sprintf("媒体库连接失败: %s", neutralizeMediaLibraryError(connErr)))
+	forceRefresh := parseQueryBool(r, "refresh")
+	snap, err := s.embyStatusCache.Get(r.Context(), forceRefresh, func(fetchCtx context.Context) (embyStatusSnapshot, error) {
+		var (
+			wg         sync.WaitGroup
+			serverName string
+			connErr    error
+			counts     *model.EmbyCounts
+			countErr   error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			serverName, connErr = s.deps.Emby.TestConnection(fetchCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			counts, countErr = s.deps.Emby.GetCounts(fetchCtx)
+		}()
+		wg.Wait()
+		if connErr != nil {
+			return embyStatusSnapshot{}, connErr
+		}
+		res := embyStatusSnapshot{
+			ServerName: serverName,
+			Counts:     counts,
+		}
+		if countErr != nil {
+			res.CountsError = neutralizeMediaLibraryError(countErr)
+		}
+		return res, nil
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("媒体库连接失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
 	resp := map[string]any{
 		"connected":   true,
-		"server_name": serverName,
+		"server_name": snap.ServerName,
 	}
-	if countErr != nil {
-		resp["counts_error"] = neutralizeMediaLibraryError(countErr)
+	if snap.CountsError != "" {
+		resp["counts_error"] = snap.CountsError
 	} else {
-		resp["counts"] = counts
+		resp["counts"] = snap.Counts
 	}
 	writeOK(w, resp)
 }
@@ -3475,6 +3610,7 @@ func (s *Server) handleEmbySync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("同步媒体库失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
+	s.invalidateEmbyStatusCache()
 	s.invalidateDashboardCache()
 	if parseQueryBool(r, "summary_only") {
 		writeOK(w, map[string]any{
@@ -3500,6 +3636,7 @@ func (s *Server) handleEmbyRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("刷新媒体库失败: %s", neutralizeMediaLibraryError(err)))
 		return
 	}
+	s.invalidateEmbyStatusCache()
 	s.invalidateDashboardCache()
 	writeOK(w, map[string]any{"refreshed": true})
 }

@@ -27,10 +27,34 @@ import (
 // Writes are serialized through db (MaxOpenConns=1, _txlock=immediate) while
 // concurrent reads execute on readDB (query_only=ON) without blocking behind writes.
 type Store struct {
-	db          *sql.DB
-	readDB      *sql.DB
-	dbPath      string
-	cacheWrites atomic.Uint64
+	db            *sql.DB
+	readDB        *sql.DB
+	dbPath        string
+	cacheWrites   atomic.Uint64
+	mediaWriteGen atomic.Uint64
+}
+
+// MediaWriteGen returns a monotonically increasing generation number incremented
+// after every successful write to VelaCinema media_* tables.
+func (s *Store) MediaWriteGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.mediaWriteGen.Load()
+}
+
+func (s *Store) bumpMediaWriteGen() {
+	if s != nil {
+		s.mediaWriteGen.Add(1)
+	}
+}
+
+func (s *Store) commitMediaTx(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpMediaWriteGen()
+	return nil
 }
 
 // Open initializes the SQLite database (WAL mode, split read/write pools) and creates schema tables.
@@ -145,6 +169,7 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_mteam ON brush_torrents(mteam_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_removed_id ON brush_torrents(removed, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_task_removed_id ON brush_torrents(task_id, removed, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_task_id ON brush_torrents(task_id, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_removed_upd ON brush_torrents(updated_at) WHERE removed=1;`,
 
 		`CREATE TABLE IF NOT EXISTS download_tasks (
@@ -1532,6 +1557,60 @@ func (s *Store) GetDownloadTaskByHash(hash string) (*model.DownloadTask, error) 
 		return nil, sql.ErrNoRows
 	}
 	return &list[0], nil
+}
+
+// GetDownloadTasksByHashes batch-fetches download tasks keyed by lowercase hash,
+// eliminating N+1 lookups when hydrating subscription download histories.
+func (s *Store) GetDownloadTasksByHashes(hashes []string) (map[string]model.DownloadTask, error) {
+	out := make(map[string]model.DownloadTask, len(hashes))
+	if len(hashes) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(hashes))
+	uniq := make([]string, 0, len(hashes))
+	for _, raw := range hashes {
+		h := normalizeHash(raw)
+		if h == "" {
+			continue
+		}
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		seen[h] = struct{}{}
+		uniq = append(uniq, h)
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+
+	const chunkSize = 200
+	for start := 0; start < len(uniq); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		chunk := uniq[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, h := range chunk {
+			args[i] = h
+		}
+		rows, err := s.readDB.Query(`SELECT `+downloadTaskSelectCols+`
+			FROM download_tasks WHERE LOWER(hash) IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		list, scanErr := scanDownloadTasks(rows)
+		_ = rows.Close()
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		for _, dt := range list {
+			out[normalizeHash(dt.Hash)] = dt
+		}
+	}
+	return out, nil
 }
 
 // DeleteDownloadTask removes a download task row matching hash (case-insensitively).

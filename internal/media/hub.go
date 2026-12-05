@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"velabox/internal/model"
@@ -21,10 +22,120 @@ const (
 	smartColLargest   = "smart:largest"
 )
 
+type cachedMediaHub struct {
+	storeGen uint64
+	localGen uint64
+	hub      model.MediaHubResponse
+}
+
+type mediaHubFlight struct {
+	done     chan struct{}
+	storeGen uint64
+	localGen uint64
+	hub      *model.MediaHubResponse
+	err      error
+}
+
+type cachedMediaCollections struct {
+	storeGen uint64
+	localGen uint64
+	items    []model.MediaCollection
+}
+
+type cachedMediaLibraries struct {
+	ready    bool
+	storeGen uint64
+	items    []model.MediaLibrary
+}
+
+type cachedMediaStats struct {
+	storeGen uint64
+	stats    model.MediaStats
+}
+
+func cloneHubResponse(src model.MediaHubResponse) *model.MediaHubResponse {
+	cp := src
+	cp.Hero = append([]model.MediaItem(nil), src.Hero...)
+	cp.ContinueWatching = append([]model.MediaItem(nil), src.ContinueWatching...)
+	cp.NextUp = append([]model.MediaItem(nil), src.NextUp...)
+	cp.RecentlyAdded = append([]model.MediaItem(nil), src.RecentlyAdded...)
+	cp.TopRated = append([]model.MediaItem(nil), src.TopRated...)
+	cp.Watchlist = append([]model.MediaItem(nil), src.Watchlist...)
+	cp.Collections = append([]model.MediaCollection(nil), src.Collections...)
+	return &cp
+}
+
+// ListLibraries returns all configured media libraries with aggregated stats, cached in memory
+// and automatically invalidated on every SQLite media write via MediaWriteGen.
+func (s *Service) ListLibraries() ([]model.MediaLibrary, error) {
+	if s == nil || s.store == nil {
+		return nil, errors.New("media service store unavailable")
+	}
+	gen := s.store.MediaWriteGen()
+
+	s.readCacheMu.RLock()
+	if s.librariesCache.ready && s.librariesCache.storeGen == gen {
+		out := append([]model.MediaLibrary(nil), s.librariesCache.items...)
+		s.readCacheMu.RUnlock()
+		return out, nil
+	}
+	s.readCacheMu.RUnlock()
+
+	libs, err := s.store.ListMediaLibraries()
+	if err != nil {
+		return nil, err
+	}
+	if s.store.MediaWriteGen() == gen {
+		s.readCacheMu.Lock()
+		s.librariesCache = cachedMediaLibraries{
+			ready:    true,
+			storeGen: gen,
+			items:    append([]model.MediaLibrary(nil), libs...),
+		}
+		s.readCacheMu.Unlock()
+	}
+	return libs, nil
+}
+
+// GetStats returns aggregate library statistics for profileID, cached in memory
+// and automatically invalidated on every SQLite media write via MediaWriteGen.
+func (s *Service) GetStats(profileID string) (model.MediaStats, error) {
+	if s == nil || s.store == nil {
+		return model.MediaStats{}, errors.New("media service store unavailable")
+	}
+	pid := normalizeProfileID(profileID)
+	gen := s.store.MediaWriteGen()
+
+	s.readCacheMu.RLock()
+	if entry, ok := s.statsCache[pid]; ok && entry.storeGen == gen {
+		st := entry.stats
+		s.readCacheMu.RUnlock()
+		return st, nil
+	}
+	s.readCacheMu.RUnlock()
+
+	st, err := s.store.GetMediaStats(pid)
+	if err != nil {
+		return model.MediaStats{}, err
+	}
+	if s.store.MediaWriteGen() == gen {
+		s.readCacheMu.Lock()
+		if s.statsCache == nil {
+			s.statsCache = make(map[string]cachedMediaStats)
+		}
+		s.statsCache[pid] = cachedMediaStats{storeGen: gen, stats: st}
+		s.readCacheMu.Unlock()
+	}
+	return st, nil
+}
+
 // GetHub aggregates the VelaCinema Home Hub payload for profileID:
 // profile, library stats, capabilities, scan status, Hero banner (up to 5),
 // Continue Watching (12), Next Up (12), Recently Added (20), Top Rated (16),
 // Watchlist/Favorites (16), and Collections (persisted + 4 Smart Collections).
+// Results are cached in memory per profile and automatically invalidated by SQLite
+// MediaWriteGen and buffered watch-progress updates, with singleflight coalescing and
+// parallel SQLite reader-pool queries on cache miss.
 func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHubResponse, error) {
 	if s == nil || s.store == nil {
 		return nil, errors.New("media service store unavailable")
@@ -36,39 +147,151 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 		return nil, err
 	}
 
+	pid := normalizeProfileID(profileID)
+	storeGen := s.store.MediaWriteGen()
+	localGen := s.localHubGen.Load()
+
+	decorateLive := func(base model.MediaHubResponse) *model.MediaHubResponse {
+		out := cloneHubResponse(base)
+		enabled := false
+		if s.cfgMgr != nil {
+			enabled = s.cfgMgr.ReadOnly().Media.Enabled
+		}
+		out.Enabled = enabled
+		out.Capabilities = s.Capabilities()
+		out.ScanStatus = s.GetScanStatus()
+		return out
+	}
+
+	s.readCacheMu.RLock()
+	if entry, ok := s.hubCache[pid]; ok && entry.storeGen == storeGen && entry.localGen == localGen {
+		base := entry.hub
+		s.readCacheMu.RUnlock()
+		return decorateLive(base), nil
+	}
+	s.readCacheMu.RUnlock()
+
+	s.readCacheMu.Lock()
+	if entry, ok := s.hubCache[pid]; ok && entry.storeGen == storeGen && entry.localGen == localGen {
+		base := entry.hub
+		s.readCacheMu.Unlock()
+		return decorateLive(base), nil
+	}
+	if f := s.hubFlights[pid]; f != nil && f.storeGen == storeGen && f.localGen == localGen {
+		s.readCacheMu.Unlock()
+		select {
+		case <-f.done:
+			if f.err != nil {
+				return nil, f.err
+			}
+			return decorateLive(*f.hub), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if s.hubFlights == nil {
+		s.hubFlights = make(map[string]*mediaHubFlight)
+	}
+	f := &mediaHubFlight{
+		done:     make(chan struct{}),
+		storeGen: storeGen,
+		localGen: localGen,
+	}
+	s.hubFlights[pid] = f
+	s.readCacheMu.Unlock()
+
+	go func() {
+		hub, err := s.buildHubData(pid)
+		s.readCacheMu.Lock()
+		f.hub = hub
+		f.err = err
+		if err == nil && hub != nil && s.store.MediaWriteGen() == storeGen && s.localHubGen.Load() == localGen {
+			if s.hubCache == nil {
+				s.hubCache = make(map[string]cachedMediaHub)
+			}
+			s.hubCache[pid] = cachedMediaHub{
+				storeGen: storeGen,
+				localGen: localGen,
+				hub:      *hub,
+			}
+		}
+		if s.hubFlights[pid] == f {
+			delete(s.hubFlights, pid)
+		}
+		close(f.done)
+		s.readCacheMu.Unlock()
+	}()
+
+	select {
+	case <-f.done:
+		if f.err != nil {
+			return nil, f.err
+		}
+		return decorateLive(*f.hub), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Service) buildHubData(profileID string) (*model.MediaHubResponse, error) {
 	profile, err := s.resolveProfile(profileID)
 	if err != nil {
 		return nil, err
 	}
 
-	stats, err := s.store.GetMediaStats(profile.ID)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		wg               sync.WaitGroup
+		stats            model.MediaStats
+		statsErr         error
+		continueWatching []model.MediaItem
+		cwErr            error
+		nextUp           []model.MediaItem
+		nuErr            error
+		recentlyAdded    []model.MediaItem
+		raErr            error
+		topRated         []model.MediaItem
+		trErr            error
+		watchlist        []model.MediaItem
+		wlErr            error
+		collections      []model.MediaCollection
+		colErr           error
+	)
 
-	continueWatching, err := s.store.ListContinueWatching(profile.ID, 12)
-	if err != nil {
-		return nil, err
-	}
-	nextUp, err := s.store.ListNextUp(profile.ID, 12)
-	if err != nil {
-		return nil, err
-	}
-	recentlyAdded, err := s.store.ListRecentlyAdded(profile.ID, 20)
-	if err != nil {
-		return nil, err
-	}
-	topRated, err := s.store.ListTopRated(profile.ID, 16)
-	if err != nil {
-		return nil, err
-	}
-	watchlist, err := s.store.ListWatchlistAndFavorites(profile.ID, 16)
-	if err != nil {
-		return nil, err
-	}
-	collections, err := s.ListCollections(profile.ID)
-	if err != nil {
-		return nil, err
+	wg.Add(7)
+	go func() {
+		defer wg.Done()
+		stats, statsErr = s.GetStats(profile.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		continueWatching, cwErr = s.store.ListContinueWatching(profile.ID, 12)
+	}()
+	go func() {
+		defer wg.Done()
+		nextUp, nuErr = s.store.ListNextUp(profile.ID, 12)
+	}()
+	go func() {
+		defer wg.Done()
+		recentlyAdded, raErr = s.store.ListRecentlyAdded(profile.ID, 20)
+	}()
+	go func() {
+		defer wg.Done()
+		topRated, trErr = s.store.ListTopRated(profile.ID, 16)
+	}()
+	go func() {
+		defer wg.Done()
+		watchlist, wlErr = s.store.ListWatchlistAndFavorites(profile.ID, 16)
+	}()
+	go func() {
+		defer wg.Done()
+		collections, colErr = s.ListCollections(profile.ID)
+	}()
+	wg.Wait()
+
+	for _, qErr := range []error{statsErr, cwErr, nuErr, raErr, trErr, wlErr, colErr} {
+		if qErr != nil {
+			return nil, qErr
+		}
 	}
 
 	s.overlayPendingWatchStates(profile.ID, continueWatching)
@@ -79,17 +302,9 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 
 	hero := s.selectHeroItems(profile.ID, topRated, recentlyAdded, 5)
 
-	enabled := false
-	if s.cfgMgr != nil {
-		enabled = s.cfgMgr.ReadOnly().Media.Enabled
-	}
-
 	return &model.MediaHubResponse{
-		Enabled:          enabled,
 		Profile:          profile,
 		Stats:            stats,
-		Capabilities:     s.Capabilities(),
-		ScanStatus:       s.GetScanStatus(),
 		Hero:             nonNilItems(hero),
 		ContinueWatching: nonNilItems(continueWatching),
 		NextUp:           nonNilItems(nextUp),
@@ -140,6 +355,7 @@ func (s *Service) selectHeroItems(profileID string, topRated, recentlyAdded []mo
 			Sort:      "rating_desc",
 			ProfileID: profileID,
 			Limit:     20,
+			SkipCount: true,
 		}); err == nil {
 			addList(extra)
 		}
@@ -354,6 +570,7 @@ func (s *Service) findRelatedItems(item *model.MediaItem, profileID string, limi
 			Sort:      "rating_desc",
 			ProfileID: profileID,
 			Limit:     limit + 4,
+			SkipCount: true,
 		}); err == nil {
 			appendUnique(matches)
 		}
@@ -382,28 +599,75 @@ func (s *Service) QueryItems(q store.MediaItemQuery) ([]model.MediaItem, int, er
 // ---------- Collections & Plex-Style Smart Collections ----------
 
 // ListCollections returns all persisted collections (manual, tmdb_set) plus the 4 dynamic
-// Smart Collections (4K, Top Rated 8.0+, Unwatched, Largest Top 20).
+// Smart Collections (4K, Top Rated 8.0+, Unwatched, Largest Top 20), executing independent
+// queries concurrently on the SQLite reader pool and caching by MediaWriteGen.
 func (s *Service) ListCollections(profileID string) ([]model.MediaCollection, error) {
 	if s == nil || s.store == nil {
 		return nil, errors.New("media service store unavailable")
 	}
 	profileID = normalizeProfileID(profileID)
+	storeGen := s.store.MediaWriteGen()
+	localGen := s.localHubGen.Load()
 
-	persisted, err := s.store.ListMediaCollections()
-	if err != nil {
-		return nil, err
+	s.readCacheMu.RLock()
+	if entry, ok := s.collectionsCache[profileID]; ok && entry.storeGen == storeGen && entry.localGen == localGen {
+		out := append([]model.MediaCollection(nil), entry.items...)
+		s.readCacheMu.RUnlock()
+		return out, nil
 	}
+	s.readCacheMu.RUnlock()
 
 	smartIDs := []string{smartCol4K, smartColTopRated, smartColUnwatched, smartColLargest}
-	out := make([]model.MediaCollection, 0, len(persisted)+len(smartIDs))
-	out = append(out, persisted...)
+	var (
+		wg         sync.WaitGroup
+		persisted  []model.MediaCollection
+		persistErr error
+		smartCols  = make([]*model.MediaCollection, len(smartIDs))
+		smartErrs  = make([]error, len(smartIDs))
+	)
 
-	for _, sid := range smartIDs {
-		col, sErr := s.evaluateSmartCollection(sid, profileID, false)
+	wg.Add(1 + len(smartIDs))
+	go func() {
+		defer wg.Done()
+		persisted, persistErr = s.store.ListMediaCollections()
+	}()
+	for idx, sid := range smartIDs {
+		idx, sid := idx, sid
+		go func() {
+			defer wg.Done()
+			smartCols[idx], smartErrs[idx] = s.evaluateSmartCollection(sid, profileID, false)
+		}()
+	}
+	wg.Wait()
+
+	if persistErr != nil {
+		return nil, persistErr
+	}
+	for _, sErr := range smartErrs {
 		if sErr != nil {
 			return nil, sErr
 		}
-		out = append(out, *col)
+	}
+
+	out := make([]model.MediaCollection, 0, len(persisted)+len(smartIDs))
+	out = append(out, persisted...)
+	for _, col := range smartCols {
+		if col != nil {
+			out = append(out, *col)
+		}
+	}
+
+	if s.store.MediaWriteGen() == storeGen && s.localHubGen.Load() == localGen {
+		s.readCacheMu.Lock()
+		if s.collectionsCache == nil {
+			s.collectionsCache = make(map[string]cachedMediaCollections)
+		}
+		s.collectionsCache[profileID] = cachedMediaCollections{
+			storeGen: storeGen,
+			localGen: localGen,
+			items:    append([]model.MediaCollection(nil), out...),
+		}
+		s.readCacheMu.Unlock()
 	}
 	return out, nil
 }
