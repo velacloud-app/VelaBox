@@ -3200,6 +3200,305 @@
       flex-direction: column;
       gap: 6px;
     }
+
+    /* =========================================================================
+       VelaBox Interactive Spotlight Walkthrough Guide (Vela Parity)
+       ========================================================================= */
+    .vg-h1-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .vg-help-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--rp-muted);
+      cursor: pointer;
+      flex: none;
+      transition: color 120ms var(--rp-ease), background-color 120ms var(--rp-ease), transform 100ms var(--rp-ease);
+    }
+    .vg-help-btn:hover {
+      color: var(--rp-accent);
+      background: color-mix(in srgb, var(--rp-accent) 12%, transparent);
+    }
+    :root[data-scheme='dark'] .vg-help-btn:hover {
+      background: color-mix(in srgb, var(--rp-accent) 18%, transparent);
+    }
+    .vg-help-btn:active {
+      transform: scale(0.94);
+    }
+    .vg-help-btn svg {
+      width: 15px;
+      height: 15px;
+      display: block;
+    }
+
+    .vg-overlay {
+      --vg-card-bg: #ffffff;
+      --vg-card-border: rgba(0, 0, 0, 0.08);
+      --vg-shadow-a: rgba(0, 0, 0, 0.20);
+      --vg-shadow-b: rgba(0, 0, 0, 0.08);
+      --vg-scrim-fill: rgba(0, 0, 0, 0.42);
+      --vg-ring-glow: color-mix(in srgb, var(--rp-accent) 34%, transparent);
+      position: fixed;
+      inset: 0;
+      z-index: 125;
+      display: none;
+      overflow: hidden;
+      animation: vg-fade-in 180ms var(--rp-ease-out);
+    }
+    :root[data-scheme='dark'] .vg-overlay {
+      --vg-card-bg: color-mix(in srgb, var(--rp-overlay) 58%, var(--rp-surface));
+      --vg-card-border: rgba(255, 255, 255, 0.14);
+      --vg-shadow-a: rgba(0, 0, 0, 0.52);
+      --vg-shadow-b: rgba(0, 0, 0, 0.28);
+      --vg-scrim-fill: rgba(0, 0, 0, 0.58);
+      --vg-ring-glow: color-mix(in srgb, var(--rp-accent) 50%, transparent);
+    }
+    .vg-overlay.open {
+      display: block;
+    }
+    @keyframes vg-fade-in {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+
+    .vg-scrim-svg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 1;
+    }
+    .vg-scrim-path {
+      fill: var(--vg-scrim-fill);
+    }
+    .vg-spotlight-ring {
+      fill: none;
+      stroke: var(--rp-accent);
+      stroke-width: 2.2;
+      filter: drop-shadow(0 1px 6px var(--vg-ring-glow));
+    }
+
+    .vg-card {
+      position: fixed;
+      z-index: 2;
+      box-sizing: border-box;
+      outline: none;
+    }
+    .vg-card.vg-animated {
+      transition: left 240ms cubic-bezier(0.22, 1, 0.36, 1), top 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .vg-card.vg-no-anim {
+      transition: none !important;
+    }
+    .vg-bubble-svg {
+      position: absolute;
+      left: 0;
+      top: 0;
+      overflow: visible;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .vg-bubble-path {
+      fill: var(--vg-card-bg);
+      stroke: var(--vg-card-border);
+      stroke-width: 1;
+      filter: drop-shadow(0 10px 24px var(--vg-shadow-a)) drop-shadow(0 2px 6px var(--vg-shadow-b));
+    }
+    .vg-card-inner {
+      position: relative;
+      z-index: 1;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .vg-card-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .vg-icon-badge {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--rp-accent);
+      background: color-mix(in srgb, var(--rp-accent) 13%, transparent);
+    }
+    :root[data-scheme='dark'] .vg-icon-badge {
+      background: color-mix(in srgb, var(--rp-accent) 22%, transparent);
+    }
+    .vg-icon-badge svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+    }
+    .vg-title {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+      color: var(--rp-text);
+      min-width: 0;
+    }
+    .vg-head-meta {
+      margin-inline-start: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    .vg-counter {
+      font-family: var(--rp-font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      color: var(--rp-subtle);
+      white-space: nowrap;
+    }
+    .vg-skip-btn {
+      border: 0;
+      background: transparent;
+      color: var(--rp-subtle);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 120ms var(--rp-ease), background-color 120ms var(--rp-ease);
+    }
+    .vg-skip-btn:hover {
+      color: var(--rp-text);
+      background: color-mix(in srgb, var(--rp-text) 6%, transparent);
+    }
+    :root[data-scheme='dark'] .vg-skip-btn:hover {
+      background: color-mix(in srgb, var(--rp-text) 10%, transparent);
+    }
+    .vg-body {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.65;
+      color: color-mix(in srgb, var(--rp-text) 88%, transparent);
+    }
+    .vg-tip {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.58;
+      color: var(--rp-subtle);
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--rp-text) 3.8%, transparent);
+      border: 1px solid var(--rp-line);
+    }
+    :root[data-scheme='dark'] .vg-tip {
+      background: color-mix(in srgb, var(--rp-text) 6%, transparent);
+    }
+    .vg-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 2px;
+    }
+    .vg-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      flex-wrap: nowrap;
+    }
+    .vg-dot-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+    .vg-dot-pill {
+      display: block;
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--rp-text) 20%, transparent);
+      transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms var(--rp-ease);
+    }
+    :root[data-scheme='dark'] .vg-dot-pill {
+      background: color-mix(in srgb, var(--rp-text) 26%, transparent);
+    }
+    .vg-dot-btn:hover .vg-dot-pill {
+      background: color-mix(in srgb, var(--rp-text) 40%, transparent);
+    }
+    .vg-dot-btn.active .vg-dot-pill {
+      width: 18px;
+      background: var(--rp-accent);
+    }
+    .vg-foot-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex: none;
+    }
+    .vg-btn-prev,
+    .vg-btn-next {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 30px;
+      padding: 0 13px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 120ms var(--rp-ease), border-color 120ms var(--rp-ease), transform 100ms var(--rp-ease);
+    }
+    .vg-btn-prev:active,
+    .vg-btn-next:active {
+      transform: scale(0.97);
+    }
+    .vg-btn-prev {
+      background: color-mix(in srgb, var(--rp-text) 4%, transparent);
+      border: 1px solid var(--rp-line);
+      color: var(--rp-text);
+    }
+    .vg-btn-prev:hover {
+      background: color-mix(in srgb, var(--rp-text) 9%, transparent);
+    }
+    .vg-btn-next {
+      background: var(--rp-accent);
+      border: 1px solid transparent;
+      color: var(--rp-on-accent);
+    }
+    .vg-btn-next:hover {
+      background: color-mix(in srgb, var(--rp-accent) 88%, var(--rp-ink-mix));
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .vg-overlay,
+      .vg-card.vg-animated,
+      .vg-dot-pill {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
   </style>
   <style id="cinema-cue-style"></style>
 </head>
@@ -3278,6 +3577,11 @@
           </span>
         </button>
 
+        <!-- Interactive Spotlight Walkthrough Guide -->
+        <button class="rp-btn quiet icon" id="guide-topbar-btn" onclick="openOperationGuideForCurrentTab()" title="操作指引 / 交互式教程" aria-label="打开操作指引">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg>
+        </button>
+
         <span class="rp-vrule"></span>
 
         <button class="rp-btn quiet icon" onclick="openModal('apikey-modal')" title="控制台 API 密钥">
@@ -3288,7 +3592,7 @@
 
     <!-- Left Sidebar (Vela Desktop Sidebar: quick toggle cards + pill nav + status dock) -->
     <aside class="rp-side" id="main-tabs">
-      <div class="rp-desktop-controls">
+      <div class="rp-desktop-controls" data-guide-target="sidebar.controls">
         <div class="rp-desktop-control-grid">
           <button class="rp-desktop-toggle" id="quick-toggle-brush" aria-pressed="false" onclick="toggleSidebarFlag('brush')" title="开启或暂停后台自动刷流调度">
             <span class="rp-desktop-toggle-top">
@@ -3307,7 +3611,7 @@
         </div>
       </div>
 
-      <div class="rp-side-links" id="side-links">
+      <div class="rp-side-links" id="side-links" data-guide-target="sidebar.nav">
         <div class="rp-nav-slider" id="nav-slider"></div>
 
         <div class="rp-nav-group" data-group="activity">
@@ -3385,7 +3689,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.2</span>
+            <span id="version-badge">v1.5.3</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -3403,10 +3707,10 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">仪表盘总览</h1>
+                <span class="vg-h1-wrap" data-guide-target="dashboard.heading"><h1 class="rp-h1">仪表盘总览</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('dashboard-overview')" title="查看本页指引" aria-label="查看仪表盘总览指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">M-Team 刷流 · qBittorrent 同步 · 豆瓣追剧 · VelaBox 媒体库与 AI 整理</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="dashboard.actions">
                 <button class="rp-btn" onclick="openEmbyAuditFromDash()">AI 分析媒体库缺集</button>
                 <button class="rp-btn" onclick="quickAction('/api/v1/qb/sync', '已同步 qBittorrent 状态')">同步 qB</button>
                 <button class="rp-btn accent" onclick="quickAction('/api/v1/organizer/sync-qb', '已完成 qB 下载分析与自动入库', {dry_run:false})">AI 分析自动入库</button>
@@ -3414,7 +3718,7 @@
             </div>
           </div>
 
-          <div class="rp-strip">
+          <div class="rp-strip" data-guide-target="dashboard.stats">
             <div class="rp-card">
               <div class="rp-tile-head rp-tint-c1">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -3542,17 +3846,17 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">馒头搜索与刷流</h1>
+                <span class="vg-h1-wrap" data-guide-target="mteam.heading"><h1 class="rp-h1">馒头搜索与刷流</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('mteam-brush')" title="查看本页指引" aria-label="查看馒头搜索与刷流指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">M-Team API v2 搜索、限免大包监控、拆包刷流与到期降速</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="mteam.actions">
                 <button class="rp-btn" onclick="testMTeam()">测试连通</button>
                 <button class="rp-btn notice" onclick="cleanBrush()">执行限免清理</button>
                 <button class="rp-btn accent" onclick="openBrushModal()">新建刷流任务</button>
               </div>
             </div>
             <div class="rp-row">
-              <div class="rp-seg" data-seg="mteam">
+              <div class="rp-seg" data-seg="mteam" data-guide-target="mteam.subtabs">
                 <div class="rp-seg-slider"></div>
                 <button class="rp-seg-btn active" data-mt-sub="search" onclick="switchMTeamSub('search', this)">资源搜索与大包</button>
                 <button class="rp-seg-btn" data-mt-sub="tasks" onclick="switchMTeamSub('tasks', this)">刷流任务管理</button>
@@ -3675,10 +3979,10 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">qBittorrent 下载管理</h1>
+                <span class="vg-h1-wrap" data-guide-target="qb.heading"><h1 class="rp-h1">qBittorrent 下载管理</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('qb-downloads')" title="查看本页指引" aria-label="查看下载管理指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">任务监控、下载目录规划、防误删保护与自动删种</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="qb.actions">
                 <button class="rp-btn" onclick="qbAction('/api/v1/qb/sync', '种子状态同步完成')">同步到库</button>
                 <button class="rp-btn" onclick="qbAction('/api/v1/qb/sync-categories', '分类与目录规划已同步')">同步分类规划</button>
                 <button class="rp-btn positive" onclick="quickOrganizeQB(this)">AI 分析自动入库</button>
@@ -3695,7 +3999,7 @@
           </div>
 
           <div class="rp-card">
-            <div class="rp-row">
+            <div class="rp-row" data-guide-target="qb.controls">
               <div class="rp-seg" data-seg="qb">
                 <div class="rp-seg-slider"></div>
                 <button class="rp-seg-btn active" onclick="switchQBSubtab('live', this)">实时种子列表</button>
@@ -3767,17 +4071,17 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">豆瓣与订阅</h1>
+                <span class="vg-h1-wrap" data-guide-target="subscribe.heading"><h1 class="rp-h1">豆瓣与订阅</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('subscribe-douban')" title="查看本页指引" aria-label="查看豆瓣与订阅指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">豆瓣想看/在看同步、媒体库缺集核验、无资源清单与已完成订阅及下载记录</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="subscribe.actions">
                 <button class="rp-btn" onclick="syncDouban()">同步豆瓣想看</button>
                 <button class="rp-btn positive" onclick="searchAllSubscriptions()">全部立即搜种</button>
                 <button class="rp-btn accent" onclick="openSubModal()">新增订阅</button>
               </div>
             </div>
             <div class="rp-row">
-              <div class="rp-seg" data-seg="sub">
+              <div class="rp-seg" data-seg="sub" data-guide-target="subscribe.subtabs">
                 <div class="rp-seg-slider"></div>
                 <button class="rp-seg-btn active" data-sub-pane="list" onclick="switchSubPane('list', this)">我的订阅</button>
                 <button class="rp-seg-btn" data-sub-pane="unavailable" onclick="switchSubPane('unavailable', this)">无资源清单</button>
@@ -3967,11 +4271,11 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">VelaCinema · 内置媒体中心</h1>
+                <span class="vg-h1-wrap" data-guide-target="cinema.heading"><h1 class="rp-h1">VelaCinema · 内置媒体中心</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('cinema-hub')" title="查看本页指引" aria-label="查看媒体影院指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-tag" id="cinema-stats-line">正在载入媒体库...</span>
                 <span class="rp-tag ok" id="cinema-cap-pill">Direct Play</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="cinema.toolbar">
                 <select id="cinema-profile-select" onchange="switchCinemaProfile()" title="切换家庭观影档案" style="width:128px;">
                   <option value="default">家庭默认</option>
                 </select>
@@ -3988,7 +4292,7 @@
 
           <!-- Segmented Subtabs -->
           <div class="rp-row">
-            <div class="rp-seg" data-seg="cinema" id="cinema-sub-seg">
+            <div class="rp-seg" data-seg="cinema" id="cinema-sub-seg" data-guide-target="cinema.subtabs">
               <div class="rp-seg-slider"></div>
               <button class="rp-seg-btn active" data-cinema-sub="home" onclick="switchCinemaSub('home', this)">主页推荐</button>
               <button class="rp-seg-btn" data-cinema-sub="library" onclick="switchCinemaSub('library', this)">全部媒体库</button>
@@ -4189,7 +4493,7 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">VelaBox 媒体库索引</h1>
+                <span class="vg-h1-wrap"><h1 class="rp-h1">VelaBox 媒体库索引</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('cinema-hub')" title="查看操作指引" aria-label="查看媒体库操作指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-tag ok" id="emby-conn-pill"><span class="rp-tag-dot"></span>检测中</span>
               </div>
               <div class="rp-cluster">
@@ -4252,10 +4556,10 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">AI 整理</h1>
+                <span class="vg-h1-wrap" data-guide-target="ai.heading"><h1 class="rp-h1">AI 整理</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('ai-organize')" title="查看本页指引" aria-label="查看 AI 整理指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">媒体库未识别项目识别归位 · 缺失剧集查馒头确认下载 · 豆瓣订阅 AI 防找错核验</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="ai.actions">
                 <button class="rp-btn positive" onclick="openSubAuditAndRun()">AI 核验豆瓣订阅</button>
                 <button class="rp-btn accent" id="emby-head-audit-btn" onclick="runEmbyAudit()">AI 全库体检分析</button>
               </div>
@@ -4263,7 +4567,7 @@
           </div>
 
           <!-- AI Overview Card -->
-          <div class="rp-card" id="emby-audit-card">
+          <div class="rp-card" id="emby-audit-card" data-guide-target="ai.overview">
             <div class="rp-row">
               <div class="rp-cluster">
                 <h3 class="rp-h3">AI 整理总览：未识别归位 · 缺失剧集补全 · 豆瓣订阅核验</h3>
@@ -4541,10 +4845,10 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">运行日志中心</h1>
+                <span class="vg-h1-wrap" data-guide-target="logs.heading"><h1 class="rp-h1">运行日志中心</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('logs-center')" title="查看本页指引" aria-label="查看运行日志中心指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">汇集扫描刮削 · 订阅跟踪 · 馒头刷流 · qB 下载 · AI 整理 · 空间守卫与系统日志（上限 10 MB，超出自动滚动删除最早日志）</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="logs.actions">
                 <button class="rp-btn sm accent" id="logs-live-btn" onclick="toggleLogsLive()">● 实时刷新中</button>
                 <button class="rp-btn sm" onclick="loadLogs(true)">立即刷新</button>
                 <button class="rp-btn sm" onclick="downloadLogs()">导出 .log</button>
@@ -4578,7 +4882,7 @@
             </div>
           </div>
 
-          <div class="rp-card" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+          <div class="rp-card" data-guide-target="logs.filters" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
             <div class="log-mod-pills" id="logs-module-pills">
               <button class="log-mod-pill active" data-log-mod="all" onclick="setLogsModuleFilter('all')">全部 <span class="log-mod-cnt" id="log-cnt-all">0</span></button>
               <button class="log-mod-pill" data-log-mod="media" onclick="setLogsModuleFilter('media')">媒体扫描/刮削 <span class="log-mod-cnt" id="log-cnt-media">0</span></button>
@@ -4623,10 +4927,10 @@
           <div class="rp-head">
             <div class="rp-head-row">
               <div class="rp-title">
-                <h1 class="rp-h1">系统配置</h1>
+                <span class="vg-h1-wrap" data-guide-target="config.heading"><h1 class="rp-h1">系统配置</h1><button type="button" class="vg-help-btn" onclick="openOperationGuide('config-settings')" title="查看本页指引" aria-label="查看系统配置指引"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9.5"/><path d="M9.4 9.3a2.7 2.7 0 0 1 5.1 1c0 1.8-2.5 2.2-2.5 3.7"/><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/></svg></button></span>
                 <span class="rp-hint">密钥显示 *** 表示已保存，保持 *** 提交将保留原值；保存后自动重载定时任务</span>
               </div>
-              <div class="rp-cluster">
+              <div class="rp-cluster" data-guide-target="config.actions">
                 <button class="rp-btn" onclick="loadConfig()">重新加载</button>
                 <button class="rp-btn accent" id="cfg-save-btn" onclick="saveConfig()" disabled>保存并生效</button>
               </div>
@@ -4634,7 +4938,7 @@
           </div>
 
           <div class="rp-cfg-grid">
-            <div class="rp-cfg-nav" id="cfg-nav">
+            <div class="rp-cfg-nav" id="cfg-nav" data-guide-target="config.nav">
               <button class="rp-cfg-btn active" data-cfg="server" onclick="switchCfgPanel('server')">基础服务</button>
               <button class="rp-cfg-btn" data-cfg="update" onclick="switchCfgPanel('update')"><span>自动更新</span><span class="rp-update-dot" id="cfg-nav-update-dot" style="display:none;"></span></button>
               <button class="rp-cfg-btn" data-cfg="media" onclick="switchCfgPanel('media')">内置影院</button>
@@ -4671,7 +4975,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.2</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.3</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -4885,7 +5189,7 @@
   </div>
 
   <!-- Mobile Bottom Hub Bar (Vela hubbar) -->
-  <nav class="rp-hubbar" id="mobile-hubbar">
+  <nav class="rp-hubbar" id="mobile-hubbar" data-guide-target="mobile.hubbar">
     <button class="active" data-tab="dashboard" onclick="switchTab('dashboard')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg></span><span>总览</span></button>
     <button data-tab="cinema" onclick="switchTab('cinema')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg></span><span>影院</span></button>
     <button data-tab="mteam" onclick="switchTab('mteam')"><span class="rp-hubbar-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></span><span>馒头</span></button>
@@ -5325,6 +5629,38 @@
     </div>
   </div>
 
+  <!-- Interactive Spotlight Walkthrough Tour Overlay -->
+  <div class="vg-overlay" id="velabox-guide-overlay" role="dialog" aria-modal="true" aria-labelledby="vg-title" aria-describedby="vg-body">
+    <svg class="vg-scrim-svg" id="vg-scrim-svg" aria-hidden="true">
+      <path class="vg-scrim-path" id="vg-scrim-path" fill-rule="evenodd" d=""></path>
+      <g id="vg-rings-group" pointer-events="none"></g>
+    </svg>
+    <div class="vg-card" id="vg-card" tabindex="-1">
+      <svg class="vg-bubble-svg" id="vg-bubble-svg" aria-hidden="true">
+        <path class="vg-bubble-path" id="vg-bubble-path" d=""></path>
+      </svg>
+      <div class="vg-card-inner">
+        <div class="vg-card-head">
+          <div class="vg-icon-badge" id="vg-icon-badge" aria-hidden="true"></div>
+          <h2 class="vg-title" id="vg-title"></h2>
+          <div class="vg-head-meta">
+            <span class="vg-counter" id="vg-counter">1 / 9</span>
+            <button type="button" class="vg-skip-btn" id="vg-skip-btn" onclick="dismissOperationGuide()" aria-label="跳过操作指引">跳过</button>
+          </div>
+        </div>
+        <p class="vg-body" id="vg-body"></p>
+        <div class="vg-tip" id="vg-tip"></div>
+        <div class="vg-card-foot">
+          <div class="vg-dots" id="vg-dots" role="tablist" aria-label="指引步骤"></div>
+          <div class="vg-foot-actions">
+            <button type="button" class="vg-btn-prev" id="vg-prev-btn" onclick="prevOperationGuideStep()">上一步</button>
+            <button type="button" class="vg-btn-next" id="vg-next-btn" onclick="nextOperationGuideStep()">下一步</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container"></div>
 
   <script>
@@ -5488,7 +5824,19 @@
       },
       apiKey: localStorage.getItem('velabox_api_key') || localStorage.getItem('nastools_api_key') || '',
       palette: localStorage.getItem('velabox_palette_v2') || 'vela/teal',
-      scheme: localStorage.getItem('velabox_scheme') || localStorage.getItem('nastools_vela_scheme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      scheme: localStorage.getItem('velabox_scheme') || localStorage.getItem('nastools_vela_scheme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+      guideOpen: false,
+      guideStepIndex: 0,
+      guideAuthVerified: false,
+      guideAutoChecked: false,
+      guideDeepLinked: false,
+      guideAutoTimer: null,
+      guideSettleTimers: [],
+      guideLayoutRaf: 0,
+      guideLastLayout: null,
+      guideLastSpotlights: [],
+      guideHasPositioned: false,
+      guidePrevFocus: null
     };
 
     const GROUP_COLOR_VAR = {
@@ -5605,7 +5953,8 @@
       { label: '同步豆瓣想看/在看记录', hint: '动作', run: () => quickAction('/api/v1/douban/sync', '豆瓣同步完成') },
       { label: '扫描刷新 VelaBox 媒体库', hint: '动作', run: () => triggerMediaScanFromAnywhere(false) },
       { label: '同步外部媒体服务观看记录到媒体影院', hint: '同步', run: () => syncEmbyWatchHistory() },
-      { label: '切换浅色 / 深色模式', hint: '外观', run: () => toggleScheme() }
+      { label: '切换浅色 / 深色模式', hint: '外观', run: () => toggleScheme() },
+      { label: '打开操作指引 / 交互式教程', hint: '帮助', run: () => openOperationGuide(0) }
     ];
     let filteredCmds = QUICK_CMDS;
     function openCmdModal() {
@@ -5710,7 +6059,26 @@
     document.addEventListener('keydown', e => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (state.guideOpen) closeOperationGuide(false);
         openCmdModal();
+        return;
+      }
+      if (state.guideOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          dismissOperationGuide();
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          nextOperationGuideStep();
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          prevOperationGuideStep();
+          return;
+        }
         return;
       }
       if (e.key === 'Escape') {
@@ -5814,6 +6182,7 @@
     function openModal(id) {
       const el = document.getElementById(id);
       if (!el) return;
+      if (state.guideOpen) closeOperationGuide(false);
       if (id === 'apikey-modal' && !el.classList.contains('open')) {
         document.getElementById('modal-apikey-input').value = state.apiKey;
       }
@@ -6073,6 +6442,7 @@
       let payload = null;
       try { payload = text ? JSON.parse(text) : null; } catch (_) {}
       if (res.status === 401) {
+        if (state.guideOpen) closeOperationGuide(false);
         if (!state.authPrompted) {
           state.authPrompted = true;
           toast('鉴权失败：请设置正确的 API Key', 'err');
@@ -6092,6 +6462,10 @@
         hDot.classList.remove('offline');
         const hTxt = document.getElementById('health-text');
         if (hTxt) hTxt.textContent = '服务运行中';
+      }
+      if (typeof path === 'string' && path.startsWith('/api/') && !path.startsWith('/api/health')) {
+        state.guideAuthVerified = true;
+        maybeScheduleFirstLaunchGuide();
       }
       return payload ? payload.data : null;
     }
@@ -6198,7 +6572,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.2';
+        const ver = h.version || 'v1.5.3';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -7166,9 +7540,17 @@
     // --- qBittorrent ---
     function switchQBSubtab(tab, btn) {
       state.qbSubtab = tab;
-      const seg = btn.closest('.rp-seg');
-      seg.querySelectorAll('.rp-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
-      syncSegmented(seg);
+      if (!btn && typeof document.querySelectorAll === 'function') {
+        const btns = Array.from(document.querySelectorAll('.rp-seg[data-seg="qb"] .rp-seg-btn'));
+        btn = tab === 'tasks' ? btns[1] : btns[0];
+      }
+      if (btn) {
+        const seg = btn.closest('.rp-seg');
+        if (seg) {
+          seg.querySelectorAll('.rp-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+          syncSegmented(seg);
+        }
+      }
       document.getElementById('qb-live-wrap').style.display = tab === 'live' ? '' : 'none';
       document.getElementById('qb-tasks-wrap').style.display = tab === 'tasks' ? '' : 'none';
       document.getElementById('qb-filter-bar').style.display = tab === 'live' ? 'flex' : 'none';
@@ -11131,7 +11513,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.2';
+      const curVer = snap.current_version || 'v1.5.3';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -14970,11 +15352,13 @@
       const playParam = params ? String(params.get('play') || '').trim() : '';
 
       if (playParam) {
+        state.guideDeepLinked = true;
         switchTab('cinema');
         openCinemaPlayer(playParam);
         return true;
       }
       if (itemParam) {
+        state.guideDeepLinked = true;
         switchTab('cinema');
         openCinemaDetail(itemParam);
         return true;
@@ -14997,6 +15381,987 @@
         return true;
       }
       return false;
+    }
+
+    // =========================================================================
+    // Interactive Spotlight Walkthrough Guide (Vela Parity · Zero Dependencies)
+    // =========================================================================
+    const GUIDE_DISMISSED_KEY = 'velabox_guide_dismissed';
+
+    const GUIDE_ICONS = {
+      sidebar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>',
+      dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.75"/><rect x="14" y="3" width="7" height="5" rx="1.75"/><rect x="14" y="12" width="7" height="9" rx="1.75"/><rect x="3" y="16" width="7" height="5" rx="1.75"/></svg>',
+      bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>',
+      download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      cinema: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>',
+      subscribe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
+      ai: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.8 4.9L19 9.5l-4.2 3.1 1.4 5.1L12 14.8l-4.2 2.9 1.4-5.1L5 9.5l5.2-1.6L12 3Z"/></svg>',
+      logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+      config: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>'
+    };
+
+    const OPERATION_GUIDE_STEPS = [
+      {
+        id: 'sidebar-automation',
+        page: 'dashboard',
+        icon: 'sidebar',
+        title: '快捷开关与工作区导航',
+        body: '左上角两个开关可一键启停「自动刷流」与「qB 完成后自动入库」；下方导航按 PT 下载、追剧影院与系统运维清晰分区，快速切换工作区。',
+        tip: '顶部命令搜索栏（⌘K / Ctrl+K）可随时跨页跳转、执行快捷运维指令或直接搜索 M-Team 种子；右侧还可切换配色主题与浅色 / 深色模式。',
+        targets: [
+          { id: 'sidebar.controls', padding: 5, cornerRadius: 13 },
+          { id: 'sidebar.nav', padding: 4, cornerRadius: 12 }
+        ],
+        fallbackTargets: [
+          { id: 'mobile.hubbar', padding: 4, cornerRadius: 14 },
+          { id: 'dashboard.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'trailing',
+        preferredAlignment: 'leading'
+      },
+      {
+        id: 'dashboard-overview',
+        page: 'dashboard',
+        icon: 'dashboard',
+        title: '仪表盘总览与快捷流水线',
+        body: '首页汇总 qBittorrent、VelaBox 媒体库、刷流与订阅实时状态，右上角可一键触发缺集分析、同步种子与 AI 自动入库；下方磁盘守卫在满盘前分级安全清理。',
+        tip: '磁盘空间守卫默认校验硬链接与正在播放状态，并保护「永不清理锁定」影片；可先点「演练预览 (Dry-Run)」确认释放清单再清理。',
+        targets: [
+          { id: 'dashboard.actions', padding: 6, cornerRadius: 12 },
+          { id: 'dashboard.stats', padding: 6, cornerRadius: 16 }
+        ],
+        fallbackTargets: [
+          { id: 'dashboard.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'mteam-brush',
+        page: 'mteam',
+        sub: 'search',
+        icon: 'bolt',
+        title: '馒头搜索与自动化刷流',
+        body: '通过 M-Team API v2 按片名、IMDb 或分类搜索资源，一键拉取限免大包并按媒体规划推给 qB；切换「刷流任务管理」可配置自动拆包刷流与到期降速。',
+        tip: '刷流的保种体积上限、并发数与限速规则仅对刷流种子生效，你通过豆瓣或手动订阅的追更影视不受刷流规则限制，也不会被误删。',
+        targets: [
+          { id: 'mteam.actions', padding: 6, cornerRadius: 12 },
+          { id: 'mteam.subtabs', padding: 5, cornerRadius: 11 }
+        ],
+        fallbackTargets: [
+          { id: 'mteam.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'qb-downloads',
+        page: 'qb',
+        sub: 'live',
+        icon: 'download',
+        title: 'qBittorrent 下载与防误删保护',
+        body: '实时监控下载/上传速率与种子进度，支持按状态和分类筛选、暂停/恢复/校验或手动添加磁链，并在「已同步与入库状态」追踪整理结果。',
+        tip: '尚未完成硬链接入库的订阅种子默认受到防误删保护，避免自动删种或误操作导致下载中断与文件丢失。',
+        targets: [
+          { id: 'qb.actions', padding: 6, cornerRadius: 12 },
+          { id: 'qb.controls', padding: 6, cornerRadius: 12 }
+        ],
+        fallbackTargets: [
+          { id: 'qb.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'cinema-hub',
+        page: 'cinema',
+        sub: 'home',
+        icon: 'cinema',
+        title: 'VelaCinema 媒体影院与多端直连',
+        body: '内置海报墙、继续观看、家庭观影档案与网页直连播放器，点击右上角「扫描并刮削」即可自动补全中文海报、背景图、透明 Logo 与剧集元数据。',
+        tip: '切换至「多端连接」可一键导入 VelaPlay 原生媒体服务器，或复制只读 WebDAV 地址供 Infuse、VidHub、Kodi 与 IINA 原盘直连播放。',
+        targets: [
+          { id: 'cinema.toolbar', padding: 6, cornerRadius: 12 },
+          { id: 'cinema.subtabs', padding: 5, cornerRadius: 11 }
+        ],
+        fallbackTargets: [
+          { id: 'cinema.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'subscribe-douban',
+        page: 'subscribe',
+        sub: 'list',
+        icon: 'subscribe',
+        title: '豆瓣同步与自动追更订阅',
+        body: '绑定豆瓣账号后自动拉取「想看 / 在看」条目，比对本地媒体库去重并按需建订阅；未命中资源的条目集中到「无资源清单」，完成后自动归档。',
+        tip: '在海报墙点击任意剧集可按季或单集灵活勾选追更；点击「搜种」可预览候选种子并自选画质版本推送下载。',
+        targets: [
+          { id: 'subscribe.actions', padding: 6, cornerRadius: 12 },
+          { id: 'subscribe.subtabs', padding: 5, cornerRadius: 11 }
+        ],
+        fallbackTargets: [
+          { id: 'subscribe.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'ai-organize',
+        page: 'ai',
+        sub: 'unrecognized',
+        icon: 'ai',
+        title: 'AI 智能整理、缺集补全与防错核验',
+        body: '一键体检整个媒体库：自动识别未刮削文件并规划标准目录归位、检出剧集缺集并直查馒头候选，还可核验豆瓣订阅防止同名错配。',
+        tip: '未识别归位与目录整理均支持先开启「演练模式 (Dry-Run)」预览目标路径与命名效果，确认无误后再真正执行硬链接或移动。',
+        targets: [
+          { id: 'ai.actions', padding: 6, cornerRadius: 12 },
+          { id: 'ai.overview', padding: 6, cornerRadius: 16 }
+        ],
+        fallbackTargets: [
+          { id: 'ai.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'logs-center',
+        page: 'logs',
+        icon: 'logs',
+        title: '运行日志中心与故障排查',
+        body: '集中汇总媒体扫描、订阅搜种、刷流、qB 下载、AI 整理与空间守卫日志，支持按模块胶囊、异常级别（WARN / ERROR）与关键词实时过滤。',
+        tip: '点击任意日志行即可快速复制到剪贴板，右上角支持导出完整 .log 排查文件；磁盘日志满 10 MB 自动滚动清理最早分片。',
+        targets: [
+          { id: 'logs.actions', padding: 6, cornerRadius: 12 },
+          { id: 'logs.filters', padding: 6, cornerRadius: 14 }
+        ],
+        fallbackTargets: [
+          { id: 'logs.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'bottom',
+        preferredAlignment: 'trailing'
+      },
+      {
+        id: 'config-settings',
+        page: 'config',
+        icon: 'config',
+        title: '系统配置与热重载生效',
+        body: '集中管理基础服务、API 鉴权、自动更新、内置影院 / WebDAV、磁盘守卫、M-Team、qBittorrent、豆瓣、TMDB 及 AI 模型，点击「保存并生效」即自动重载调度。',
+        tip: '敏感密钥显示 *** 表示已安全保存，保持 *** 提交将保留原值；随时可点击各页标题旁或顶部栏的「?」图标重新开启本操作指引。',
+        targets: [
+          { id: 'config.nav', padding: 5, cornerRadius: 13 },
+          { id: 'config.actions', padding: 6, cornerRadius: 12 }
+        ],
+        fallbackTargets: [
+          { id: 'config.heading', padding: 6, cornerRadius: 12 }
+        ],
+        preferredEdge: 'trailing',
+        preferredAlignment: 'leading'
+      }
+    ];
+
+    function guideClamp(val, minV, maxV) {
+      return Math.min(Math.max(val, minV), maxV);
+    }
+
+    function guideRectIntersection(a, b) {
+      const x1 = Math.max(a.x, b.x);
+      const y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.width, b.x + b.width);
+      const y2 = Math.min(a.y + a.height, b.y + b.height);
+      const w = x2 - x1;
+      const h = y2 - y1;
+      if (w <= 0 || h <= 0) return null;
+      return { x: x1, y: y1, width: w, height: h };
+    }
+
+    function guideRectUnion(a, b) {
+      const x1 = Math.min(a.x, b.x);
+      const y1 = Math.min(a.y, b.y);
+      const x2 = Math.max(a.x + a.width, b.x + b.width);
+      const y2 = Math.max(a.y + a.height, b.y + b.height);
+      return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+    }
+
+    function guideRectInset(r, dx, dy) {
+      return {
+        x: r.x + dx,
+        y: r.y + dy,
+        width: r.width - dx * 2,
+        height: r.height - dy * 2
+      };
+    }
+
+    function guideRectsIntersect(a, b) {
+      return guideRectIntersection(a, b) !== null;
+    }
+
+    function deduplicateGuideOverlaps(rects) {
+      if (!Array.isArray(rects) || rects.length <= 1) return rects || [];
+      const result = rects.map(item => Object.assign({}, item));
+      for (let i = 0; i < result.length; i++) {
+        for (let j = i + 1; j < result.length; j++) {
+          const a = result[i];
+          const b = result[j];
+          const inter = guideRectIntersection(a, b);
+          if (!inter || inter.width <= 0.5 || inter.height <= 0.5) continue;
+
+          // Trim shallow padding overlaps along shorter overlap axis so cutouts never touch or invert.
+          if (inter.height <= inter.width && inter.height <= 16) {
+            const trim = (inter.height / 2) + 1;
+            const aMidY = a.y + a.height / 2;
+            const bMidY = b.y + b.height / 2;
+            if (aMidY <= bMidY) {
+              const nhA = Math.max(8, a.height - trim);
+              const nhB = Math.max(8, b.height - trim);
+              result[i] = { id: a.id, x: a.x, y: a.y, width: a.width, height: nhA, cornerRadius: Math.min(a.cornerRadius, Math.min(a.width, nhA) / 2) };
+              result[j] = { id: b.id, x: b.x, y: b.y + trim, width: b.width, height: nhB, cornerRadius: Math.min(b.cornerRadius, Math.min(b.width, nhB) / 2) };
+            } else {
+              const nhB = Math.max(8, b.height - trim);
+              const nhA = Math.max(8, a.height - trim);
+              result[i] = { id: a.id, x: a.x, y: a.y + trim, width: a.width, height: nhA, cornerRadius: Math.min(a.cornerRadius, Math.min(a.width, nhA) / 2) };
+              result[j] = { id: b.id, x: b.x, y: b.y, width: b.width, height: nhB, cornerRadius: Math.min(b.cornerRadius, Math.min(b.width, nhB) / 2) };
+            }
+          } else if (inter.width <= 16) {
+            const trim = (inter.width / 2) + 1;
+            const aMidX = a.x + a.width / 2;
+            const bMidX = b.x + b.width / 2;
+            if (aMidX <= bMidX) {
+              const nwA = Math.max(8, a.width - trim);
+              const nwB = Math.max(8, b.width - trim);
+              result[i] = { id: a.id, x: a.x, y: a.y, width: nwA, height: a.height, cornerRadius: Math.min(a.cornerRadius, Math.min(nwA, a.height) / 2) };
+              result[j] = { id: b.id, x: b.x + trim, y: b.y, width: nwB, height: b.height, cornerRadius: Math.min(b.cornerRadius, Math.min(nwB, b.height) / 2) };
+            } else {
+              const nwB = Math.max(8, b.width - trim);
+              const nwA = Math.max(8, a.width - trim);
+              result[i] = { id: a.id, x: a.x + trim, y: a.y, width: nwA, height: a.height, cornerRadius: Math.min(a.cornerRadius, Math.min(nwA, a.height) / 2) };
+              result[j] = { id: b.id, x: b.x, y: b.y, width: nwB, height: b.height, cornerRadius: Math.min(b.cornerRadius, Math.min(nwB, b.height) / 2) };
+            }
+          } else {
+            // Deep overlap: merge into one clean union spotlight to guarantee zero even-odd inversion.
+            const merged = guideRectUnion(a, b);
+            const radius = Math.min(Math.max(a.cornerRadius, b.cornerRadius), Math.min(merged.width, merged.height) / 2);
+            result[i] = { id: a.id, x: merged.x, y: merged.y, width: merged.width, height: merged.height, cornerRadius: radius };
+            result.splice(j, 1);
+            return deduplicateGuideOverlaps(result);
+          }
+        }
+      }
+      return result;
+    }
+
+    function resolveGuideSpecs(specs, frames, viewportW, viewportH, edgeMargin) {
+      if (!Array.isArray(specs) || !frames) return [];
+      if (viewportW <= edgeMargin * 2 || viewportH <= edgeMargin * 2) return [];
+      const clipBounds = {
+        x: edgeMargin,
+        y: edgeMargin,
+        width: viewportW - edgeMargin * 2,
+        height: viewportH - edgeMargin * 2
+      };
+      const resolved = [];
+      for (let i = 0; i < specs.length; i++) {
+        const spec = specs[i];
+        const raw = frames[spec.id];
+        if (!raw) continue;
+        if (!Number.isFinite(raw.x) || !Number.isFinite(raw.y) || !Number.isFinite(raw.width) || !Number.isFinite(raw.height)) continue;
+        if (raw.width <= 1 || raw.height <= 1) continue;
+        const pad = Number.isFinite(spec.padding) ? spec.padding : 6;
+        const padded = guideRectInset(raw, -pad, -pad);
+        const clipped = guideRectIntersection(padded, clipBounds);
+        if (!clipped || clipped.width <= 8 || clipped.height <= 8) continue;
+        const baseRadius = Number.isFinite(spec.cornerRadius) ? spec.cornerRadius : 12;
+        const clampedRadius = Math.min(baseRadius, Math.min(clipped.width, clipped.height) / 2);
+        resolved.push({
+          id: spec.id,
+          x: Math.round(clipped.x * 2) / 2,
+          y: Math.round(clipped.y * 2) / 2,
+          width: Math.round(clipped.width * 2) / 2,
+          height: Math.round(clipped.height * 2) / 2,
+          cornerRadius: clampedRadius
+        });
+      }
+      return resolved;
+    }
+
+    function resolveGuideSpotlights(step, frames, viewportW, viewportH, edgeMargin = 4) {
+      if (!step) return [];
+      const primary = deduplicateGuideOverlaps(resolveGuideSpecs(step.targets, frames, viewportW, viewportH, edgeMargin));
+      if (primary.length > 0) return primary;
+      return deduplicateGuideOverlaps(resolveGuideSpecs(step.fallbackTargets || [], frames, viewportW, viewportH, edgeMargin));
+    }
+
+    function guideEdgeOrder(preferred) {
+      switch (preferred) {
+        case 'top': return ['top', 'bottom', 'trailing', 'leading'];
+        case 'trailing': return ['trailing', 'bottom', 'top', 'leading'];
+        case 'leading': return ['leading', 'trailing', 'bottom', 'top'];
+        case 'bottom':
+        default: return ['bottom', 'top', 'trailing', 'leading'];
+      }
+    }
+
+    function guideOppositeEdge(edge) {
+      switch (edge) {
+        case 'top': return 'bottom';
+        case 'bottom': return 'top';
+        case 'leading': return 'trailing';
+        case 'trailing': return 'leading';
+        default: return null;
+      }
+    }
+
+    function guideClearance(edge, anchor, safeRect, gap) {
+      switch (edge) {
+        case 'bottom': return (safeRect.y + safeRect.height) - (anchor.y + anchor.height + gap);
+        case 'top': return (anchor.y - gap) - safeRect.y;
+        case 'trailing': return (safeRect.x + safeRect.width) - (anchor.x + anchor.width + gap);
+        case 'leading': return (anchor.x - gap) - safeRect.x;
+        default: return -Infinity;
+      }
+    }
+
+    function guideAlignedCoord(anchorMin, anchorMid, anchorMax, cardLength, alignment) {
+      switch (alignment) {
+        case 'leading': return anchorMin;
+        case 'center': return anchorMid - cardLength / 2;
+        case 'trailing':
+        default: return anchorMax - cardLength;
+      }
+    }
+
+    function clampedGuideCandidateFrame(edge, anchor, alignment, safeRect, width, height, gap) {
+      let originX;
+      let originY;
+      const aMinX = anchor.x;
+      const aMaxX = anchor.x + anchor.width;
+      const aMidX = anchor.x + anchor.width / 2;
+      const aMinY = anchor.y;
+      const aMaxY = anchor.y + anchor.height;
+      const aMidY = anchor.y + anchor.height / 2;
+      if (edge === 'bottom') {
+        originY = aMaxY + gap;
+        originX = guideAlignedCoord(aMinX, aMidX, aMaxX, width, alignment);
+      } else if (edge === 'top') {
+        originY = aMinY - gap - height;
+        originX = guideAlignedCoord(aMinX, aMidX, aMaxX, width, alignment);
+      } else if (edge === 'trailing') {
+        originX = aMaxX + gap;
+        originY = guideAlignedCoord(aMinY, aMidY, aMaxY, height, alignment);
+      } else {
+        originX = aMinX - gap - width;
+        originY = guideAlignedCoord(aMinY, aMidY, aMaxY, height, alignment);
+      }
+      originX = guideClamp(originX, safeRect.x, safeRect.x + safeRect.width - width);
+      originY = guideClamp(originY, safeRect.y, safeRect.y + safeRect.height - height);
+      return { x: originX, y: originY, width, height };
+    }
+
+    function selectFacingGuideRect(arrowEdge, cardFrame, spotlights) {
+      const cMinX = cardFrame.x;
+      const cMaxX = cardFrame.x + cardFrame.width;
+      const cMinY = cardFrame.y;
+      const cMaxY = cardFrame.y + cardFrame.height;
+      if (arrowEdge === 'top') {
+        const above = spotlights.filter(r => (r.y + r.height) <= cMinY + 8);
+        const overlappingX = above.filter(r => (r.x + r.width) > cMinX && r.x < cMaxX);
+        const cands = overlappingX.length ? overlappingX : (above.length ? above : spotlights);
+        return cands.reduce((best, r) => ((r.y + r.height) > (best.y + best.height) ? r : best), cands[0]);
+      }
+      if (arrowEdge === 'bottom') {
+        const below = spotlights.filter(r => r.y >= cMaxY - 8);
+        const overlappingX = below.filter(r => (r.x + r.width) > cMinX && r.x < cMaxX);
+        const cands = overlappingX.length ? overlappingX : (below.length ? below : spotlights);
+        return cands.reduce((best, r) => (r.y < best.y ? r : best), cands[0]);
+      }
+      if (arrowEdge === 'leading') {
+        const left = spotlights.filter(r => (r.x + r.width) <= cMinX + 8);
+        const overlappingY = left.filter(r => (r.y + r.height) > cMinY && r.y < cMaxY);
+        const cands = overlappingY.length ? overlappingY : (left.length ? left : spotlights);
+        return cands.reduce((best, r) => ((r.x + r.width) > (best.x + best.width) ? r : best), cands[0]);
+      }
+      const right = spotlights.filter(r => r.x >= cMaxX - 8);
+      const overlappingY = right.filter(r => (r.y + r.height) > cMinY && r.y < cMaxY);
+      const cands = overlappingY.length ? overlappingY : (right.length ? right : spotlights);
+      return cands.reduce((best, r) => (r.x < best.x ? r : best), cands[0]);
+    }
+
+    function computeGuideArrowOffset(arrowEdge, cardFrame, spotlights, cornerRadius, arrowWidth) {
+      const inset = cornerRadius + arrowWidth / 2 + 6;
+      const facing = selectFacingGuideRect(arrowEdge, cardFrame, spotlights);
+      if (!facing) return (arrowEdge === 'top' || arrowEdge === 'bottom') ? cardFrame.width / 2 : cardFrame.height / 2;
+      if (arrowEdge === 'top' || arrowEdge === 'bottom') {
+        const minX = cardFrame.x + inset;
+        const maxX = cardFrame.x + cardFrame.width - inset;
+        if (minX > maxX) return cardFrame.width / 2;
+        const fMidX = facing.x + facing.width / 2;
+        const overlapMin = Math.max(minX, facing.x + 8);
+        const overlapMax = Math.min(maxX, facing.x + facing.width - 8);
+        const targetX = overlapMin <= overlapMax
+          ? guideClamp(fMidX, overlapMin, overlapMax)
+          : guideClamp(fMidX, minX, maxX);
+        return targetX - cardFrame.x;
+      }
+      const minY = cardFrame.y + inset;
+      const maxY = cardFrame.y + cardFrame.height - inset;
+      if (minY > maxY) return cardFrame.height / 2;
+      const fMidY = facing.y + facing.height / 2;
+      const overlapMin = Math.max(minY, facing.y + 8);
+      const overlapMax = Math.min(maxY, facing.y + facing.height - 8);
+      const targetY = overlapMin <= overlapMax
+        ? guideClamp(fMidY, overlapMin, overlapMax)
+        : guideClamp(fMidY, minY, maxY);
+      return targetY - cardFrame.y;
+    }
+
+    function firstFittingGuideLayout(anchor, spotlights, edges, alignment, safeRect, width, height, cornerRadius, gap, arrowWidth) {
+      for (let i = 0; i < edges.length; i++) {
+        const edge = edges[i];
+        const room = guideClearance(edge, anchor, safeRect, gap);
+        const required = (edge === 'top' || edge === 'bottom') ? height : width;
+        if (room < required) continue;
+        const candidate = clampedGuideCandidateFrame(edge, anchor, alignment, safeRect, width, height, gap);
+        const collides = spotlights.some(s => guideRectsIntersect(guideRectInset(s, -4, -4), candidate));
+        if (!collides) {
+          const arrowEdge = guideOppositeEdge(edge);
+          const arrowOffset = computeGuideArrowOffset(arrowEdge, candidate, spotlights, cornerRadius, arrowWidth);
+          return { cardFrame: candidate, arrowEdge, arrowOffset };
+        }
+      }
+      return null;
+    }
+
+    function solveGuideCardLayout(opts) {
+      const vw = Math.max(1, Number(opts.viewportW || 1280));
+      const vh = Math.max(1, Number(opts.viewportH || 800));
+      const insets = opts.safeInsets || { top: 18, leading: 18, bottom: 18, trailing: 18 };
+      const safeRect = {
+        x: insets.leading,
+        y: insets.top,
+        width: Math.max(1, vw - insets.leading - insets.trailing),
+        height: Math.max(1, vh - insets.top - insets.bottom)
+      };
+      const width = Math.min(Math.max(1, Number(opts.cardWidth || 384)), safeRect.width);
+      const height = Math.min(Math.max(1, Number(opts.cardHeight || 248)), safeRect.height);
+      const cornerRadius = Number.isFinite(opts.cornerRadius) ? opts.cornerRadius : 16;
+      const gap = Number.isFinite(opts.gap) ? opts.gap : 16;
+      const arrowWidth = Number.isFinite(opts.arrowWidth) ? opts.arrowWidth : 18;
+      const spotlights = Array.isArray(opts.spotlights) ? opts.spotlights : [];
+
+      if (spotlights.length === 0) {
+        return {
+          cardFrame: {
+            x: safeRect.x + (safeRect.width - width) / 2,
+            y: safeRect.y + (safeRect.height - height) / 2,
+            width,
+            height
+          },
+          arrowEdge: null,
+          arrowOffset: 0
+        };
+      }
+
+      const unionRect = spotlights.slice(1).reduce((acc, s) => guideRectUnion(acc, s), spotlights[0]);
+      const edges = guideEdgeOrder(opts.preferredEdge || 'bottom');
+      const alignment = opts.preferredAlignment || 'trailing';
+
+      const unionFit = firstFittingGuideLayout(unionRect, spotlights, edges, alignment, safeRect, width, height, cornerRadius, gap, arrowWidth);
+      if (unionFit) return unionFit;
+
+      if (spotlights.length > 1) {
+        const primaryFit = firstFittingGuideLayout(spotlights[0], spotlights, edges, alignment, safeRect, width, height, cornerRadius, gap, arrowWidth);
+        if (primaryFit) return primaryFit;
+      }
+
+      const anchor = spotlights.length > 1 ? spotlights[0] : unionRect;
+      let bestEdge = edges[0];
+      let bestClearance = -Infinity;
+      for (let i = 0; i < edges.length; i++) {
+        const c = guideClearance(edges[i], anchor, safeRect, gap);
+        if (c > bestClearance) {
+          bestClearance = c;
+          bestEdge = edges[i];
+        }
+      }
+      const clamped = clampedGuideCandidateFrame(bestEdge, anchor, alignment, safeRect, width, height, gap);
+      const overlapsAny = spotlights.some(s => guideRectsIntersect(guideRectInset(s, 2, 2), clamped));
+      if (overlapsAny) {
+        return { cardFrame: clamped, arrowEdge: null, arrowOffset: 0 };
+      }
+      const arrowEdge = guideOppositeEdge(bestEdge);
+      const arrowOffset = computeGuideArrowOffset(arrowEdge, clamped, spotlights, cornerRadius, arrowWidth);
+      return { cardFrame: clamped, arrowEdge, arrowOffset };
+    }
+
+    function buildGuideRoundedRectPath(x, y, w, h, r) {
+      const cr = Math.max(0, Math.min(r || 0, Math.min(w, h) / 2));
+      const x0 = +x.toFixed(2);
+      const y0 = +y.toFixed(2);
+      const x1 = +(x + w).toFixed(2);
+      const y1 = +(y + h).toFixed(2);
+      if (cr <= 0.05) {
+        return `M ${x0} ${y0} H ${x1} V ${y1} H ${x0} Z`;
+      }
+      const c = +cr.toFixed(2);
+      return `M ${+(x0 + c).toFixed(2)} ${y0} H ${+(x1 - c).toFixed(2)} A ${c} ${c} 0 0 1 ${x1} ${+(y0 + c).toFixed(2)} V ${+(y1 - c).toFixed(2)} A ${c} ${c} 0 0 1 ${+(x1 - c).toFixed(2)} ${y1} H ${+(x0 + c).toFixed(2)} A ${c} ${c} 0 0 1 ${x0} ${+(y1 - c).toFixed(2)} V ${+(y0 + c).toFixed(2)} A ${c} ${c} 0 0 1 ${+(x0 + c).toFixed(2)} ${y0} Z`;
+    }
+
+    function buildGuideScrimPath(viewportW, viewportH, spotlights) {
+      const w = Math.max(1, Math.round(viewportW));
+      const h = Math.max(1, Math.round(viewportH));
+      let d = `M 0 0 H ${w} V ${h} H 0 Z`;
+      if (Array.isArray(spotlights)) {
+        for (let i = 0; i < spotlights.length; i++) {
+          const s = spotlights[i];
+          d += ' ' + buildGuideRoundedRectPath(s.x, s.y, s.width, s.height, s.cornerRadius);
+        }
+      }
+      return d;
+    }
+
+    function buildGuideBubblePath(width, height, cornerRadius = 16, arrowEdge = null, arrowOffset = 0, arrowWidth = 18, arrowHeight = 9) {
+      const minX = 0.5;
+      const minY = 0.5;
+      const maxX = Math.max(minX + 4, width - 0.5);
+      const maxY = Math.max(minY + 4, height - 0.5);
+      const w = maxX - minX;
+      const h = maxY - minY;
+      const r = Math.min(cornerRadius, Math.min(w, h) / 2);
+      const hw = arrowWidth / 2;
+      const ah = arrowHeight;
+      const tr = 1.6;
+      const f = v => +v.toFixed(2);
+
+      const parts = [`M ${f(minX + r)} ${f(minY)}`];
+
+      // Top edge
+      if (arrowEdge === 'top') {
+        const ax = guideClamp(minX + arrowOffset, minX + r + hw + 2, maxX - r - hw - 2);
+        parts.push(`L ${f(ax - hw)} ${f(minY)}`);
+        parts.push(`L ${f(ax - tr)} ${f(minY - ah + tr)}`);
+        parts.push(`Q ${f(ax)} ${f(minY - ah)} ${f(ax + tr)} ${f(minY - ah + tr)}`);
+        parts.push(`L ${f(ax + hw)} ${f(minY)}`);
+      }
+      parts.push(`L ${f(maxX - r)} ${f(minY)}`);
+      parts.push(`A ${f(r)} ${f(r)} 0 0 1 ${f(maxX)} ${f(minY + r)}`);
+
+      // Trailing (right) edge
+      if (arrowEdge === 'trailing') {
+        const ay = guideClamp(minY + arrowOffset, minY + r + hw + 2, maxY - r - hw - 2);
+        parts.push(`L ${f(maxX)} ${f(ay - hw)}`);
+        parts.push(`L ${f(maxX + ah - tr)} ${f(ay - tr)}`);
+        parts.push(`Q ${f(maxX + ah)} ${f(ay)} ${f(maxX + ah - tr)} ${f(ay + tr)}`);
+        parts.push(`L ${f(maxX)} ${f(ay + hw)}`);
+      }
+      parts.push(`L ${f(maxX)} ${f(maxY - r)}`);
+      parts.push(`A ${f(r)} ${f(r)} 0 0 1 ${f(maxX - r)} ${f(maxY)}`);
+
+      // Bottom edge
+      if (arrowEdge === 'bottom') {
+        const ax = guideClamp(minX + arrowOffset, minX + r + hw + 2, maxX - r - hw - 2);
+        parts.push(`L ${f(ax + hw)} ${f(maxY)}`);
+        parts.push(`L ${f(ax + tr)} ${f(maxY + ah - tr)}`);
+        parts.push(`Q ${f(ax)} ${f(maxY + ah)} ${f(ax - tr)} ${f(maxY + ah - tr)}`);
+        parts.push(`L ${f(ax - hw)} ${f(maxY)}`);
+      }
+      parts.push(`L ${f(minX + r)} ${f(maxY)}`);
+      parts.push(`A ${f(r)} ${f(r)} 0 0 1 ${f(minX)} ${f(maxY - r)}`);
+
+      // Leading (left) edge
+      if (arrowEdge === 'leading') {
+        const ay = guideClamp(minY + arrowOffset, minY + r + hw + 2, maxY - r - hw - 2);
+        parts.push(`L ${f(minX)} ${f(ay + hw)}`);
+        parts.push(`L ${f(minX - ah + tr)} ${f(ay + tr)}`);
+        parts.push(`Q ${f(minX - ah)} ${f(ay)} ${f(minX - ah + tr)} ${f(ay - tr)}`);
+        parts.push(`L ${f(minX)} ${f(ay - hw)}`);
+      }
+      parts.push(`L ${f(minX)} ${f(minY + r)}`);
+      parts.push(`A ${f(r)} ${f(r)} 0 0 1 ${f(minX + r)} ${f(minY)}`);
+      parts.push('Z');
+      return parts.join(' ');
+    }
+
+    function isOperationGuideDismissed() {
+      try {
+        return localStorage.getItem(GUIDE_DISMISSED_KEY) === '1';
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function markOperationGuideDismissed() {
+      try {
+        localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+      } catch (_) {}
+    }
+
+    function hasAnyOpenModal() {
+      if (typeof document.querySelectorAll !== 'function') return false;
+      const openModals = document.querySelectorAll('.rp-underlay.open');
+      if (openModals && openModals.length > 0) return true;
+      const apiModal = document.getElementById('apikey-modal');
+      return Boolean(apiModal && apiModal.classList && apiModal.classList.contains('open'));
+    }
+
+    function getGuideStepIndexById(id) {
+      if (!id) return -1;
+      for (let i = 0; i < OPERATION_GUIDE_STEPS.length; i++) {
+        if (OPERATION_GUIDE_STEPS[i].id === id) return i;
+      }
+      return -1;
+    }
+
+    function getGuideStepIndexForPage(tab) {
+      if (!tab || tab === 'dashboard') return 0;
+      if (tab === 'emby') {
+        const idx = getGuideStepIndexById('cinema-hub');
+        return idx >= 0 ? idx : 0;
+      }
+      for (let i = 0; i < OPERATION_GUIDE_STEPS.length; i++) {
+        if (OPERATION_GUIDE_STEPS[i].page === tab) return i;
+      }
+      return 0;
+    }
+
+    function isGuideElementVisible(el) {
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01)) {
+          return false;
+        }
+      }
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) {
+        return false;
+      }
+      const r = el.getBoundingClientRect();
+      return Boolean(r && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 1 && r.height > 1);
+    }
+
+    function measureGuideTargetFrames() {
+      const frames = {};
+      if (typeof document.querySelectorAll !== 'function') return frames;
+      const nodes = document.querySelectorAll('[data-guide-target]');
+      if (!nodes || !nodes.length) return frames;
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        const key = el.getAttribute ? el.getAttribute('data-guide-target') : (el.dataset && el.dataset.guideTarget);
+        if (!key || !isGuideElementVisible(el)) continue;
+        const r = el.getBoundingClientRect();
+        frames[key] = { x: r.left, y: r.top, width: r.width, height: r.height };
+      }
+      return frames;
+    }
+
+    function findPrimaryGuideTargetElement(step) {
+      if (!step || typeof document.querySelector !== 'function') return null;
+      const allSpecs = (step.targets || []).concat(step.fallbackTargets || []);
+      for (let i = 0; i < allSpecs.length; i++) {
+        const el = document.querySelector(`[data-guide-target="${allSpecs[i].id}"]`);
+        if (el && isGuideElementVisible(el)) return el;
+      }
+      return null;
+    }
+
+    function clearGuideSettleRefreshes() {
+      if (Array.isArray(state.guideSettleTimers)) {
+        for (let i = 0; i < state.guideSettleTimers.length; i++) {
+          clearTimeout(state.guideSettleTimers[i]);
+        }
+      }
+      state.guideSettleTimers = [];
+    }
+
+    function scheduleGuideSettleRefreshes() {
+      clearGuideSettleRefreshes();
+      if (!state.guideOpen) return;
+      requestAnimationFrame(() => {
+        if (state.guideOpen) layoutOperationGuide(false);
+      });
+      state.guideSettleTimers.push(setTimeout(() => {
+        if (state.guideOpen) layoutOperationGuide(false);
+      }, 65));
+      state.guideSettleTimers.push(setTimeout(() => {
+        if (state.guideOpen) layoutOperationGuide(false);
+      }, 190));
+    }
+
+    function renderGuideSpotlightRings(ringsEl, spotlights) {
+      if (!ringsEl) return;
+      if (typeof document.createElementNS === 'function') {
+        while (ringsEl.firstChild) ringsEl.removeChild(ringsEl.firstChild);
+        for (let i = 0; i < spotlights.length; i++) {
+          const s = spotlights[i];
+          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          rect.setAttribute('class', 'vg-spotlight-ring');
+          rect.setAttribute('x', s.x.toFixed(1));
+          rect.setAttribute('y', s.y.toFixed(1));
+          rect.setAttribute('width', s.width.toFixed(1));
+          rect.setAttribute('height', s.height.toFixed(1));
+          rect.setAttribute('rx', s.cornerRadius.toFixed(1));
+          rect.setAttribute('ry', s.cornerRadius.toFixed(1));
+          ringsEl.appendChild(rect);
+        }
+      } else {
+        ringsEl.innerHTML = spotlights.map(s =>
+          `<rect class="vg-spotlight-ring" x="${s.x.toFixed(1)}" y="${s.y.toFixed(1)}" width="${s.width.toFixed(1)}" height="${s.height.toFixed(1)}" rx="${s.cornerRadius.toFixed(1)}" ry="${s.cornerRadius.toFixed(1)}"/>`
+        ).join('');
+      }
+    }
+
+    function renderOperationGuideCardContent(step, idx) {
+      const total = OPERATION_GUIDE_STEPS.length;
+      const iconEl = document.getElementById('vg-icon-badge');
+      if (iconEl) iconEl.innerHTML = GUIDE_ICONS[step.icon] || GUIDE_ICONS.dashboard;
+      const titleEl = document.getElementById('vg-title');
+      if (titleEl) titleEl.textContent = step.title || '';
+      const counterEl = document.getElementById('vg-counter');
+      if (counterEl) counterEl.textContent = `${idx + 1} / ${total}`;
+      const bodyEl = document.getElementById('vg-body');
+      if (bodyEl) bodyEl.textContent = step.body || '';
+      const tipEl = document.getElementById('vg-tip');
+      if (tipEl) {
+        if (step.tip) {
+          tipEl.textContent = step.tip;
+          tipEl.style.display = '';
+        } else {
+          tipEl.textContent = '';
+          tipEl.style.display = 'none';
+        }
+      }
+      const dotsEl = document.getElementById('vg-dots');
+      if (dotsEl) {
+        dotsEl.innerHTML = OPERATION_GUIDE_STEPS.map((_, i) => {
+          const active = i === idx;
+          return `<button type="button" class="vg-dot-btn${active ? ' active' : ''}" role="tab" aria-selected="${active ? 'true' : 'false'}" aria-label="第 ${i + 1} 步" onclick="selectOperationGuideStep(${i})"><span class="vg-dot-pill"></span></button>`;
+        }).join('');
+      }
+      const prevBtn = document.getElementById('vg-prev-btn');
+      if (prevBtn) prevBtn.style.display = idx > 0 ? '' : 'none';
+      const nextBtn = document.getElementById('vg-next-btn');
+      if (nextBtn) nextBtn.textContent = (idx + 1 >= total) ? '完成' : '下一步';
+    }
+
+    function layoutOperationGuide(instant = false) {
+      if (!state.guideOpen) return;
+      const step = OPERATION_GUIDE_STEPS[state.guideStepIndex];
+      if (!step) return;
+      const scrimSvg = document.getElementById('vg-scrim-svg');
+      const scrimPath = document.getElementById('vg-scrim-path');
+      const ringsEl = document.getElementById('vg-rings-group');
+      const cardEl = document.getElementById('vg-card');
+      const bubbleSvg = document.getElementById('vg-bubble-svg');
+      const bubblePath = document.getElementById('vg-bubble-path');
+      if (!cardEl) return;
+
+      const vw = (typeof window !== 'undefined' && Number(window.innerWidth)) ? Number(window.innerWidth) : 1280;
+      const vh = (typeof window !== 'undefined' && Number(window.innerHeight)) ? Number(window.innerHeight) : 800;
+      const cardWidth = Math.min(396, Math.max(280, vw - 36));
+      cardEl.style.width = cardWidth + 'px';
+
+      let cardHeight = 248;
+      if (typeof cardEl.getBoundingClientRect === 'function') {
+        const cr = cardEl.getBoundingClientRect();
+        if (cr && cr.height >= 80) cardHeight = Math.ceil(cr.height);
+      } else if (cardEl.offsetHeight >= 80) {
+        cardHeight = Math.ceil(cardEl.offsetHeight);
+      }
+
+      const frames = measureGuideTargetFrames();
+      const spotlights = resolveGuideSpotlights(step, frames, vw, vh, 4);
+      const layout = solveGuideCardLayout({
+        viewportW: vw,
+        viewportH: vh,
+        safeInsets: { top: 18, leading: 18, bottom: 18, trailing: 18 },
+        spotlights,
+        preferredEdge: step.preferredEdge,
+        preferredAlignment: step.preferredAlignment,
+        cardWidth,
+        cardHeight,
+        cornerRadius: 16,
+        gap: 16,
+        arrowWidth: 18
+      });
+
+      state.guideLastSpotlights = spotlights;
+      state.guideLastLayout = layout;
+
+      if (scrimSvg) scrimSvg.setAttribute('viewBox', `0 0 ${Math.max(1, Math.round(vw))} ${Math.max(1, Math.round(vh))}`);
+      if (scrimPath) scrimPath.setAttribute('d', buildGuideScrimPath(vw, vh, spotlights));
+      renderGuideSpotlightRings(ringsEl, spotlights);
+
+      const useAnim = state.guideHasPositioned && !instant;
+      if (cardEl.classList) {
+        cardEl.classList.toggle('vg-animated', useAnim);
+        cardEl.classList.toggle('vg-no-anim', !useAnim);
+      }
+      cardEl.style.left = Math.round(layout.cardFrame.x) + 'px';
+      cardEl.style.top = Math.round(layout.cardFrame.y) + 'px';
+      state.guideHasPositioned = true;
+
+      const bw = Math.round(layout.cardFrame.width);
+      const bh = Math.round(cardHeight);
+      if (bubbleSvg) {
+        bubbleSvg.setAttribute('width', String(bw));
+        bubbleSvg.setAttribute('height', String(bh));
+        bubbleSvg.setAttribute('viewBox', `0 0 ${bw} ${bh}`);
+      }
+      if (bubblePath) {
+        bubblePath.setAttribute('d', buildGuideBubblePath(bw, bh, 16, layout.arrowEdge, layout.arrowOffset, 18, 9));
+      }
+    }
+
+    function ensureGuideStepView(step) {
+      if (!step) return false;
+      const tabChanged = state.activeTab !== step.page;
+      if (tabChanged) {
+        switchTab(step.page);
+      }
+      if (step.sub) {
+        if (step.page === 'mteam' && state.mteamSub !== step.sub) switchMTeamSub(step.sub);
+        else if (step.page === 'qb' && state.qbSubtab !== step.sub) switchQBSubtab(step.sub);
+        else if (step.page === 'cinema' && state.cinemaSub !== step.sub) switchCinemaSub(step.sub);
+        else if (step.page === 'subscribe' && state.subPane !== step.sub) switchSubPane(step.sub);
+        else if (step.page === 'ai' && state.embySub !== step.sub) switchEmbySub(step.sub);
+      }
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        if (tabChanged) {
+          window.scrollTo(0, 0);
+        } else {
+          const primaryEl = findPrimaryGuideTargetElement(step);
+          if (primaryEl && typeof primaryEl.getBoundingClientRect === 'function') {
+            const r = primaryEl.getBoundingClientRect();
+            const vh = Number(window.innerHeight) || 800;
+            if (r.top < 70 || r.bottom > vh - 24) {
+              const scrollY = Number(window.scrollY || window.pageYOffset || 0);
+              window.scrollTo(0, Math.max(0, Math.round(scrollY + r.top - 84)));
+            }
+          }
+        }
+      }
+      return tabChanged;
+    }
+
+    function selectOperationGuideStep(index, opts = {}) {
+      const total = OPERATION_GUIDE_STEPS.length;
+      if (total === 0) return;
+      const clamped = guideClamp(Number(index) || 0, 0, total - 1);
+      state.guideStepIndex = clamped;
+      const step = OPERATION_GUIDE_STEPS[clamped];
+      ensureGuideStepView(step);
+      renderOperationGuideCardContent(step, clamped);
+      layoutOperationGuide(Boolean(opts && opts.instant));
+      scheduleGuideSettleRefreshes();
+    }
+
+    function openOperationGuide(stepOrIndex = 0, opts = {}) {
+      if (opts && opts.auto) {
+        if (state.authPrompted || state.playerActive || hasAnyOpenModal() || isOperationGuideDismissed()) {
+          return;
+        }
+      }
+      const overlay = document.getElementById('velabox-guide-overlay');
+      if (!overlay) return;
+
+      // Close open popovers so guide stays visually clean
+      const pop = document.getElementById('palette-popover');
+      if (pop && pop.classList) pop.classList.remove('open');
+
+      let targetIdx = 0;
+      if (typeof stepOrIndex === 'string') {
+        const found = getGuideStepIndexById(stepOrIndex);
+        targetIdx = found >= 0 ? found : getGuideStepIndexForPage(stepOrIndex);
+      } else if (typeof stepOrIndex === 'number' && Number.isFinite(stepOrIndex)) {
+        targetIdx = stepOrIndex;
+      }
+
+      if (!state.guideOpen) {
+        state.guidePrevFocus = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+      }
+      state.guideOpen = true;
+      state.guideHasPositioned = false;
+      if (overlay.classList) overlay.classList.add('open');
+
+      selectOperationGuideStep(targetIdx, { instant: true });
+
+      const nextBtn = document.getElementById('vg-next-btn');
+      if (nextBtn && typeof nextBtn.focus === 'function') {
+        try { nextBtn.focus({ preventScroll: true }); } catch (_) { nextBtn.focus(); }
+      }
+    }
+
+    function openOperationGuideForCurrentTab() {
+      const idx = getGuideStepIndexForPage(state.activeTab);
+      openOperationGuide(idx);
+    }
+
+    function prevOperationGuideStep() {
+      if (!state.guideOpen) return;
+      if (state.guideStepIndex > 0) {
+        selectOperationGuideStep(state.guideStepIndex - 1);
+      }
+    }
+
+    function nextOperationGuideStep() {
+      if (!state.guideOpen) return;
+      if (state.guideStepIndex + 1 < OPERATION_GUIDE_STEPS.length) {
+        selectOperationGuideStep(state.guideStepIndex + 1);
+      } else {
+        dismissOperationGuide();
+      }
+    }
+
+    function closeOperationGuide(markDismissed = false) {
+      clearGuideSettleRefreshes();
+      if (state.guideAutoTimer) {
+        clearTimeout(state.guideAutoTimer);
+        state.guideAutoTimer = null;
+      }
+      const wasOpen = state.guideOpen;
+      state.guideOpen = false;
+      state.guideHasPositioned = false;
+      const overlay = document.getElementById('velabox-guide-overlay');
+      if (overlay && overlay.classList) overlay.classList.remove('open');
+      if (markDismissed) {
+        markOperationGuideDismissed();
+      }
+      if (wasOpen && state.guidePrevFocus && typeof state.guidePrevFocus.focus === 'function') {
+        try { state.guidePrevFocus.focus({ preventScroll: true }); } catch (_) {}
+      }
+      state.guidePrevFocus = null;
+    }
+
+    function dismissOperationGuide() {
+      closeOperationGuide(true);
+    }
+
+    function maybeScheduleFirstLaunchGuide() {
+      if (state.guideAutoChecked || state.guideOpen || state.guideDeepLinked) return;
+      if (!state.guideAuthVerified || state.authPrompted || state.playerActive) return;
+      if (isOperationGuideDismissed() || hasAnyOpenModal()) return;
+      state.guideAutoChecked = true;
+      if (state.guideAutoTimer) clearTimeout(state.guideAutoTimer);
+      state.guideAutoTimer = setTimeout(() => {
+        state.guideAutoTimer = null;
+        if (!state.guideOpen && !state.authPrompted && !state.playerActive && !isOperationGuideDismissed() && !hasAnyOpenModal()) {
+          openOperationGuide(0, { auto: true });
+        }
+      }, 420);
+    }
+
+    function onGuideViewportChange() {
+      if (!state.guideOpen) return;
+      if (state.guideLayoutRaf) return;
+      state.guideLayoutRaf = requestAnimationFrame(() => {
+        state.guideLayoutRaf = 0;
+        if (state.guideOpen) layoutOperationGuide(true);
+      });
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', onGuideViewportChange);
+      window.addEventListener('scroll', onGuideViewportChange, true);
     }
 
     // Boot

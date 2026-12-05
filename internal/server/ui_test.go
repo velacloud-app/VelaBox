@@ -3651,6 +3651,166 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(fakeImg.dataset.clientThumb, '1', 'handleCinemaImgError marks clientThumb=1 to prevent error loops');
   assert.strictEqual(fakeFb.style.display, 'none', 'cached client thumbnail hides fallback text');
 
+  // 36. Interactive Spotlight Walkthrough Tour (geometry, SVG paths, stepping, shortcuts, auth-wall safety).
+  const guideSteps = vm.runInContext('OPERATION_GUIDE_STEPS', ctx);
+  assert.strictEqual(guideSteps.length, 9, 'OPERATION_GUIDE_STEPS has 9 curated steps');
+
+  // Overlap deduplication: shallow vertical trim, shallow horizontal trim, deep overlap union.
+  const vTrimmed = ctx.deduplicateGuideOverlaps([
+    { id: 'a', x: 20, y: 20, width: 200, height: 60, cornerRadius: 12 },
+    { id: 'b', x: 20, y: 74, width: 200, height: 60, cornerRadius: 12 }
+  ]);
+  assert.strictEqual(vTrimmed.length, 2, 'shallow vertical overlap keeps 2 separate cutouts');
+  assert(vTrimmed[0].y + vTrimmed[0].height < vTrimmed[1].y, 'shallow vertical overlap cleanly separated with gap');
+
+  const hTrimmed = ctx.deduplicateGuideOverlaps([
+    { id: 'a', x: 20, y: 20, width: 100, height: 80, cornerRadius: 12 },
+    { id: 'b', x: 112, y: 20, width: 100, height: 80, cornerRadius: 12 }
+  ]);
+  assert.strictEqual(hTrimmed.length, 2, 'shallow horizontal overlap keeps 2 separate cutouts');
+  assert(hTrimmed[0].x + hTrimmed[0].width < hTrimmed[1].x, 'shallow horizontal overlap cleanly separated');
+
+  const deepMerged = ctx.deduplicateGuideOverlaps([
+    { id: 'a', x: 20, y: 20, width: 140, height: 100, cornerRadius: 12 },
+    { id: 'b', x: 60, y: 50, width: 140, height: 100, cornerRadius: 12 }
+  ]);
+  assert.strictEqual(deepMerged.length, 1, 'deep overlap merges into single union cutout to prevent even-odd inversion');
+  assert.strictEqual(deepMerged[0].x, 20, 'union cutout preserves minX');
+  assert.strictEqual(deepMerged[0].width, 180, 'union cutout covers combined width');
+
+  // Multi-spotlight resolution + fallback targets when primary targets unmounted.
+  const mteamStep = guideSteps.find(s => s.id === 'mteam-brush');
+  const resolvedPrimary = ctx.resolveGuideSpotlights(mteamStep, {
+    'mteam.actions': { x: 860, y: 88, width: 320, height: 34 },
+    'mteam.subtabs': { x: 290, y: 148, width: 380, height: 34 }
+  }, 1280, 800);
+  assert.strictEqual(resolvedPrimary.length, 2, 'resolveGuideSpotlights resolves both simultaneous spotlights');
+  const resolvedFallback = ctx.resolveGuideSpotlights(mteamStep, {
+    'mteam.heading': { x: 290, y: 84, width: 220, height: 38 }
+  }, 1280, 800);
+  assert.strictEqual(resolvedFallback.length, 1, 'resolveGuideSpotlights falls back when primary targets unmounted');
+  assert.strictEqual(resolvedFallback[0].id, 'mteam.heading', 'fallback target id matched');
+
+  // Card layout solver: below multi-spotlight with upward beak, trailing next to sidebar, centered fallback.
+  const belowLayout = ctx.solveGuideCardLayout({
+    viewportW: 1280, viewportH: 800,
+    spotlights: resolvedPrimary,
+    preferredEdge: 'bottom', preferredAlignment: 'trailing',
+    cardWidth: 384, cardHeight: 240
+  });
+  assert.strictEqual(belowLayout.arrowEdge, 'top', 'card placed below spotlight points beak upward');
+  assert(belowLayout.cardFrame.y >= resolvedPrimary[1].y + resolvedPrimary[1].height + 16 - 0.5, 'card does not collide with spotlights');
+
+  const sidebarLayout = ctx.solveGuideCardLayout({
+    viewportW: 1280, viewportH: 800,
+    spotlights: [{ id: 'sidebar.nav', x: 14, y: 170, width: 228, height: 420, cornerRadius: 12 }],
+    preferredEdge: 'trailing', preferredAlignment: 'leading',
+    cardWidth: 384, cardHeight: 240
+  });
+  assert.strictEqual(sidebarLayout.arrowEdge, 'leading', 'card placed right of sidebar points beak left');
+  assert(sidebarLayout.cardFrame.x >= 258, 'card sits cleanly to right of sidebar');
+
+  const centerLayout = ctx.solveGuideCardLayout({
+    viewportW: 1280, viewportH: 800,
+    spotlights: [],
+    preferredEdge: 'bottom', preferredAlignment: 'center',
+    cardWidth: 384, cardHeight: 240
+  });
+  assert.strictEqual(centerLayout.arrowEdge, null, 'centered fallback omits directional beak');
+  assert(Math.abs(centerLayout.cardFrame.x - (1280 - 384) / 2) < 1, 'centered fallback horizontally centered');
+
+  // Pure SVG even-odd scrim path + seamless integrated bubble beak paths.
+  const scrimD = ctx.buildGuideScrimPath(1280, 800, resolvedPrimary);
+  assert(scrimD.startsWith('M 0 0 H 1280 V 800 H 0 Z '), 'scrim path starts with full viewport outer rect');
+  assert(scrimD.includes(' A '), 'scrim path emits rounded cutout arcs');
+  for (const edge of ['top', 'bottom', 'leading', 'trailing']) {
+    const bubbleD = ctx.buildGuideBubblePath(384, 240, 16, edge, 160, 18, 9);
+    assert(bubbleD.includes(' Q ') && bubbleD.endsWith(' Z'), 'bubble path with ' + edge + ' beak includes rounded quadratic tip');
+  }
+  const plainBubbleD = ctx.buildGuideBubblePath(384, 240, 16, null, 0, 18, 9);
+  assert(!plainBubbleD.includes(' Q ') && plainBubbleD.endsWith(' Z'), 'bubble path without beak has no beak tip');
+
+  // Tour open, tab auto-switch, keyboard navigation (ArrowRight/ArrowLeft/Escape), and localStorage persistence.
+  resetLogs();
+  localStorage.removeItem('velabox_guide_dismissed');
+  state.authPrompted = false;
+  state.playerActive = false;
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
+  ctx.openOperationGuide(0);
+  assert.strictEqual(state.guideOpen, true, 'openOperationGuide opens tour');
+  assert(elements['velabox-guide-overlay'].classList.contains('open'), 'guide overlay has .open class');
+  assert.strictEqual(elements['vg-counter'].textContent, '1 / 9', 'step 1 counter shown');
+  assert.strictEqual(elements['vg-prev-btn'].style.display, 'none', 'prev button hidden on step 1');
+  assert.strictEqual(elements['vg-next-btn'].textContent, '下一步', 'next button label on step 1');
+  assert(elements['vg-scrim-path'].getAttribute('d').startsWith('M 0 0 H '), 'scrim path updated on open');
+  assert(elements['vg-bubble-path'].getAttribute('d').endsWith(' Z'), 'bubble path updated on open');
+
+  // ArrowRight advances step; stepping to step 3 auto-switches tab to mteam.
+  const fireKey = (key) => {
+    let prevented = false;
+    (docListeners.keydown || []).forEach(fn => fn({ key, preventDefault: () => { prevented = true; } }));
+    return prevented;
+  };
+  assert.strictEqual(fireKey('ArrowRight'), true, 'ArrowRight handled while guide open');
+  assert.strictEqual(state.guideStepIndex, 1, 'ArrowRight advances to step 2');
+  assert.strictEqual(elements['vg-prev-btn'].style.display, '', 'prev button visible on step 2');
+  fireKey('ArrowRight');
+  assert.strictEqual(state.guideStepIndex, 2, 'ArrowRight advances to step 3');
+  assert.strictEqual(state.activeTab, 'mteam', 'step 3 auto-switches activeTab to mteam');
+  fireKey('ArrowLeft');
+  assert.strictEqual(state.guideStepIndex, 1, 'ArrowLeft steps back to step 2');
+  assert.strictEqual(state.activeTab, 'dashboard', 'stepping back auto-switches tab back to dashboard');
+
+  // Jump to last step -> shows 完成 and clicking next dismisses + persists localStorage.
+  ctx.selectOperationGuideStep(guideSteps.length - 1);
+  assert.strictEqual(state.activeTab, 'config', 'last step auto-switches to config');
+  assert.strictEqual(elements['vg-next-btn'].textContent, '完成', 'last step shows 完成 button');
+  ctx.nextOperationGuideStep();
+  assert.strictEqual(state.guideOpen, false, 'clicking 完成 closes tour');
+  assert.strictEqual(localStorage.getItem('velabox_guide_dismissed'), '1', '完成 persists velabox_guide_dismissed=1');
+
+  // Escape dismisses open tour and persists flag.
+  localStorage.removeItem('velabox_guide_dismissed');
+  ctx.openOperationGuide('cinema-hub');
+  assert.strictEqual(state.activeTab, 'cinema', 'openOperationGuide by step id switches to cinema');
+  assert.strictEqual(fireKey('Escape'), true, 'Escape handled while guide open');
+  assert.strictEqual(state.guideOpen, false, 'Escape closes tour');
+  assert.strictEqual(localStorage.getItem('velabox_guide_dismissed'), '1', 'Escape persists velabox_guide_dismissed=1');
+
+  // Auth-wall safety: 401 closes open tour WITHOUT setting dismissed, and first-launch auto-guide never schedules on 401 / open apikey-modal.
+  localStorage.removeItem('velabox_guide_dismissed');
+  state.guideAutoChecked = false;
+  state.guideAuthVerified = false;
+  state.guideDeepLinked = false;
+  state.authPrompted = false;
+  ctx.openOperationGuide(0);
+  await new Promise(r => setImmediate(r));
+  state.guideAutoChecked = false;
+  state.guideAuthVerified = false;
+  fetchHandler = async () => ({ ok: false, status: 401, text: async () => JSON.stringify({ code: 401, message: 'unauthorized' }) });
+  let got401 = false;
+  try { await ctx.api('/api/v1/dashboard'); } catch (e) { got401 = Boolean(e && e.isAuthError); }
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(got401, true, '401 throws auth error');
+  assert.strictEqual(state.guideOpen, false, '401 closes open tour immediately so it never overlays apikey-modal');
+  assert.strictEqual(localStorage.getItem('velabox_guide_dismissed'), null, '401 close does NOT mark tour dismissed');
+  assert.strictEqual(state.guideAutoChecked, false, 'first-launch guide did not schedule on 401');
+
+  // Once auth succeeds and apikey-modal is closed, first-launch guide schedules cleanly.
+  ctx.closeModal('apikey-modal');
+  state.authPrompted = false;
+  activeTimers.clear();
+  fetchHandler = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) });
+  await ctx.api('/api/v1/dashboard');
+  assert.strictEqual(state.guideAuthVerified, true, 'authenticated /api/v1/* marks guideAuthVerified');
+  assert.strictEqual(state.guideAutoChecked, true, 'first-launch guide scheduled after auth verified');
+  assert(state.guideAutoTimer !== null, 'first-launch guide timer registered');
+  const autoEntry = activeTimers.get(state.guideAutoTimer);
+  assert(autoEntry && typeof autoEntry.fn === 'function', 'first-launch timer callback present');
+  autoEntry.fn();
+  assert.strictEqual(state.guideOpen, true, 'first-launch timer opens tour once authenticated');
+  ctx.dismissOperationGuide();
+
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {
   console.error(err);
@@ -3675,6 +3835,78 @@ const state = vm.runInContext('state', ctx);
 	}
 	if !strings.Contains(string(out), "ALL JS BEHAVIORAL ASSERTIONS PASSED") {
 		t.Fatalf("unexpected node output:\n%s", string(out))
+	}
+}
+
+func TestUIOperationGuideStructureAndAssets(t *testing.T) {
+	htmlDoc, markup, script := extractUIParts(t)
+
+	// Verify embedded overlay markup, pure vector SVG even-odd scrim, unified bubble card, and entry points.
+	for _, needle := range []string{
+		`id="guide-topbar-btn"`,
+		`onclick="openOperationGuideForCurrentTab()"`,
+		`id="velabox-guide-overlay" role="dialog" aria-modal="true"`,
+		`id="vg-scrim-svg"`,
+		`id="vg-scrim-path" fill-rule="evenodd"`,
+		`id="vg-rings-group"`,
+		`id="vg-card"`,
+		`id="vg-bubble-svg"`,
+		`id="vg-bubble-path"`,
+		`id="vg-icon-badge"`,
+		`id="vg-title"`,
+		`id="vg-counter"`,
+		`id="vg-skip-btn"`,
+		`id="vg-body"`,
+		`id="vg-tip"`,
+		`id="vg-dots"`,
+		`id="vg-prev-btn"`,
+		`id="vg-next-btn"`,
+		`--vg-scrim-fill:`,
+		`--vg-card-bg:`,
+		`.vg-spotlight-ring`,
+		`prefers-reduced-motion: reduce`,
+	} {
+		if !strings.Contains(htmlDoc, needle) {
+			t.Errorf("expected walkthrough marker %q in embedded index.html", needle)
+		}
+	}
+
+	// Verify per-page circular '?' help icon buttons exist across all 9 pages.
+	helpBtnCount := strings.Count(markup, `class="vg-help-btn"`)
+	if helpBtnCount < 9 {
+		t.Errorf("expected at least 9 per-page .vg-help-btn buttons, got %d", helpBtnCount)
+	}
+
+	// Verify every spotlight target referenced in OPERATION_GUIDE_STEPS exists as data-guide-target="..." in HTML markup.
+	stepsStart := strings.Index(script, "const OPERATION_GUIDE_STEPS = [")
+	if stepsStart < 0 {
+		t.Fatal("missing OPERATION_GUIDE_STEPS in script")
+	}
+	stepsEnd := strings.Index(script[stepsStart:], "\n    ];")
+	if stepsEnd < 0 {
+		t.Fatal("unterminated OPERATION_GUIDE_STEPS array in script")
+	}
+	stepsBlock := script[stepsStart : stepsStart+stepsEnd]
+
+	targetIDRe := regexp.MustCompile(`\{\s*id:\s*'([a-z0-9_.-]+)'\s*,\s*padding:`)
+	targetMatches := targetIDRe.FindAllStringSubmatch(stepsBlock, -1)
+	if len(targetMatches) < 12 {
+		t.Fatalf("expected at least 12 guide target specs in OPERATION_GUIDE_STEPS, got %d", len(targetMatches))
+	}
+	for _, m := range targetMatches {
+		targetAttr := `data-guide-target="` + m[1] + `"`
+		if !strings.Contains(markup, targetAttr) {
+			t.Errorf("guide target %q referenced in OPERATION_GUIDE_STEPS is missing %s in HTML markup", m[1], targetAttr)
+		}
+	}
+
+	// Verify persistence key and offline zero-CDN discipline.
+	if !strings.Contains(script, `const GUIDE_DISMISSED_KEY = 'velabox_guide_dismissed';`) {
+		t.Error("expected GUIDE_DISMISSED_KEY = 'velabox_guide_dismissed'")
+	}
+	extCDNRe := regexp.MustCompile(`(?i)<(?:script[^>]+src|link[^>]+href)="https?://`)
+	if extCDNRe.MatchString(markup) {
+		t.Error("embedded index.html must remain 100% offline with zero external CDN script/link tags")
 	}
 }
 
