@@ -1951,3 +1951,121 @@ func TestStoreCloseWALCheckpoint(t *testing.T) {
 		t.Fatalf("expected 20 items persisted after WAL checkpoint close, total=%d err=%v", total, err)
 	}
 }
+
+func TestRecentlyAddedAndNextUpPrioritizeNewlyImportedSeriesEpisodes(t *testing.T) {
+	st := openTestMediaStore(t)
+
+	if err := st.UpsertMediaLibrary(&model.MediaLibrary{ID: "lib-tv", Name: "剧集", MediaType: "tv", Enabled: true}); err != nil {
+		t.Fatalf("UpsertMediaLibrary tv: %v", err)
+	}
+	if err := st.UpsertMediaLibrary(&model.MediaLibrary{ID: "lib-mov", Name: "电影", MediaType: "movie", Enabled: true}); err != nil {
+		t.Fatalf("UpsertMediaLibrary mov: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tOldSeries := now.Add(-180 * 24 * time.Hour)
+	tMidMovie := now.Add(-10 * 24 * time.Hour)
+	tWatchOld := now.Add(-5 * 24 * time.Hour)
+	tWatchRecent := now.Add(-3 * 24 * time.Hour)
+	tNewEp := now.Add(-2 * time.Hour)
+	tNewReplacedMtime := now.Add(-1 * time.Hour)
+	tDeletedEp := now.Add(-30 * time.Minute)
+
+	items := []model.MediaItem{
+		// Movie imported 10 days ago.
+		{ID: "mov-mid", LibraryID: "lib-mov", ItemType: "movie", Title: "中等新电影", Rating: 8.0, AddedAt: tMidMovie},
+
+		// Ongoing series created 6 months ago, but got a brand-new S02E01 2 hours ago!
+		{ID: "ser-linglong", LibraryID: "lib-tv", ItemType: "series", Title: "灵笼", Rating: 8.8, AddedAt: tOldSeries},
+		{ID: "ser-linglong_s01", LibraryID: "lib-tv", ParentID: "ser-linglong", SeriesID: "ser-linglong", ItemType: "season", Title: "第 1 季", SeasonNumber: 1, AddedAt: tOldSeries},
+		{ID: "ser-linglong_s02", LibraryID: "lib-tv", ParentID: "ser-linglong", SeriesID: "ser-linglong", ItemType: "season", Title: "第 2 季", SeasonNumber: 2, AddedAt: tOldSeries},
+		{ID: "ep-ll-s1e1", LibraryID: "lib-tv", ParentID: "ser-linglong_s01", SeriesID: "ser-linglong", ItemType: "episode", Title: "S1E1", SeasonNumber: 1, EpisodeNumber: 1, AddedAt: tOldSeries},
+		{ID: "ep-ll-s2e1", LibraryID: "lib-tv", ParentID: "ser-linglong_s02", SeriesID: "ser-linglong", ItemType: "episode", Title: "S2E1", SeasonNumber: 2, EpisodeNumber: 1, AddedAt: tNewEp},
+
+		// Ongoing series whose episode file was replaced/re-imported 1 hour ago (newer file mtime than ep.added_at).
+		{ID: "ser-xianni", LibraryID: "lib-tv", ItemType: "series", Title: "仙逆", Rating: 9.0, AddedAt: tOldSeries},
+		{ID: "ser-xianni_s01", LibraryID: "lib-tv", ParentID: "ser-xianni", SeriesID: "ser-xianni", ItemType: "season", Title: "第 1 季", SeasonNumber: 1, AddedAt: tOldSeries},
+		{ID: "ep-xn-s1e158", LibraryID: "lib-tv", ParentID: "ser-xianni_s01", SeriesID: "ser-xianni", ItemType: "episode", Title: "S1E158", SeasonNumber: 1, EpisodeNumber: 158, AddedAt: tOldSeries},
+
+		// Old series watched more recently (3 days ago), with an old unwatched S01E02 (6 months ago).
+		{ID: "ser-other", LibraryID: "lib-tv", ItemType: "series", Title: "旧番剧", Rating: 8.2, AddedAt: tOldSeries},
+		{ID: "ep-ot-s1e1", LibraryID: "lib-tv", ParentID: "ser-other", SeriesID: "ser-other", ItemType: "episode", Title: "S1E1", SeasonNumber: 1, EpisodeNumber: 1, AddedAt: tOldSeries},
+		{ID: "ep-ot-s1e2", LibraryID: "lib-tv", ParentID: "ser-other", SeriesID: "ser-other", ItemType: "episode", Title: "S1E2", SeasonNumber: 1, EpisodeNumber: 2, AddedAt: tOldSeries},
+
+		// Series whose newest episode is soft-missing (missing=1) should NOT jump to the top.
+		{ID: "ser-ghost", LibraryID: "lib-tv", ItemType: "series", Title: "已删集剧集", Rating: 7.5, AddedAt: tOldSeries},
+		{ID: "ep-gh-s1e1", LibraryID: "lib-tv", ParentID: "ser-ghost", SeriesID: "ser-ghost", ItemType: "episode", Title: "S1E1", SeasonNumber: 1, EpisodeNumber: 1, AddedAt: tOldSeries},
+		{ID: "ep-gh-s1e2", LibraryID: "lib-tv", ParentID: "ser-ghost", SeriesID: "ser-ghost", ItemType: "episode", Title: "S1E2", SeasonNumber: 1, EpisodeNumber: 2, AddedAt: tDeletedEp},
+	}
+	if err := st.UpsertMediaItemsBatch(items); err != nil {
+		t.Fatalf("UpsertMediaItemsBatch: %v", err)
+	}
+
+	files := []model.MediaFile{
+		{ID: "f-mov", ItemID: "mov-mid", Path: "/m/mid.mkv", Size: 1000, Mtime: tMidMovie.Unix()},
+		{ID: "f-ll-1", ItemID: "ep-ll-s1e1", Path: "/t/ll/s1e1.mkv", Size: 1000, Mtime: tOldSeries.Unix()},
+		{ID: "f-ll-2", ItemID: "ep-ll-s2e1", Path: "/t/ll/s2e1.mkv", Size: 1000, Mtime: tNewEp.Unix()},
+		{ID: "f-xn-1", ItemID: "ep-xn-s1e158", Path: "/t/xn/s1e158.mkv", Size: 1000, Mtime: tNewReplacedMtime.Unix()},
+		{ID: "f-ot-1", ItemID: "ep-ot-s1e1", Path: "/t/ot/s1e1.mkv", Size: 1000, Mtime: tOldSeries.Unix()},
+		{ID: "f-ot-2", ItemID: "ep-ot-s1e2", Path: "/t/ot/s1e2.mkv", Size: 1000, Mtime: tOldSeries.Unix()},
+		{ID: "f-gh-1", ItemID: "ep-gh-s1e1", Path: "/t/gh/s1e1.mkv", Size: 1000, Mtime: tOldSeries.Unix()},
+		{ID: "f-gh-2", ItemID: "ep-gh-s1e2", Path: "/t/gh/s1e2.mkv", Size: 1000, Mtime: tDeletedEp.Unix(), Missing: true},
+	}
+	for i := range files {
+		if err := st.UpsertMediaFile(&files[i]); err != nil {
+			t.Fatalf("UpsertMediaFile %s: %v", files[i].ID, err)
+		}
+	}
+
+	// 1. Even BEFORE SyncMediaLatestAddedAt, ListRecentlyAdded & QueryMediaItems(added_desc) must roll up visible episode added_at!
+	recentBefore, err := st.ListRecentlyAdded("default", 10)
+	if err != nil {
+		t.Fatalf("ListRecentlyAdded before sync: %v", err)
+	}
+	if len(recentBefore) < 2 || recentBefore[0].ID != "ser-linglong" {
+		t.Fatalf("expected ser-linglong first via live episode rollup (ignoring missing ep-gh-s1e2), got %+v", recentBefore)
+	}
+	if !recentBefore[0].AddedAt.Equal(tNewEp) {
+		t.Fatalf("expected effective AddedAt=%v on ser-linglong, got %v", tNewEp, recentBefore[0].AddedAt)
+	}
+
+	qItems, _, err := st.QueryMediaItems(MediaItemQuery{Sort: "added_desc", ProfileID: "default", Limit: 10})
+	if err != nil || len(qItems) == 0 || qItems[0].ID != "ser-linglong" {
+		t.Fatalf("QueryMediaItems(added_desc) expected ser-linglong first, got %+v err=%v", qItems, err)
+	}
+
+	// 2. SyncMediaLatestAddedAt propagates newer file mtime (f-xn-1) to episode -> season -> series,
+	//    and rolls ep-ll-s2e1 up onto ser-linglong & ser-linglong_s02 without touching missing f-gh-2.
+	updated, err := st.SyncMediaLatestAddedAt()
+	if err != nil || updated == 0 {
+		t.Fatalf("SyncMediaLatestAddedAt: updated=%d err=%v", updated, err)
+	}
+	recentAfter, err := st.ListRecentlyAdded("default", 10)
+	if err != nil || len(recentAfter) < 3 {
+		t.Fatalf("ListRecentlyAdded after sync: got=%+v err=%v", recentAfter, err)
+	}
+	if recentAfter[0].ID != "ser-xianni" || recentAfter[1].ID != "ser-linglong" || recentAfter[2].ID != "mov-mid" {
+		t.Fatalf("expected order [ser-xianni, ser-linglong, mov-mid], got [%s, %s, %s]",
+			recentAfter[0].ID, recentAfter[1].ID, recentAfter[2].ID)
+	}
+
+	// Idempotent second call performs 0 writes.
+	if updated2, err := st.SyncMediaLatestAddedAt(); err != nil || updated2 != 0 {
+		t.Fatalf("expected second SyncMediaLatestAddedAt to be no-op, got updated=%d err=%v", updated2, err)
+	}
+
+	// 3. ListNextUp prioritizes newly imported ep-ll-s2e1 (added 2h ago) ahead of ep-ot-s1e2 (watched 3d ago, added 6m ago).
+	if err := st.UpsertMediaWatchStatesBatch([]model.MediaWatchState{
+		{ProfileID: "default", ItemID: "ep-ll-s1e1", Watched: true, PlayCount: 1, LastWatchedAt: &tWatchOld},
+		{ProfileID: "default", ItemID: "ep-ot-s1e1", Watched: true, PlayCount: 1, LastWatchedAt: &tWatchRecent},
+	}); err != nil {
+		t.Fatalf("UpsertMediaWatchStatesBatch: %v", err)
+	}
+	nextUp, err := st.ListNextUp("default", 10)
+	if err != nil || len(nextUp) != 2 {
+		t.Fatalf("ListNextUp: got=%+v err=%v", nextUp, err)
+	}
+	if nextUp[0].ID != "ep-ll-s2e1" || nextUp[1].ID != "ep-ot-s1e2" {
+		t.Fatalf("expected newly imported ep-ll-s2e1 first in NextUp, got [%s, %s]", nextUp[0].ID, nextUp[1].ID)
+	}
+}

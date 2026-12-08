@@ -388,7 +388,7 @@ func (s *Service) IndexOrganizedFile(ctx context.Context, rec model.OrganizeReco
 	}
 
 	idHint := s.buildIdentityFromOrganize(cleanPath, libRoot, lib.MediaType, rec, analysis)
-	leafItem, hydrateTargetID, _, err := s.upsertScannedFile(lib, libRoot, cleanPath, fi, probeRes, idHint, nil)
+	leafItem, hydrateTargetID, _, err := s.upsertScannedFile(lib, libRoot, cleanPath, fi, probeRes, idHint, nil, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -1015,7 +1015,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 				}
 
 				idHint := s.parseLibraryFileIdentityWithCache(cleanPath, root, lib.MediaType, caches)
-				_, _, createdNewItem, uErr := s.upsertScannedFile(lib, root, cleanPath, fi, probeRes, idHint, caches)
+				_, _, createdNewItem, uErr := s.upsertScannedFile(lib, root, cleanPath, fi, probeRes, idHint, caches, time.Time{})
 				if uErr != nil {
 					recordErr(uErr)
 					return nil
@@ -1074,6 +1074,9 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 	}
 
 	if ctx.Err() == nil && (mutatedCount > 0 || force) {
+		if _, sErr := s.store.SyncMediaLatestAddedAt(); sErr != nil {
+			recordErr(sErr)
+		}
 		if err := s.store.SyncTMDBCollections(); err != nil {
 			recordErr(err)
 		}
@@ -1499,6 +1502,24 @@ func (s *Service) parseLibraryFileIdentityWithCache(cleanPath, libRoot, libType 
 	return id
 }
 
+func effectiveScannedAddedAt(fi os.FileInfo, importNow time.Time) time.Time {
+	now := time.Now().UTC()
+	var t time.Time
+	if fi != nil {
+		t = fi.ModTime().UTC()
+	}
+	if t.IsZero() || t.After(now.Add(5*time.Minute)) {
+		t = now
+	}
+	if !importNow.IsZero() {
+		imp := importNow.UTC()
+		if imp.After(t) {
+			t = imp
+		}
+	}
+	return t
+}
+
 func (s *Service) upsertScannedFile(
 	lib model.MediaLibrary,
 	libRoot string,
@@ -1507,10 +1528,12 @@ func (s *Service) upsertScannedFile(
 	probe *ProbeResult,
 	id scannedIdentity,
 	caches *scanCaches,
+	importNow time.Time,
 ) (leafItem *model.MediaItem, hydrateTargetID string, createdNewItem bool, err error) {
+	addedAt := effectiveScannedAddedAt(fi, importNow)
 	switch id.itemType {
 	case "episode":
-		epItem, serItem, isNew, epErr := s.ensureSeriesSeasonEpisode(lib, libRoot, cleanPath, fi, id, caches)
+		epItem, serItem, isNew, epErr := s.ensureSeriesSeasonEpisode(lib, libRoot, cleanPath, addedAt, id, caches)
 		if epErr != nil {
 			return nil, "", false, epErr
 		}
@@ -1520,14 +1543,14 @@ func (s *Service) upsertScannedFile(
 		}
 		createdNewItem = isNew
 	case "video":
-		vidItem, isNew, vidErr := s.ensureVideoItem(lib, cleanPath, fi, id)
+		vidItem, isNew, vidErr := s.ensureVideoItem(lib, cleanPath, addedAt, id)
 		if vidErr != nil {
 			return nil, "", false, vidErr
 		}
 		leafItem = vidItem
 		createdNewItem = isNew
 	default:
-		movItem, isNew, movErr := s.ensureMovieItem(lib, libRoot, cleanPath, fi, id)
+		movItem, isNew, movErr := s.ensureMovieItem(lib, libRoot, cleanPath, addedAt, id)
 		if movErr != nil {
 			return nil, "", false, movErr
 		}
@@ -1542,7 +1565,7 @@ func (s *Service) upsertScannedFile(
 	return leafItem, hydrateTargetID, createdNewItem, nil
 }
 
-func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath string, fi os.FileInfo, id scannedIdentity) (*model.MediaItem, bool, error) {
+func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath string, addedAt time.Time, id scannedIdentity) (*model.MediaItem, bool, error) {
 	fileDir := filepath.Dir(cleanPath)
 
 	var existing *model.MediaItem
@@ -1571,6 +1594,9 @@ func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath str
 	var item model.MediaItem
 	if existing != nil {
 		item = *existing
+		if addedAt.After(item.AddedAt) {
+			item.AddedAt = addedAt
+		}
 	} else {
 		itemID := ""
 		if id.tmdbID != "" {
@@ -1583,7 +1609,7 @@ func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath str
 			LibraryID: lib.ID,
 			ItemType:  "movie",
 			Title:     id.title,
-			AddedAt:   fi.ModTime().UTC(),
+			AddedAt:   addedAt,
 		}
 	}
 
@@ -1624,7 +1650,7 @@ func (s *Service) ensureMovieItem(lib model.MediaLibrary, libRoot, cleanPath str
 	return &item, createdNew, nil
 }
 
-func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi os.FileInfo, id scannedIdentity) (*model.MediaItem, bool, error) {
+func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, addedAt time.Time, id scannedIdentity) (*model.MediaItem, bool, error) {
 	fileDir := filepath.Dir(cleanPath)
 	fileName := filepath.Base(cleanPath)
 	fileStem := strings.TrimSuffix(fileName, filepath.Ext(fileName))
@@ -1649,6 +1675,9 @@ func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi o
 	var item model.MediaItem
 	if existing != nil {
 		item = *existing
+		if addedAt.After(item.AddedAt) {
+			item.AddedAt = addedAt
+		}
 	} else {
 		title := firstNonEmpty(strings.TrimSpace(id.title), fileStem)
 		item = model.MediaItem{
@@ -1658,7 +1687,7 @@ func (s *Service) ensureVideoItem(lib model.MediaLibrary, cleanPath string, fi o
 			Title:     title,
 			Year:      id.year,
 			DirPath:   fileDir,
-			AddedAt:   fi.ModTime().UTC(),
+			AddedAt:   addedAt,
 		}
 	}
 
@@ -1686,7 +1715,7 @@ func (s *Service) ensureSeriesSeasonEpisode(
 	lib model.MediaLibrary,
 	libRoot string,
 	cleanPath string,
-	fi os.FileInfo,
+	addedAt time.Time,
 	id scannedIdentity,
 	caches *scanCaches,
 ) (*model.MediaItem, *model.MediaItem, bool, error) {
@@ -1746,6 +1775,9 @@ func (s *Service) ensureSeriesSeasonEpisode(
 
 		if existingSer != nil {
 			series = *existingSer
+			if addedAt.After(series.AddedAt) {
+				series.AddedAt = addedAt
+			}
 		} else {
 			serID := ""
 			if id.tmdbID != "" {
@@ -1760,7 +1792,7 @@ func (s *Service) ensureSeriesSeasonEpisode(
 				Title:     id.title,
 				Year:      id.year,
 				DirPath:   id.seriesDir,
-				AddedAt:   fi.ModTime().UTC(),
+				AddedAt:   addedAt,
 			}
 		}
 		series.LibraryID = lib.ID
@@ -1805,6 +1837,20 @@ func (s *Service) ensureSeriesSeasonEpisode(
 				caches.ensuredSer[lib.ID+"|tmdb:"+series.TMDBID] = &serCopy
 			}
 		}
+	} else if addedAt.After(series.AddedAt) {
+		series.AddedAt = addedAt
+		if err := s.store.BumpMediaItemAddedAt(series.ID, addedAt); err != nil {
+			return nil, nil, false, err
+		}
+		if caches != nil {
+			serCopy := series
+			for _, ck := range serCacheKeys {
+				caches.ensuredSer[ck] = &serCopy
+			}
+			if series.TMDBID != "" {
+				caches.ensuredSer[lib.ID+"|tmdb:"+series.TMDBID] = &serCopy
+			}
+		}
 	}
 
 	// 2. Upsert Season (reusing per-scan cache so multi-episode seasons only upsert season ONCE).
@@ -1822,6 +1868,9 @@ func (s *Service) ensureSeriesSeasonEpisode(
 	if !seasonCached {
 		if existingSeason, err := s.store.GetMediaItem(seasonID, "default"); err == nil && existingSeason != nil {
 			season = *existingSeason
+			if addedAt.After(season.AddedAt) {
+				season.AddedAt = addedAt
+			}
 		} else {
 			seasonTitle := fmt.Sprintf("第 %d 季", id.seasonNumber)
 			if id.seasonNumber == 0 {
@@ -1837,7 +1886,7 @@ func (s *Service) ensureSeriesSeasonEpisode(
 				SeasonNumber: id.seasonNumber,
 				Year:         series.Year,
 				DirPath:      id.seasonDir,
-				AddedAt:      fi.ModTime().UTC(),
+				AddedAt:      addedAt,
 			}
 		}
 		season.LibraryID = lib.ID
@@ -1862,6 +1911,15 @@ func (s *Service) ensureSeriesSeasonEpisode(
 			seasCopy := season
 			caches.ensuredSeas[seasonID] = &seasCopy
 		}
+	} else if addedAt.After(season.AddedAt) {
+		season.AddedAt = addedAt
+		if err := s.store.BumpMediaItemAddedAt(season.ID, addedAt); err != nil {
+			return nil, nil, false, err
+		}
+		if caches != nil {
+			seasCopy := season
+			caches.ensuredSeas[seasonID] = &seasCopy
+		}
 	}
 
 	// 3. Upsert Episode
@@ -1874,6 +1932,9 @@ func (s *Service) ensureSeriesSeasonEpisode(
 	var ep model.MediaItem
 	if existingEp != nil {
 		ep = *existingEp
+		if addedAt.After(ep.AddedAt) {
+			ep.AddedAt = addedAt
+		}
 	} else {
 		epTitle := id.episodeTitle
 		if epTitle == "" {
@@ -1890,7 +1951,7 @@ func (s *Service) ensureSeriesSeasonEpisode(
 			EpisodeNumber: id.episodeNumber,
 			Year:          series.Year,
 			DirPath:       filepath.Dir(cleanPath),
-			AddedAt:       fi.ModTime().UTC(),
+			AddedAt:       addedAt,
 		}
 	}
 	ep.LibraryID = lib.ID

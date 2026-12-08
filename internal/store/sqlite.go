@@ -615,6 +615,9 @@ func (s *Store) migrate() error {
 	if err := s.ensureMediaFTSRowidsSynced(); err != nil {
 		return fmt.Errorf("migrate media_fts rowid sync: %w", err)
 	}
+	if _, err := s.SyncMediaLatestAddedAt(); err != nil {
+		return fmt.Errorf("migrate media latest added_at sync: %w", err)
+	}
 	return nil
 }
 

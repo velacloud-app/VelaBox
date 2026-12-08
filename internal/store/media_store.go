@@ -524,6 +524,179 @@ func upsertMediaFTSTx(tx *sql.Tx, rowID int64, itemID, title, origTitle string, 
 	return err
 }
 
+// BumpMediaItemAddedAt advances an existing media item's added_at timestamp when addedAt is newer
+// than the stored value, without rewriting FTS rows or regressing existing timestamps.
+func (s *Store) BumpMediaItemAddedAt(id string, addedAt time.Time) error {
+	id = strings.TrimSpace(id)
+	if id == "" || addedAt.IsZero() {
+		return nil
+	}
+	target := addedAt.UTC()
+	reader := s.readDB
+	if reader == nil {
+		reader = s.db
+	}
+	var current time.Time
+	if err := reader.QueryRow(`SELECT added_at FROM media_items WHERE id=?`, id).Scan(&current); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if !target.After(current.UTC()) {
+		return nil
+	}
+	now := time.Now().UTC()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE media_items SET added_at=?, updated_at=? WHERE id=?`, target, now, id); err != nil {
+		return err
+	}
+	return s.commitMediaTx(tx)
+}
+
+// SyncMediaLatestAddedAt reconciles added_at timestamps upward from active local files to leaf
+// items (movie, video, episode) and from visible child episodes to parent seasons and series.
+// This ensures ongoing series with newly imported episodes always surface first in Recently Added
+// and default added_desc views. Only rows whose stored added_at is strictly older are updated.
+func (s *Store) SyncMediaLatestAddedAt() (int, error) {
+	now := time.Now().UTC()
+	maxValidMtime := now.Add(5 * time.Minute).Unix()
+	updates := make(map[string]time.Time)
+	reader := s.readDB
+	if reader == nil {
+		reader = s.db
+	}
+
+	// 1. Advance leaf items whose newest active file mtime is newer than added_at.
+	leafRows, err := reader.Query(`SELECT i.id, i.added_at, MAX(mf.mtime)
+		FROM media_items i
+		JOIN media_files mf ON mf.item_id = i.id
+		WHERE i.item_type IN ('movie', 'video', 'episode')
+		  AND mf.missing = 0 AND mf.mtime > 0 AND mf.mtime <= ?
+		GROUP BY i.id`, maxValidMtime)
+	if err != nil {
+		return 0, err
+	}
+	for leafRows.Next() {
+		var id string
+		var addedAt time.Time
+		var maxMtime int64
+		if err := leafRows.Scan(&id, &addedAt, &maxMtime); err != nil {
+			leafRows.Close()
+			return 0, err
+		}
+		fileTime := time.Unix(maxMtime, 0).UTC()
+		if fileTime.After(addedAt.UTC()) {
+			updates[id] = fileTime
+		}
+	}
+	if err := leafRows.Err(); err != nil {
+		leafRows.Close()
+		return 0, err
+	}
+	leafRows.Close()
+
+	// 2. Aggregate latest visible episode added_at per season and series.
+	seasonMax := make(map[string]time.Time)
+	seriesMax := make(map[string]time.Time)
+	epRows, err := reader.Query(`SELECT e.id, e.parent_id, e.series_id, e.added_at
+		FROM media_items e
+		WHERE e.item_type = 'episode' AND ` + mediaLeafVisibleSQL("e"))
+	if err != nil {
+		return 0, err
+	}
+	for epRows.Next() {
+		var id, parentID, seriesID string
+		var addedAt time.Time
+		if err := epRows.Scan(&id, &parentID, &seriesID, &addedAt); err != nil {
+			epRows.Close()
+			return 0, err
+		}
+		eff := addedAt.UTC()
+		if u, ok := updates[id]; ok && u.After(eff) {
+			eff = u
+		}
+		if parentID != "" && eff.After(seasonMax[parentID]) {
+			seasonMax[parentID] = eff
+		}
+		if seriesID != "" && eff.After(seriesMax[seriesID]) {
+			seriesMax[seriesID] = eff
+		}
+	}
+	if err := epRows.Err(); err != nil {
+		epRows.Close()
+		return 0, err
+	}
+	epRows.Close()
+
+	// 3. Advance parent seasons and series whose stored added_at lags behind their newest visible episode.
+	if len(seasonMax) > 0 || len(seriesMax) > 0 {
+		parentRows, err := reader.Query(`SELECT id, item_type, added_at FROM media_items WHERE item_type IN ('season', 'series')`)
+		if err != nil {
+			return 0, err
+		}
+		for parentRows.Next() {
+			var id, itemType string
+			var addedAt time.Time
+			if err := parentRows.Scan(&id, &itemType, &addedAt); err != nil {
+				parentRows.Close()
+				return 0, err
+			}
+			var target time.Time
+			var ok bool
+			if itemType == "season" {
+				target, ok = seasonMax[id]
+			} else {
+				target, ok = seriesMax[id]
+			}
+			if ok && target.After(addedAt.UTC()) {
+				updates[id] = target
+			}
+		}
+		if err := parentRows.Err(); err != nil {
+			parentRows.Close()
+			return 0, err
+		}
+		parentRows.Close()
+	}
+
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	ids := make([]string, 0, len(updates))
+	for id := range updates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE media_items SET added_at=?, updated_at=? WHERE id=?`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	for _, id := range ids {
+		if _, err := stmt.Exec(updates[id], now, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := s.commitMediaTx(tx); err != nil {
+		return 0, err
+	}
+	return len(updates), nil
+}
+
 // UpsertMediaItemsBatch upserts multiple media items and updates media_fts in a single transaction using prepared statements.
 func (s *Store) UpsertMediaItemsBatch(items []model.MediaItem) error {
 	if len(items) == 0 {
@@ -1725,6 +1898,7 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 	sortKey := strings.ToLower(strings.TrimSpace(q.Sort))
 	ctePrefix := ""
 	selectJoins := joins
+	useSeriesLatestAdded := false
 	if sortKey == "size_desc" {
 		// Single-pass aggregate CTE avoids O(N^2) per-row correlated SUM(mf.size) subqueries.
 		ctePrefix = `WITH item_size_rollups AS (
@@ -1735,9 +1909,13 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 			GROUP BY root_id
 		) `
 		selectJoins += ` LEFT JOIN item_size_rollups sr ON sr.root_id = i.id`
+	} else if (sortKey == "" || sortKey == "added_desc") && (itemType == "" || itemType == "all" || itemType == "series") {
+		useSeriesLatestAdded = true
+		ctePrefix = `WITH ` + seriesLatestAddedCTESQL() + ` `
+		selectJoins += ` LEFT JOIN series_latest_added sla ON sla.series_id = i.id AND i.item_type = 'series'`
 	}
 
-	orderBy := buildMediaSortSQL(sortKey)
+	orderBy := buildMediaSortSQL(sortKey, useSeriesLatestAdded)
 	selectSQL := ctePrefix + `SELECT ` + mediaItemSelectCols + ` FROM media_items i` + selectJoins + whereClause + ` ORDER BY ` + orderBy + ` LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any(nil), args...), limit, offset)
 
@@ -1815,7 +1993,18 @@ func buildResolutionFilterSQL(res string) string {
 	}
 }
 
-func buildMediaSortSQL(sortBy string) string {
+const effectiveAddedAtExpr = `CASE WHEN i.item_type = 'series' AND sla.latest_ep_added_at IS NOT NULL AND sla.latest_ep_added_at > i.added_at THEN sla.latest_ep_added_at ELSE i.added_at END`
+
+func seriesLatestAddedCTESQL() string {
+	return `series_latest_added AS (
+		SELECT e.series_id AS series_id, MAX(e.added_at) AS latest_ep_added_at
+		FROM media_items e
+		WHERE e.item_type = 'episode' AND e.series_id != '' AND ` + mediaLeafVisibleSQL("e") + `
+		GROUP BY e.series_id
+	)`
+}
+
+func buildMediaSortSQL(sortBy string, useSeriesLatestAdded bool) string {
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
 	case "rating_desc":
 		return `i.rating DESC, i.added_at DESC, i.id ASC`
@@ -1826,6 +2015,9 @@ func buildMediaSortSQL(sortBy string) string {
 	case "size_desc":
 		return `COALESCE(sr.total_bytes, 0) DESC, i.added_at DESC, i.id ASC`
 	default: // added_desc
+		if useSeriesLatestAdded {
+			return effectiveAddedAtExpr + ` DESC, CASE WHEN i.item_type = 'series' THEN 0 WHEN i.item_type = 'movie' THEN 1 ELSE 2 END ASC, i.id ASC`
+		}
 		return `i.added_at DESC, i.id ASC`
 	}
 }
@@ -2261,12 +2453,13 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 
 	// 5. Series episode/season counts & file rollups.
 	type containerSummary struct {
-		episodeCount int
-		seasonCount  int
-		totalBytes   int64
-		runtimeMS    int64
-		resolution   string
-		hdrType      string
+		episodeCount  int
+		seasonCount   int
+		totalBytes    int64
+		runtimeMS     int64
+		resolution    string
+		hdrType       string
+		latestAddedAt time.Time
 	}
 	seriesSummaries := make(map[string]containerSummary, len(seriesIDs))
 	if len(seriesIDs) > 0 {
@@ -2275,7 +2468,7 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 			ph := placeholders(len(chunk))
 			args := stringSliceToAny(chunk)
 
-			rows, err := s.readDB.Query(`SELECT i.series_id, COUNT(1), COUNT(DISTINCT CASE WHEN i.season_number > 0 THEN i.season_number END)
+			rows, err := s.readDB.Query(`SELECT i.series_id, COUNT(1), COUNT(DISTINCT CASE WHEN i.season_number > 0 THEN i.season_number END), MAX(i.added_at)
 				FROM media_items i
 				WHERE i.item_type='episode' AND i.series_id IN (`+ph+`) AND `+mediaLeafVisibleSQL("i")+`
 				GROUP BY i.series_id`, args...)
@@ -2285,13 +2478,17 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 			for rows.Next() {
 				var serID string
 				var epCnt, seaCnt int
-				if err := rows.Scan(&serID, &epCnt, &seaCnt); err != nil {
+				var latestRaw any
+				if err := rows.Scan(&serID, &epCnt, &seaCnt, &latestRaw); err != nil {
 					_ = rows.Close()
 					return err
 				}
 				cs := seriesSummaries[serID]
 				cs.episodeCount = epCnt
 				cs.seasonCount = seaCnt
+				if lt, ok := parseSQLiteTime(latestRaw); ok {
+					cs.latestAddedAt = lt.UTC()
+				}
 				seriesSummaries[serID] = cs
 			}
 			if err := rows.Err(); err != nil {
@@ -2450,6 +2647,9 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 				it.RuntimeMS = cs.runtimeMS
 				it.Resolution = cs.resolution
 				it.HDRType = cs.hdrType
+				if cs.latestAddedAt.After(it.AddedAt) {
+					it.AddedAt = cs.latestAddedAt
+				}
 			}
 		case "season":
 			if cs, ok := seasonSummaries[it.ID]; ok {
@@ -3946,7 +4146,7 @@ func (s *Store) ListNextUp(profileID string, limit int) ([]model.MediaItem, erro
 		JOIN media_items i ON i.id = c.id
 		WHERE c.rn = 1
 		  AND c.position_ms = 0
-		ORDER BY c.last_at DESC, i.id ASC
+		ORDER BY CASE WHEN i.added_at > c.last_at THEN i.added_at ELSE c.last_at END DESC, c.last_at DESC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, profileID, profileID, limit)
 	if err != nil {
@@ -3958,16 +4158,19 @@ func (s *Store) ListNextUp(profileID string, limit int) ([]model.MediaItem, erro
 	return items, nil
 }
 
-// ListRecentlyAdded returns top-level movie, series, and video items ordered by added_at DESC.
+// ListRecentlyAdded returns top-level movie, series, and video items ordered by effective added_at DESC,
+// rolling up each series' latest visible episode added_at so newly imported episodes surface first.
 func (s *Store) ListRecentlyAdded(profileID string, limit int) ([]model.MediaItem, error) {
 	profileID = normalizeProfileID(profileID)
 	if limit <= 0 {
 		limit = 20
 	}
-	q := `SELECT ` + mediaItemSelectCols + `
+	q := `WITH ` + seriesLatestAddedCTESQL() + `
+		SELECT ` + mediaItemSelectCols + `
 		FROM media_items i
+		LEFT JOIN series_latest_added sla ON sla.series_id = i.id AND i.item_type = 'series'
 		WHERE i.item_type IN ('movie', 'series', 'video') AND ` + mediaItemVisibleSQL("i") + `
-		ORDER BY i.added_at DESC, i.id ASC
+		ORDER BY ` + effectiveAddedAtExpr + ` DESC, CASE WHEN i.item_type = 'series' THEN 0 WHEN i.item_type = 'movie' THEN 1 ELSE 2 END ASC, i.id ASC
 		LIMIT ?`
 	items, err := s.queryMediaItemsRaw(q, limit)
 	if err != nil {

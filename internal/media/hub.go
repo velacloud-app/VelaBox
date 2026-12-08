@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
+	mathrand "math/rand/v2"
 	"sort"
 	"strings"
 	"sync"
@@ -20,19 +23,26 @@ const (
 	smartColTopRated  = "smart:top_rated"
 	smartColUnwatched = "smart:unwatched"
 	smartColLargest   = "smart:largest"
+
+	hubHeroLimit        = 5
+	hubHeroPoolLimit    = 64
+	hubTopRatedLimit    = 16
+	hubTopRatedPoolSize = 64
 )
 
 type cachedMediaHub struct {
-	storeGen uint64
-	localGen uint64
-	hub      model.MediaHubResponse
+	storeGen     uint64
+	localGen     uint64
+	hub          model.MediaHubResponse
+	heroPool     []model.MediaItem
+	topRatedPool []model.MediaItem
 }
 
 type mediaHubFlight struct {
 	done     chan struct{}
 	storeGen uint64
 	localGen uint64
-	hub      *model.MediaHubResponse
+	entry    *cachedMediaHub
 	err      error
 }
 
@@ -151,8 +161,8 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 	storeGen := s.store.MediaWriteGen()
 	localGen := s.localHubGen.Load()
 
-	decorateLive := func(base model.MediaHubResponse) *model.MediaHubResponse {
-		out := cloneHubResponse(base)
+	decorateLive := func(entry cachedMediaHub) *model.MediaHubResponse {
+		out := cloneHubResponse(entry.hub)
 		enabled := false
 		if s.cfgMgr != nil {
 			enabled = s.cfgMgr.ReadOnly().Media.Enabled
@@ -160,22 +170,28 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 		out.Enabled = enabled
 		out.Capabilities = s.Capabilities()
 		out.ScanStatus = s.GetScanStatus()
+
+		rng, prevLeadID := s.nextHubRecommendationState(pid)
+		hero := selectDynamicHeroItems(entry.heroPool, out.RecentlyAdded, hubHeroLimit, prevLeadID, rng)
+		if len(hero) > 0 {
+			s.recordHubLeadHero(pid, hero[0].ID)
+		}
+		out.Hero = nonNilItems(hero)
+		out.TopRated = nonNilItems(selectDynamicTopRated(entry.topRatedPool, hubTopRatedLimit, rng))
 		return out
 	}
 
 	s.readCacheMu.RLock()
 	if entry, ok := s.hubCache[pid]; ok && entry.storeGen == storeGen && entry.localGen == localGen {
-		base := entry.hub
 		s.readCacheMu.RUnlock()
-		return decorateLive(base), nil
+		return decorateLive(entry), nil
 	}
 	s.readCacheMu.RUnlock()
 
 	s.readCacheMu.Lock()
 	if entry, ok := s.hubCache[pid]; ok && entry.storeGen == storeGen && entry.localGen == localGen {
-		base := entry.hub
 		s.readCacheMu.Unlock()
-		return decorateLive(base), nil
+		return decorateLive(entry), nil
 	}
 	if f := s.hubFlights[pid]; f != nil && f.storeGen == storeGen && f.localGen == localGen {
 		s.readCacheMu.Unlock()
@@ -184,7 +200,7 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 			if f.err != nil {
 				return nil, f.err
 			}
-			return decorateLive(*f.hub), nil
+			return decorateLive(*f.entry), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -201,19 +217,15 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 	s.readCacheMu.Unlock()
 
 	go func() {
-		hub, err := s.buildHubData(pid)
+		entry, err := s.buildHubData(pid, storeGen, localGen)
 		s.readCacheMu.Lock()
-		f.hub = hub
+		f.entry = entry
 		f.err = err
-		if err == nil && hub != nil && s.store.MediaWriteGen() == storeGen && s.localHubGen.Load() == localGen {
+		if err == nil && entry != nil && s.store.MediaWriteGen() == storeGen && s.localHubGen.Load() == localGen {
 			if s.hubCache == nil {
 				s.hubCache = make(map[string]cachedMediaHub)
 			}
-			s.hubCache[pid] = cachedMediaHub{
-				storeGen: storeGen,
-				localGen: localGen,
-				hub:      *hub,
-			}
+			s.hubCache[pid] = *entry
 		}
 		if s.hubFlights[pid] == f {
 			delete(s.hubFlights, pid)
@@ -227,13 +239,13 @@ func (s *Service) GetHub(ctx context.Context, profileID string) (*model.MediaHub
 		if f.err != nil {
 			return nil, f.err
 		}
-		return decorateLive(*f.hub), nil
+		return decorateLive(*f.entry), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 }
 
-func (s *Service) buildHubData(profileID string) (*model.MediaHubResponse, error) {
+func (s *Service) buildHubData(profileID string, storeGen, localGen uint64) (*cachedMediaHub, error) {
 	profile, err := s.resolveProfile(profileID)
 	if err != nil {
 		return nil, err
@@ -249,7 +261,7 @@ func (s *Service) buildHubData(profileID string) (*model.MediaHubResponse, error
 		nuErr            error
 		recentlyAdded    []model.MediaItem
 		raErr            error
-		topRated         []model.MediaItem
+		topRatedPool     []model.MediaItem
 		trErr            error
 		watchlist        []model.MediaItem
 		wlErr            error
@@ -276,7 +288,7 @@ func (s *Service) buildHubData(profileID string) (*model.MediaHubResponse, error
 	}()
 	go func() {
 		defer wg.Done()
-		topRated, trErr = s.store.ListTopRated(profile.ID, 16)
+		topRatedPool, trErr = s.store.ListTopRated(profile.ID, hubTopRatedPoolSize)
 	}()
 	go func() {
 		defer wg.Done()
@@ -297,22 +309,297 @@ func (s *Service) buildHubData(profileID string) (*model.MediaHubResponse, error
 	s.overlayPendingWatchStates(profile.ID, continueWatching)
 	s.overlayPendingWatchStates(profile.ID, nextUp)
 	s.overlayPendingWatchStates(profile.ID, recentlyAdded)
-	s.overlayPendingWatchStates(profile.ID, topRated)
+	s.overlayPendingWatchStates(profile.ID, topRatedPool)
 	s.overlayPendingWatchStates(profile.ID, watchlist)
 
-	hero := s.selectHeroItems(profile.ID, topRated, recentlyAdded, 5)
+	heroPool := s.buildHeroCandidatePool(profile.ID, topRatedPool, recentlyAdded, hubHeroPoolLimit)
 
-	return &model.MediaHubResponse{
-		Profile:          profile,
-		Stats:            stats,
-		Hero:             nonNilItems(hero),
-		ContinueWatching: nonNilItems(continueWatching),
-		NextUp:           nonNilItems(nextUp),
-		RecentlyAdded:    nonNilItems(recentlyAdded),
-		TopRated:         nonNilItems(topRated),
-		Watchlist:        nonNilItems(watchlist),
-		Collections:      nonNilCollections(collections),
+	baseTop := topRatedPool
+	if len(baseTop) > hubTopRatedLimit {
+		baseTop = baseTop[:hubTopRatedLimit]
+	}
+
+	return &cachedMediaHub{
+		storeGen:     storeGen,
+		localGen:     localGen,
+		heroPool:     heroPool,
+		topRatedPool: topRatedPool,
+		hub: model.MediaHubResponse{
+			Profile:          profile,
+			Stats:            stats,
+			Hero:             []model.MediaItem{},
+			ContinueWatching: nonNilItems(continueWatching),
+			NextUp:           nonNilItems(nextUp),
+			RecentlyAdded:    nonNilItems(recentlyAdded),
+			TopRated:         nonNilItems(baseTop),
+			Watchlist:        nonNilItems(watchlist),
+			Collections:      nonNilCollections(collections),
+		},
 	}, nil
+}
+
+func (s *Service) nextHubRecommendationState(profileID string) (*mathrand.Rand, string) {
+	s.hubRecMu.Lock()
+	s.hubRecNonce++
+	nonce := s.hubRecNonce
+	prevLeadID := ""
+	if s.hubLastHeroID != nil {
+		prevLeadID = s.hubLastHeroID[profileID]
+	}
+	s.hubRecMu.Unlock()
+
+	var buf [16]byte
+	_, _ = rand.Read(buf[:])
+	s1 := binary.LittleEndian.Uint64(buf[:8]) ^ uint64(time.Now().UnixNano())
+	s2 := binary.LittleEndian.Uint64(buf[8:]) ^ (nonce * 0x9e3779b97f4a7c15)
+	if s1 == 0 && s2 == 0 {
+		s1 = nonce + 1
+	}
+	return mathrand.New(mathrand.NewPCG(s1, s2)), prevLeadID
+}
+
+func (s *Service) recordHubLeadHero(profileID, itemID string) {
+	if itemID == "" {
+		return
+	}
+	s.hubRecMu.Lock()
+	if s.hubLastHeroID == nil {
+		s.hubLastHeroID = make(map[string]string)
+	}
+	s.hubLastHeroID[profileID] = itemID
+	s.hubRecMu.Unlock()
+}
+
+func (s *Service) buildHeroCandidatePool(profileID string, topRated, recentlyAdded []model.MediaItem, poolLimit int) []model.MediaItem {
+	if poolLimit <= 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(topRated)+len(recentlyAdded))
+	candidates := make([]model.MediaItem, 0, min(poolLimit, len(topRated)+len(recentlyAdded)))
+	addList := func(list []model.MediaItem) {
+		for _, it := range list {
+			if len(candidates) >= poolLimit {
+				return
+			}
+			if it.ItemType != "movie" && it.ItemType != "series" {
+				continue
+			}
+			if _, ok := seen[it.ID]; ok {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+			candidates = append(candidates, it)
+		}
+	}
+	addList(recentlyAdded)
+	addList(topRated)
+
+	if len(candidates) < 32 {
+		if extra, _, err := s.store.QueryMediaItems(store.MediaItemQuery{
+			Sort:      "added_desc",
+			ProfileID: profileID,
+			Limit:     poolLimit,
+			SkipCount: true,
+		}); err == nil && len(extra) > 0 {
+			s.overlayPendingWatchStates(profileID, extra)
+			addList(extra)
+		}
+	}
+	return candidates
+}
+
+// weightedSampleWithoutReplacement picks up to limit items from items using Efraimidis-Spirakis
+// weighted random keys (higher weight => higher probability of appearing earlier), without mutating items.
+func weightedSampleWithoutReplacement(items []model.MediaItem, limit int, weightFn func(model.MediaItem) float64, rng *mathrand.Rand) []model.MediaItem {
+	if len(items) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(items) == 1 {
+		return []model.MediaItem{items[0]}
+	}
+	type scored struct {
+		item model.MediaItem
+		key  float64
+	}
+	scoredList := make([]scored, len(items))
+	for i, it := range items {
+		w := weightFn(it)
+		if w <= 0.05 {
+			w = 0.05
+		}
+		u := rng.Float64()
+		if u < 1e-12 {
+			u = 1e-12
+		}
+		// ln(u)/w preserves exact Efraimidis-Spirakis ordering while avoiding Pow underflow.
+		scoredList[i] = scored{
+			item: it,
+			key:  math.Log(u) / w,
+		}
+	}
+	sort.SliceStable(scoredList, func(i, j int) bool {
+		if scoredList[i].key != scoredList[j].key {
+			return scoredList[i].key > scoredList[j].key
+		}
+		return scoredList[i].item.ID < scoredList[j].item.ID
+	})
+	if len(scoredList) > limit {
+		scoredList = scoredList[:limit]
+	}
+	out := make([]model.MediaItem, len(scoredList))
+	for i, sc := range scoredList {
+		out[i] = sc.item
+	}
+	return out
+}
+
+func selectDynamicHeroItems(pool, recentlyAdded []model.MediaItem, limit int, prevLeadID string, rng *mathrand.Rand) []model.MediaItem {
+	if limit <= 0 || len(pool) == 0 {
+		return []model.MediaItem{}
+	}
+	recentRank := make(map[string]int, len(recentlyAdded))
+	for idx, it := range recentlyAdded {
+		if _, exists := recentRank[it.ID]; !exists {
+			recentRank[it.ID] = idx
+		}
+	}
+
+	var tierBackdrop, tierPoster, tierOther []model.MediaItem
+	seen := make(map[string]struct{}, len(pool))
+	for _, it := range pool {
+		if it.ItemType != "movie" && it.ItemType != "series" {
+			continue
+		}
+		if _, dup := seen[it.ID]; dup {
+			continue
+		}
+		seen[it.ID] = struct{}{}
+		switch {
+		case strings.TrimSpace(it.BackdropPath) != "":
+			tierBackdrop = append(tierBackdrop, it)
+		case strings.TrimSpace(it.PosterPath) != "":
+			tierPoster = append(tierPoster, it)
+		default:
+			tierOther = append(tierOther, it)
+		}
+	}
+
+	heroWeight := func(it model.MediaItem) float64 {
+		w := 1.0
+		if it.Rating > 6.0 {
+			bonus := (it.Rating - 6.0) * 0.45
+			if bonus > 2.2 {
+				bonus = 2.2
+			}
+			w += bonus
+		}
+		if rank, ok := recentRank[it.ID]; ok {
+			switch {
+			case rank < 6:
+				if it.ItemType == "series" {
+					w += 2.8
+				} else {
+					w += 2.2
+				}
+			case rank < 12:
+				w += 1.2
+			default:
+				w += 0.5
+			}
+		}
+		if it.WatchState == nil || !it.WatchState.Watched {
+			w *= 1.35
+		}
+		return w
+	}
+
+	pickFromTier := func(tier []model.MediaItem, need int) []model.MediaItem {
+		if len(tier) == 0 || need <= 0 {
+			return nil
+		}
+		if len(tier) <= need {
+			return weightedSampleWithoutReplacement(tier, need, heroWeight, rng)
+		}
+		// Balance fresh recently-added items (up to 2 slots) with broader library discovery
+		// so newly imported series surface prominently while recommendations keep rotating.
+		var fresh, rest []model.MediaItem
+		for _, it := range tier {
+			if rank, ok := recentRank[it.ID]; ok && rank < 10 {
+				fresh = append(fresh, it)
+			} else {
+				rest = append(rest, it)
+			}
+		}
+		if len(fresh) == 0 || len(rest) == 0 {
+			return weightedSampleWithoutReplacement(tier, need, heroWeight, rng)
+		}
+		freshQuota := 2
+		if need < 3 {
+			freshQuota = 1
+		}
+		if freshQuota > len(fresh) {
+			freshQuota = len(fresh)
+		}
+		restQuota := need - freshQuota
+		if restQuota > len(rest) {
+			restQuota = len(rest)
+			freshQuota = min(len(fresh), need-restQuota)
+		}
+		picked := make([]model.MediaItem, 0, need)
+		picked = append(picked, weightedSampleWithoutReplacement(fresh, freshQuota, heroWeight, rng)...)
+		picked = append(picked, weightedSampleWithoutReplacement(rest, restQuota, heroWeight, rng)...)
+		// Re-order the chosen batch with weighted random keys so the lead slide rotates naturally.
+		return weightedSampleWithoutReplacement(picked, len(picked), heroWeight, rng)
+	}
+
+	chosen := make([]model.MediaItem, 0, limit)
+	topTierCount := 0
+	for _, tier := range [][]model.MediaItem{tierBackdrop, tierPoster, tierOther} {
+		if len(chosen) >= limit {
+			break
+		}
+		if len(tier) == 0 {
+			continue
+		}
+		if topTierCount == 0 {
+			topTierCount = len(tier)
+		}
+		chosen = append(chosen, pickFromTier(tier, limit-len(chosen))...)
+	}
+
+	// Avoid repeating the exact same Hero[0] back-to-back whenever the top artwork tier has >= 2 items.
+	if topTierCount > 1 && len(chosen) > 1 && prevLeadID != "" && chosen[0].ID == prevLeadID {
+		swapBound := min(len(chosen), topTierCount)
+		for k := 1; k < swapBound; k++ {
+			if chosen[k].ID != prevLeadID {
+				chosen[0], chosen[k] = chosen[k], chosen[0]
+				break
+			}
+		}
+	}
+
+	return chosen
+}
+
+func selectDynamicTopRated(pool []model.MediaItem, limit int, rng *mathrand.Rand) []model.MediaItem {
+	if limit <= 0 || len(pool) == 0 {
+		return []model.MediaItem{}
+	}
+	weightFn := func(it model.MediaItem) float64 {
+		w := 1.0
+		if it.Rating > 7.0 {
+			bonus := (it.Rating - 7.0) * 0.65
+			if bonus > 2.2 {
+				bonus = 2.2
+			}
+			w += bonus
+		}
+		if it.WatchState == nil || !it.WatchState.Watched {
+			w *= 1.3
+		}
+		return w
+	}
+	return weightedSampleWithoutReplacement(pool, min(limit, len(pool)), weightFn, rng)
 }
 
 func (s *Service) resolveProfile(profileID string) (model.MediaProfile, error) {
@@ -327,64 +614,6 @@ func (s *Service) resolveProfile(profileID string) (model.MediaProfile, error) {
 		}
 	}
 	return s.store.EnsureDefaultMediaProfile()
-}
-
-func (s *Service) selectHeroItems(profileID string, topRated, recentlyAdded []model.MediaItem, limit int) []model.MediaItem {
-	if limit <= 0 {
-		return []model.MediaItem{}
-	}
-	seen := make(map[string]struct{}, len(topRated)+len(recentlyAdded))
-	candidates := make([]model.MediaItem, 0, len(topRated)+len(recentlyAdded))
-	addList := func(list []model.MediaItem) {
-		for _, it := range list {
-			if it.ItemType != "movie" && it.ItemType != "series" {
-				continue
-			}
-			if _, ok := seen[it.ID]; ok {
-				continue
-			}
-			seen[it.ID] = struct{}{}
-			candidates = append(candidates, it)
-		}
-	}
-	addList(topRated)
-	addList(recentlyAdded)
-
-	if len(candidates) < limit {
-		if extra, _, err := s.store.QueryMediaItems(store.MediaItemQuery{
-			Sort:      "rating_desc",
-			ProfileID: profileID,
-			Limit:     20,
-			SkipCount: true,
-		}); err == nil {
-			addList(extra)
-		}
-	}
-
-	sort.SliceStable(candidates, func(i, j int) bool {
-		bi := strings.TrimSpace(candidates[i].BackdropPath) != ""
-		bj := strings.TrimSpace(candidates[j].BackdropPath) != ""
-		if bi != bj {
-			return bi
-		}
-		pi := strings.TrimSpace(candidates[i].PosterPath) != ""
-		pj := strings.TrimSpace(candidates[j].PosterPath) != ""
-		if pi != pj {
-			return pi
-		}
-		if candidates[i].Rating != candidates[j].Rating {
-			return candidates[i].Rating > candidates[j].Rating
-		}
-		if !candidates[i].AddedAt.Equal(candidates[j].AddedAt) {
-			return candidates[i].AddedAt.After(candidates[j].AddedAt)
-		}
-		return candidates[i].ID < candidates[j].ID
-	})
-
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
-	return candidates
 }
 
 // GetDetail returns full item details including files, subtitles, markers, watch state,

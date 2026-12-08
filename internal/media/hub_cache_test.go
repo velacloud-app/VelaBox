@@ -181,3 +181,155 @@ func TestArtworkManager_LocalStatCacheAvoidsHDDStatOnCachedThumbAndInvalidates(t
 		t.Fatalf("expected error after InvalidateLocalStatCache on deleted source file")
 	}
 }
+
+func TestMediaService_DynamicHubRecommendationsRotateAndPrioritizeNewSeries(t *testing.T) {
+	tmp := t.TempDir()
+	cfgMgr, err := config.NewManager(filepath.Join(tmp, "config.yaml"))
+	if err != nil {
+		t.Fatalf("config manager: %v", err)
+	}
+	st, err := store.Open(filepath.Join(tmp, "velabox.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	svc := NewService(cfgMgr, st, nil, nil)
+	defer func() { _ = svc.Close() }()
+
+	if err := st.UpsertMediaLibrary(&model.MediaLibrary{
+		ID:        "lib-mixed",
+		Name:      "主库",
+		MediaType: "mixed",
+		Paths:     []string{tmp},
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("upsert lib: %v", err)
+	}
+
+	// Seed 24 backdrop-bearing high-rated items (> Hero limit 5 & > TopRated limit 16)
+	// plus 2 items without backdrops to verify artwork tier priority.
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	items := make([]model.MediaItem, 0, 26)
+	for i := 0; i < 24; i++ {
+		itemType := "movie"
+		if i%2 == 0 {
+			itemType = "series"
+		}
+		items = append(items, model.MediaItem{
+			ID:           "bd-" + string(rune('a'+i)),
+			LibraryID:    "lib-mixed",
+			ItemType:     itemType,
+			Title:        "高分影片 " + string(rune('A'+i)),
+			Rating:       7.2 + float64(i%10)*0.25,
+			BackdropPath: "/backdrop.jpg",
+			PosterPath:   "/poster.jpg",
+			AddedAt:      base.Add(time.Duration(i) * time.Hour),
+		})
+	}
+	items = append(items,
+		model.MediaItem{ID: "no-art-1", LibraryID: "lib-mixed", ItemType: "movie", Title: "无图片1", Rating: 9.9, AddedAt: base.Add(48 * time.Hour)},
+		model.MediaItem{ID: "no-art-2", LibraryID: "lib-mixed", ItemType: "series", Title: "无图剧2", Rating: 9.8, AddedAt: base.Add(49 * time.Hour)},
+	)
+	if err := st.UpsertMediaItemsBatch(items); err != nil {
+		t.Fatalf("UpsertMediaItemsBatch: %v", err)
+	}
+
+	leadIDs := make(map[string]struct{})
+	topRatedSignatures := make(map[string]struct{})
+	var prevLead string
+	for round := 0; round < 10; round++ {
+		hub, err := svc.GetHub(context.Background(), "default")
+		if err != nil {
+			t.Fatalf("GetHub round %d: %v", round, err)
+		}
+		if len(hub.Hero) != hubHeroLimit {
+			t.Fatalf("round %d: expected %d Hero items, got %d", round, hubHeroLimit, len(hub.Hero))
+		}
+		for _, h := range hub.Hero {
+			if h.BackdropPath == "" {
+				t.Fatalf("round %d: backdrop-less item %q leaked into Hero when 24 backdrop items exist", round, h.ID)
+			}
+		}
+		if prevLead != "" && hub.Hero[0].ID == prevLead {
+			t.Fatalf("round %d: Hero[0] repeated previous lead %q back-to-back", round, prevLead)
+		}
+		prevLead = hub.Hero[0].ID
+		leadIDs[hub.Hero[0].ID] = struct{}{}
+
+		if len(hub.TopRated) != hubTopRatedLimit {
+			t.Fatalf("round %d: expected %d TopRated items, got %d", round, hubTopRatedLimit, len(hub.TopRated))
+		}
+		var sig bytes.Buffer
+		for _, tr := range hub.TopRated {
+			sig.WriteString(tr.ID)
+			sig.WriteByte(',')
+		}
+		topRatedSignatures[sig.String()] = struct{}{}
+	}
+	if len(leadIDs) < 3 {
+		t.Fatalf("expected diverse Hero lead rotation across 10 calls, only saw %d unique leads: %v", len(leadIDs), leadIDs)
+	}
+	if len(topRatedSignatures) < 3 {
+		t.Fatalf("expected dynamic TopRated rotation across 10 calls, only saw %d distinct orderings", len(topRatedSignatures))
+	}
+}
+
+func TestIndexOrganizedFile_OldHardlinkMtimeStillSurfacesSeriesFirst(t *testing.T) {
+	env := newTestMediaEnv(t, nil)
+	ctx := context.Background()
+
+	// Seed an older series (1 year old) and a newer movie (1 day old) via ScanAll.
+	oldTime := time.Now().UTC().Add(-365 * 24 * time.Hour)
+	midTime := time.Now().UTC().Add(-24 * time.Hour)
+
+	ep1Path := filepath.Join(env.tvDir, "灵笼 (2019)", "Season 1", "灵笼 - S01E01.mp4")
+	writeSyntheticMP4(t, ep1Path, 1920, 1080, 1800, 1024)
+	_ = os.Chtimes(ep1Path, oldTime, oldTime)
+
+	movPath := filepath.Join(env.movieDir, "新电影 (2025)", "新电影 (2025).mp4")
+	writeSyntheticMP4(t, movPath, 1920, 1080, 5400, 1024)
+	_ = os.Chtimes(movPath, midTime, midTime)
+
+	if _, err := env.svc.ScanAll(ctx, false); err != nil {
+		t.Fatalf("ScanAll: %v", err)
+	}
+	recent1, err := env.st.ListRecentlyAdded("default", 10)
+	if err != nil || len(recent1) != 2 || recent1[0].ItemType != "movie" {
+		t.Fatalf("before new ep expected movie first, got %+v err=%v", recent1, err)
+	}
+
+	// Now organize S02E01 into the existing series, even with an OLD file mtime (simulating hardlink of old torrent).
+	ep2Path := filepath.Join(env.tvDir, "灵笼 (2019)", "Season 2", "灵笼 - S02E01.mp4")
+	writeSyntheticMP4(t, ep2Path, 1920, 1080, 1900, 1024)
+	oldTorrentTime := time.Now().UTC().Add(-90 * 24 * time.Hour)
+	_ = os.Chtimes(ep2Path, oldTorrentTime, oldTorrentTime)
+
+	if err := env.svc.IndexOrganizedFile(ctx, model.OrganizeRecord{
+		SourcePath:   "/download/linglong_s02e01.mp4",
+		TargetPath:   ep2Path,
+		MediaType:    model.MediaTypeTV,
+		Title:        "灵笼",
+		Year:         "2019",
+		Season:       2,
+		Episode:      1,
+		TransferMode: "hardlink",
+	}, model.AIAnalysisResult{
+		IsMedia:   true,
+		MediaType: model.MediaTypeTV,
+		Title:     "灵笼",
+		Year:      "2019",
+		Season:    2,
+		Episode:   1,
+	}); err != nil {
+		t.Fatalf("IndexOrganizedFile: %v", err)
+	}
+
+	recent2, err := env.st.ListRecentlyAdded("default", 10)
+	if err != nil || len(recent2) != 2 {
+		t.Fatalf("ListRecentlyAdded after organize: %+v err=%v", recent2, err)
+	}
+	if recent2[0].ItemType != "series" || recent2[0].Title != "灵笼" {
+		t.Fatalf("expected newly imported episode's series 灵笼 to jump to RecentlyAdded[0], got %+v", recent2)
+	}
+}

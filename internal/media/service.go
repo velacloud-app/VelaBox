@@ -90,6 +90,10 @@ type Service struct {
 	librariesCache   cachedMediaLibraries
 	statsCache       map[string]cachedMediaStats
 
+	hubRecMu      sync.Mutex
+	hubRecNonce   uint64
+	hubLastHeroID map[string]string
+
 	scanMu                 sync.Mutex
 	scanStatus             model.MediaScanStatus
 	scanRunning            atomic.Bool
@@ -146,6 +150,7 @@ func NewService(cfgMgr *config.Manager, st *store.Store, tmdbClient *ai.TMDBClie
 		hubFlights:            make(map[string]*mediaHubFlight),
 		collectionsCache:      make(map[string]cachedMediaCollections),
 		statsCache:            make(map[string]cachedMediaStats),
+		hubLastHeroID:         make(map[string]string),
 		missingGraceWindow:     defaultMissingGraceWindow,
 		quickReconcileInterval: defaultQuickReconcileInterval,
 		watchDebounceQuiet:     defaultWatchDebounceQuiet,

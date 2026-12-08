@@ -3689,7 +3689,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.4</span>
+            <span id="version-badge">v1.5.5</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4337,6 +4337,7 @@
             <div class="vc-section" id="cinema-toprated-section">
               <div class="vc-section-head">
                 <h3 class="rp-h3">高分精选</h3>
+                <button type="button" class="rp-btn sm quiet" id="cinema-shuffle-rec-btn" onclick="shuffleCinemaRecommendations()" title="换一批首页推荐横幅与高分片单">↻ 换一批</button>
               </div>
               <div class="vc-poster-grid" id="cinema-toprated-grid">
                 <div class="rp-empty" style="grid-column:1/-1;"><strong>暂无评分数据</strong>运行「扫描并刮削」获取 TMDB 评分与海报</div>
@@ -4975,7 +4976,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.4</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.5</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5748,6 +5749,8 @@
       cinemaHub: null,
       cinemaHeroItems: [],
       cinemaHeroIdx: 0,
+      cinemaHeroTimer: null,
+      cinemaHeroPaused: false,
       cinemaLibraries: [],
       cinemaLibrariesLoadedAt: 0,
       cinemaActiveLib: '',
@@ -6513,6 +6516,7 @@
       if (tab !== 'ai') stopEmbyAuditPoll();
       if (tab !== 'config' && !state.updateApplying) stopUpdatePoll();
       if (tab !== 'logs') stopLogsPoll();
+      if (tab !== 'cinema') stopCinemaHeroAutoRotate();
       state.activeTab = tab;
       document.querySelectorAll('#side-links .rp-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
       document.querySelectorAll('#mobile-hubbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
@@ -6574,7 +6578,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.4';
+        const ver = h.version || 'v1.5.5';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -11521,7 +11525,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.4';
+      const curVer = snap.current_version || 'v1.5.5';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12537,9 +12541,12 @@
         if (el) el.style.display = p === sub ? 'flex' : 'none';
       });
       if (sub === 'home') loadCinemaHub();
-      else if (sub === 'library') { loadCinemaLibraries(); loadCinemaLibrary(false); }
-      else if (sub === 'collections') loadCinemaCollections();
-      else if (sub === 'connect') loadCinemaConnect();
+      else {
+        stopCinemaHeroAutoRotate();
+        if (sub === 'library') { loadCinemaLibraries(); loadCinemaLibrary(false); }
+        else if (sub === 'collections') loadCinemaCollections();
+        else if (sub === 'connect') loadCinemaConnect();
+      }
     }
 
     async function loadCinemaProfiles(forceRefresh = false) {
@@ -12625,15 +12632,30 @@
       } catch (e) { reportErr('删除档案失败', e); }
     }
 
-    async function loadCinemaHub() {
+    async function loadCinemaHub(shuffle = false) {
       const seq = nextReqSeq('cinemaHub');
       try {
-        const hub = (await api(`/api/v1/media/hub?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`)) || {};
+        const qs = `profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}${shuffle ? `&shuffle=1&_r=${Date.now()}` : ''}`;
+        const hub = (await api(`/api/v1/media/hub?${qs}`)) || {};
         if (!isLatestReq('cinemaHub', seq)) return;
         renderCinemaHub(hub);
       } catch (e) {
         if (!isLatestReq('cinemaHub', seq)) return;
         reportErr('加载媒体中心失败', e);
+      }
+    }
+
+    async function shuffleCinemaRecommendations() {
+      const key = 'cinema-shuffle-rec';
+      if (state.inFlightActions[key]) return;
+      state.inFlightActions[key] = true;
+      const btn = document.getElementById('cinema-shuffle-rec-btn');
+      if (btn) { btn.disabled = true; btn.textContent = '换片中...'; }
+      try {
+        await loadCinemaHub(true);
+      } finally {
+        delete state.inFlightActions[key];
+        if (btn) { btn.disabled = false; btn.textContent = '↻ 换一批'; }
       }
     }
 
@@ -12703,6 +12725,7 @@
 
       if (mediaDisabled) {
         state.cinemaHeroItems = [];
+        stopCinemaHeroAutoRotate();
         if (heroWrap) {
           heroWrap.innerHTML = `<div class="rp-card"><div class="rp-empty">
             <strong>VelaCinema 内置媒体中心已停用</strong>
@@ -12717,6 +12740,7 @@
       const isLibraryEmpty = totalItems === 0 && heroItems.length === 0 && cw.length === 0 && nu.length === 0 && recent.length === 0;
       if (isLibraryEmpty) {
         state.cinemaHeroItems = [];
+        stopCinemaHeroAutoRotate();
         if (heroWrap) {
           heroWrap.innerHTML = `<div class="rp-card"><div class="rp-empty">
             <strong>欢迎来到 VelaCinema 私人家庭影院</strong>
@@ -12734,8 +12758,9 @@
 
       // Hero Spotlight
       state.cinemaHeroItems = heroItems;
-      if (state.cinemaHeroIdx >= state.cinemaHeroItems.length) state.cinemaHeroIdx = 0;
+      state.cinemaHeroIdx = 0;
       renderCinemaHero();
+      scheduleCinemaHeroAutoRotate();
 
       // Continue Watching
       if (cwSec && cwRow) {
@@ -12805,7 +12830,7 @@
       const heroTitleHtml = logoUrl
         ? `<img class="vc-clearlogo" style="display:none;" src="${esc(logoUrl)}" alt="${esc(item.title)}" onload="handleCinemaLogoLoad(this)" onerror="handleCinemaLogoError(this)" /><div class="vc-hero-title" data-logo-fallback="1">${esc(item.title)}</div>`
         : `<div class="vc-hero-title">${esc(item.title)}</div>`;
-      wrap.innerHTML = `<div class="vc-hero">
+      wrap.innerHTML = `<div class="vc-hero" onmouseenter="pauseCinemaHeroAutoRotate(true)" onmouseleave="pauseCinemaHeroAutoRotate(false)">
         <img class="vc-hero-bg" src="${esc(bgUrl)}" alt="" onerror="this.style.display='none'" />
         <div class="vc-hero-scrim"></div>
         ${navHtml}
@@ -12824,9 +12849,40 @@
             <button class="rp-btn accent" onclick="openCinemaPlayer('${esc(item.id)}')">▶ 立即播放</button>
             <button class="rp-btn vc-hud-btn" onclick="openCinemaDetail('${esc(item.id)}')">查看详情</button>
             <button class="rp-btn vc-hud-btn" onclick="toggleCinemaHeroWatchlist()">${inWl ? '✓ 已在片单' : '+ 加入片单'}</button>
+            <button type="button" class="rp-btn vc-hud-btn" onclick="shuffleCinemaRecommendations()" title="换一批首页推荐影片">↻ 换一批</button>
           </div>
         </div>
       </div>`;
+    }
+
+    function stopCinemaHeroAutoRotate() {
+      if (state.cinemaHeroTimer) {
+        clearTimeout(state.cinemaHeroTimer);
+        state.cinemaHeroTimer = null;
+      }
+    }
+    function pauseCinemaHeroAutoRotate(paused) {
+      state.cinemaHeroPaused = !!paused;
+      if (!state.cinemaHeroPaused) {
+        scheduleCinemaHeroAutoRotate();
+      }
+    }
+    function scheduleCinemaHeroAutoRotate() {
+      stopCinemaHeroAutoRotate();
+      if (state.activeTab !== 'cinema' || state.cinemaSub !== 'home') return;
+      if (!Array.isArray(state.cinemaHeroItems) || state.cinemaHeroItems.length <= 1) return;
+      state.cinemaHeroTimer = setTimeout(() => {
+        state.cinemaHeroTimer = null;
+        if (state.activeTab !== 'cinema' || state.cinemaSub !== 'home') return;
+        if (!Array.isArray(state.cinemaHeroItems) || state.cinemaHeroItems.length <= 1) return;
+        const modalOpen = !!(document && document.body && document.body.classList && document.body.classList.contains('rp-scroll-lock'));
+        const hidden = !!(typeof document !== 'undefined' && document.hidden);
+        if (!state.cinemaHeroPaused && !state.playerActive && !modalOpen && !hidden) {
+          cinemaHeroStep(1);
+        } else {
+          scheduleCinemaHeroAutoRotate();
+        }
+      }, 7000);
     }
 
     function cinemaHeroStep(delta) {
@@ -12834,11 +12890,13 @@
       if (n <= 1) return;
       state.cinemaHeroIdx = (state.cinemaHeroIdx + delta + n) % n;
       renderCinemaHero();
+      scheduleCinemaHeroAutoRotate();
     }
     function cinemaHeroGo(idx) {
       if (idx >= 0 && idx < state.cinemaHeroItems.length) {
         state.cinemaHeroIdx = idx;
         renderCinemaHero();
+        scheduleCinemaHeroAutoRotate();
       }
     }
     async function toggleCinemaHeroWatchlist() {
@@ -13641,7 +13699,10 @@
         }
         const seasons = Array.isArray(d?.seasons) ? d.seasons : [];
         if (seasons.length > 0) {
-          const firstS = seasons.find(s => Number(s.season_number) > 0) || seasons[0];
+          const nextS = d?.next_episode && d.next_episode.season_number !== undefined && d.next_episode.season_number !== null
+            ? seasons.find(s => Number(s.season_number) === Number(d.next_episode.season_number))
+            : null;
+          const firstS = nextS || seasons.find(s => Number(s.season_number) > 0) || seasons[0];
           state.cinemaDetailSeason = (firstS.season_number === undefined || firstS.season_number === null) ? 1 : Number(firstS.season_number);
         } else {
           state.cinemaDetailSeason = 1;

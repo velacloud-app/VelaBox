@@ -3080,6 +3080,69 @@ const state = vm.runInContext('state', ctx);
   await ctx.toggleCinemaHeroWatchlist();
   assert.strictEqual(state.cinemaHeroItems[0].watch_state.in_watchlist, false, 'toggleCinemaHeroWatchlist does NOT optimistically flip on API error');
 
+  // 33b. Cinema Hero auto-rotation timer and shuffleCinemaRecommendations ("换一批").
+  resetLogs();
+  state.activeTab = 'cinema';
+  state.cinemaSub = 'home';
+  state.playerActive = false;
+  state.cinemaHeroPaused = false;
+  ctx.renderCinemaHub({
+    enabled: true,
+    stats: { movie_count: 2, series_count: 1, episode_count: 10, total_bytes: 1024 },
+    hero: [
+      { id: 'h-1', item_type: 'series', title: '灵笼', rating: 9.1, backdrop_path: '/b1.jpg' },
+      { id: 'h-2', item_type: 'series', title: '剑来', rating: 8.9, backdrop_path: '/b2.jpg' }
+    ],
+    continue_watching: [],
+    next_up: [],
+    recently_added: [{ id: 'h-1', item_type: 'series', title: '灵笼', rating: 9.1 }],
+    top_rated: [{ id: 'h-2', item_type: 'series', title: '剑来', rating: 8.9 }],
+    watchlist: [],
+    collections: []
+  });
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('灵笼'), 'Hero starts at index 0');
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('shuffleCinemaRecommendations()'), 'Hero exposes shuffle button');
+  assert(state.cinemaHeroTimer !== null && activeTimers.has(state.cinemaHeroTimer), 'Hero schedules 7s auto-rotation timer');
+  const heroTimerEntry = activeTimers.get(state.cinemaHeroTimer);
+  assert.strictEqual(heroTimerEntry.delay, 7000, 'Hero auto-rotation interval is 7000ms');
+  heroTimerEntry.fn();
+  assert.strictEqual(state.cinemaHeroIdx, 1, 'Auto-rotation timer advances Hero to next slide');
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('剑来'), 'Auto-rotation renders next Hero item');
+  ctx.pauseCinemaHeroAutoRotate(true);
+  const pausedEntry = activeTimers.get(state.cinemaHeroTimer);
+  pausedEntry.fn();
+  assert.strictEqual(state.cinemaHeroIdx, 1, 'Hover pause suppresses auto-rotation advance');
+  ctx.pauseCinemaHeroAutoRotate(false);
+
+  fetchHandler = async (url) => {
+    if (url.startsWith('/api/v1/media/hub?')) {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            enabled: true,
+            stats: { movie_count: 2, series_count: 1, episode_count: 10, total_bytes: 1024 },
+            hero: [
+              { id: 'h-3', item_type: 'movie', title: '星际穿越', rating: 9.3, backdrop_path: '/b3.jpg' },
+              { id: 'h-1', item_type: 'series', title: '灵笼', rating: 9.1, backdrop_path: '/b1.jpg' }
+            ],
+            continue_watching: [], next_up: [], recently_added: [],
+            top_rated: [{ id: 'h-3', item_type: 'movie', title: '星际穿越', rating: 9.3 }],
+            watchlist: [], collections: []
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+  await ctx.shuffleCinemaRecommendations();
+  assert(fetchCalls.some(c => c.url.includes('/api/v1/media/hub?') && c.url.includes('shuffle=1')), 'shuffleCinemaRecommendations requests shuffled hub');
+  assert.strictEqual(state.cinemaHeroIdx, 0, 'shuffleCinemaRecommendations resets Hero index to 0');
+  assert(elements['cinema-hero-wrap'].innerHTML.includes('星际穿越'), 'shuffleCinemaRecommendations renders new lead Hero');
+  ctx.switchTab('dashboard');
+  assert.strictEqual(state.cinemaHeroTimer, null, 'Leaving cinema tab clears Hero auto-rotation timer');
+
   // =========================================================================
   // 4-Area Button & Closed-Loop Audit Regression Suite (Sections 34–37)
   // =========================================================================

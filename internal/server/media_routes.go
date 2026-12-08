@@ -343,6 +343,7 @@ func (s *Server) handleMediaHub(w http.ResponseWriter, r *http.Request) {
 		writeServiceUnavailable(w, "media")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	hub, err := s.deps.Media.GetHub(r.Context(), mediaProfileFromQuery(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load media hub failed: %v", err))

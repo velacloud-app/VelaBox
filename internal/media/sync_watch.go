@@ -256,6 +256,9 @@ func (s *Service) ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (mod
 		}
 
 		if ctx.Err() == nil && totalMutated > 0 {
+			if _, err := s.store.SyncMediaLatestAddedAt(); err != nil && firstErr == nil {
+				firstErr = err
+			}
 			if err := s.store.SyncTMDBCollections(); err != nil && firstErr == nil {
 				firstErr = err
 			}
