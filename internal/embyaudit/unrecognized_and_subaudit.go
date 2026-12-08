@@ -622,10 +622,45 @@ func (s *Service) OrganizeUnrecognizedItems(ctx context.Context, req OrganizeUnr
 			fn := filepath.Base(f)
 			parent := effectiveUnrecParentDir(f, srcPath)
 			var analysis model.AIAnalysisResult
-			if recognizer != nil {
-				analysis, _ = recognizer.AnalyzeWithIndexes(ctx, fn, parent, embyIdx, subIdx)
-			} else {
-				analysis = ai.ParseFilename(fn, parent)
+			// Reuse precomputed AI/TMDB analysis from the audit report instead of re-invoking
+			// LLM + TMDB per file (eliminates O(files) redundant LLM calls on multi-episode folders).
+			if it.Recognized && strings.TrimSpace(it.SuggestedTitle) != "" {
+				reused := model.AIAnalysisResult{
+					IsMedia:           true,
+					MediaType:         it.MediaType,
+					Title:             strings.TrimSpace(it.SuggestedTitle),
+					EnglishTitle:      strings.TrimSpace(it.EnglishTitle),
+					Year:              strings.TrimSpace(it.Year),
+					Season:            it.Season,
+					Episode:           it.Episode,
+					TMDBID:            strings.TrimSpace(it.TMDBID),
+					SecondaryCategory: strings.TrimSpace(it.SecondaryCategory),
+					MatchedEmbyDir:    strings.TrimSpace(it.MatchedEmbyDir),
+					Confidence:        it.Confidence,
+					UsedAI:            it.UsedAI,
+					Reason:            it.AIReason,
+				}
+				if len(files) == 1 || it.MediaType == model.MediaTypeMovie {
+					analysis = reused
+				} else {
+					parsed := ai.ParseFilename(fn, parent)
+					if parsed.Episode > 0 {
+						reused.Episode = parsed.Episode
+						if parsed.Season > 0 {
+							reused.Season = parsed.Season
+						} else if reused.Season <= 0 {
+							reused.Season = 1
+						}
+						analysis = reused
+					}
+				}
+			}
+			if !analysis.IsMedia || strings.TrimSpace(analysis.Title) == "" {
+				if recognizer != nil {
+					analysis, _ = recognizer.AnalyzeWithIndexes(ctx, fn, parent, embyIdx, subIdx)
+				} else {
+					analysis = ai.ParseFilename(fn, parent)
+				}
 			}
 			if !analysis.IsMedia || strings.TrimSpace(analysis.Title) == "" {
 				res.Skipped++

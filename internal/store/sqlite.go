@@ -1,12 +1,15 @@
 package store
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,15 +26,25 @@ import (
 	"velabox/internal/model"
 )
 
+const (
+	// maxRetainedNonSuccessOrgRecords caps non-success non-exists audit rows in organize_records
+	// so historical retry storms can never bloat velabox.db or slow backups/queries.
+	maxRetainedNonSuccessOrgRecords = 5000
+	startupOrgBloatTrimThreshold    = 10000
+	startupVacuumFreelistThreshold  = 10000
+)
+
 // Store wraps SQLite persistence for all VelaBox modules.
 // Writes are serialized through db (MaxOpenConns=1, _txlock=immediate) while
 // concurrent reads execute on readDB (query_only=ON) without blocking behind writes.
 type Store struct {
-	db            *sql.DB
-	readDB        *sql.DB
-	dbPath        string
-	cacheWrites   atomic.Uint64
-	mediaWriteGen atomic.Uint64
+	db              *sql.DB
+	readDB          *sql.DB
+	dbPath          string
+	cacheWrites     atomic.Uint64
+	mediaWriteGen   atomic.Uint64
+	catalogWriteGen atomic.Uint64
+	watchWriteGen   atomic.Uint64
 }
 
 // MediaWriteGen returns a monotonically increasing generation number incremented
@@ -43,8 +56,33 @@ func (s *Store) MediaWriteGen() uint64 {
 	return s.mediaWriteGen.Load()
 }
 
+// CatalogWriteGen increments only when media_libraries, media_items, media_files,
+// media_collections, or media_profiles change (unaffected by watch progress writes).
+func (s *Store) CatalogWriteGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.catalogWriteGen.Load()
+}
+
+// WatchWriteGen increments when media_watch_state rows change.
+func (s *Store) WatchWriteGen() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.watchWriteGen.Load()
+}
+
 func (s *Store) bumpMediaWriteGen() {
 	if s != nil {
+		s.catalogWriteGen.Add(1)
+		s.mediaWriteGen.Add(1)
+	}
+}
+
+func (s *Store) bumpWatchWriteGen() {
+	if s != nil {
+		s.watchWriteGen.Add(1)
 		s.mediaWriteGen.Add(1)
 	}
 }
@@ -54,6 +92,14 @@ func (s *Store) commitMediaTx(tx *sql.Tx) error {
 		return err
 	}
 	s.bumpMediaWriteGen()
+	return nil
+}
+
+func (s *Store) commitWatchTx(tx *sql.Tx) error {
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpWatchWriteGen()
 	return nil
 }
 
@@ -89,7 +135,7 @@ func Open(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open sqlite reader: %w", err)
 	}
-	readConns := min(8, max(4, runtime.NumCPU()))
+	readConns := min(4, max(2, runtime.NumCPU()/2))
 	readDB.SetMaxOpenConns(readConns)
 	readDB.SetMaxIdleConns(readConns)
 	readDB.SetConnMaxIdleTime(5 * time.Minute)
@@ -164,7 +210,6 @@ func (s *Store) migrate() error {
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_hash ON brush_torrents(hash);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_enclosure ON brush_torrents(enclosure);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_mteam ON brush_torrents(mteam_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_brush_torrents_removed_id ON brush_torrents(removed, id DESC);`,
@@ -297,9 +342,17 @@ func (s *Store) migrate() error {
 			created_at DATETIME NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_organize_records_source_mode ON organize_records(source_path, status, transfer_mode);`,
-		`CREATE INDEX IF NOT EXISTS idx_organize_records_hash ON organize_records(torrent_hash);`,
+		`CREATE INDEX IF NOT EXISTS idx_organize_records_lower_hash ON organize_records(LOWER(torrent_hash)) WHERE torrent_hash != '';`,
 		`CREATE INDEX IF NOT EXISTS idx_organize_records_status_id ON organize_records(status, id DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_organize_records_nonsucc_cr ON organize_records(created_at) WHERE status != 'success';`,
+
+		// Dedicated compact idempotency ledger decoupled from the wide organize_records audit table.
+		`CREATE TABLE IF NOT EXISTS organized_sources (
+			source_path TEXT PRIMARY KEY,
+			target_path TEXT NOT NULL DEFAULT '',
+			transfer_mode TEXT NOT NULL DEFAULT '',
+			organized_at DATETIME NOT NULL
+		);`,
 
 		`CREATE TABLE IF NOT EXISTS organize_failures (
 			source_path TEXT PRIMARY KEY,
@@ -339,7 +392,6 @@ func (s *Store) migrate() error {
 			updated_at DATETIME NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_sub_downloads_sub ON subscription_downloads(subscription_id);`,
-		`CREATE INDEX IF NOT EXISTS idx_sub_downloads_hash ON subscription_downloads(torrent_hash);`,
 		`CREATE INDEX IF NOT EXISTS idx_sub_downloads_status ON subscription_downloads(status, downloaded_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_sub_downloads_lower_hash ON subscription_downloads(LOWER(torrent_hash), status);`,
 		`CREATE INDEX IF NOT EXISTS idx_sub_downloads_sort ON subscription_downloads(COALESCE(completed_at, downloaded_at) DESC, id DESC);`,
@@ -407,10 +459,11 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_media_items_type_added ON media_items(item_type, added_at DESC, id);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_parent ON media_items(parent_id, season_number, episode_number);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_series_se ON media_items(series_id, season_number, episode_number) WHERE item_type='episode';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_ep_series_added ON media_items(series_id, added_at DESC, id) WHERE item_type='episode' AND series_id != '';`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_tmdb ON media_items(item_type, tmdb_id) WHERE tmdb_id != '';`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_rating ON media_items(item_type, rating DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_collection ON media_items(collection_tmdb_id) WHERE collection_tmdb_id != '';`,
-		`CREATE INDEX IF NOT EXISTS idx_media_items_dir ON media_items(dir_path) WHERE dir_path != '';`,
+		`CREATE INDEX IF NOT EXISTS idx_media_items_dir_type ON media_items(dir_path, item_type) WHERE dir_path != '';`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_lower_title ON media_items(item_type, LOWER(title));`,
 		`CREATE INDEX IF NOT EXISTS idx_media_items_lower_orig_title ON media_items(item_type, LOWER(original_title));`,
 
@@ -441,7 +494,6 @@ func (s *Store) migrate() error {
 			updated_at DATETIME NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_item ON media_files(item_id, missing, size DESC);`,
-		`CREATE INDEX IF NOT EXISTS idx_media_files_missing ON media_files(missing, updated_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_missing_item ON media_files(item_id) WHERE missing = 1;`,
 		`CREATE INDEX IF NOT EXISTS idx_media_files_missing_size ON media_files(missing, size);`,
 
@@ -482,7 +534,6 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (profile_id, item_id)
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_watch_continue ON media_watch_state(profile_id, watched, position_ms, last_watched_at DESC);`,
-		`CREATE INDEX IF NOT EXISTS idx_media_watch_recent ON media_watch_state(profile_id, last_watched_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_watch_flags ON media_watch_state(profile_id, in_watchlist, favorited, keep_forever);`,
 		`CREATE INDEX IF NOT EXISTS idx_media_watch_item ON media_watch_state(item_id);`,
 
@@ -597,14 +648,20 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("migrate idx_emby_audit_reports_created_etag: %w", err)
 	}
 
-	// Drop superseded / redundant indexes on existing databases.
+	// Drop superseded / redundant / dead indexes on existing databases.
 	dropIndexes := []string{
 		"idx_download_tasks_unorg_completed",
 		"idx_download_tasks_state",
 		"idx_brush_torrents_task",
+		"idx_brush_torrents_hash",
 		"idx_subscriptions_state",
 		"idx_emby_audit_reports_created",
 		"idx_organize_records_source",
+		"idx_organize_records_hash",
+		"idx_sub_downloads_hash",
+		"idx_media_files_missing",
+		"idx_media_watch_recent",
+		"idx_media_items_dir",
 	}
 	for _, idx := range dropIndexes {
 		if _, err := s.db.Exec(`DROP INDEX IF EXISTS ` + idx); err != nil {
@@ -612,11 +669,65 @@ func (s *Store) migrate() error {
 		}
 	}
 
+	if err := s.backfillOrganizedSourcesAndCompact(); err != nil {
+		return fmt.Errorf("migrate organized_sources & compact: %w", err)
+	}
 	if err := s.ensureMediaFTSRowidsSynced(); err != nil {
 		return fmt.Errorf("migrate media_fts rowid sync: %w", err)
 	}
 	if _, err := s.SyncMediaLatestAddedAt(); err != nil {
 		return fmt.Errorf("migrate media latest added_at sync: %w", err)
+	}
+	return nil
+}
+
+// backfillOrganizedSourcesAndCompact populates the compact organized_sources dedup ledger from
+// legacy organize_records rows, trims extreme historical failed-record bloat (>10k rows), and
+// enables auto_vacuum=INCREMENTAL (reclaiming dead pages once when freelist is large).
+func (s *Store) backfillOrganizedSourcesAndCompact() error {
+	var ledgerCount int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM organized_sources`).Scan(&ledgerCount); err != nil {
+		return err
+	}
+	if ledgerCount == 0 {
+		if _, err := s.db.Exec(`INSERT OR IGNORE INTO organized_sources (source_path, target_path, transfer_mode, organized_at)
+			SELECT source_path, target_path, transfer_mode, created_at
+			FROM organize_records
+			WHERE source_path != '' AND (status='success' OR (status='skipped' AND transfer_mode='exists'))
+			ORDER BY id DESC`); err != nil {
+			return err
+		}
+	}
+
+	trimmed := false
+	var nonSuccCount int
+	if err := s.db.QueryRow(`SELECT COUNT(1) FROM organize_records
+		WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')`).Scan(&nonSuccCount); err == nil && nonSuccCount > startupOrgBloatTrimThreshold {
+		if _, err := s.db.Exec(`DELETE FROM organize_records
+			WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')
+			  AND id NOT IN (
+				SELECT id FROM organize_records
+				WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')
+				ORDER BY id DESC LIMIT ?
+			  )`, maxRetainedNonSuccessOrgRecords); err != nil {
+			return err
+		}
+		trimmed = true
+	}
+
+	var autoVac, pageCount, freelist int
+	_ = s.db.QueryRow(`PRAGMA auto_vacuum`).Scan(&autoVac)
+	_ = s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
+	_ = s.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelist)
+
+	if autoVac == 0 && pageCount < 200 {
+		// Fresh/tiny database: switch to INCREMENTAL auto_vacuum cheaply right away.
+		_, _ = s.db.Exec(`PRAGMA auto_vacuum = INCREMENTAL`)
+		_, _ = s.db.Exec(`VACUUM`)
+	} else if trimmed || freelist >= startupVacuumFreelistThreshold {
+		// Reclaim tens/hundreds of MiB of dead pages once and activate INCREMENTAL auto_vacuum.
+		_, _ = s.db.Exec(`PRAGMA auto_vacuum = INCREMENTAL`)
+		_, _ = s.db.Exec(`VACUUM`)
 	}
 	return nil
 }
@@ -3188,6 +3299,44 @@ func scoreEmbySubMatch(
 
 // --- Emby Audit Reports ---
 
+func encodeMaybeGzipBlob(raw []byte) any {
+	if len(raw) < 1024 {
+		return string(raw)
+	}
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return string(raw)
+	}
+	if _, err := gz.Write(raw); err != nil {
+		_ = gz.Close()
+		return string(raw)
+	}
+	if err := gz.Close(); err != nil {
+		return string(raw)
+	}
+	if buf.Len() >= len(raw) {
+		return string(raw)
+	}
+	return buf.Bytes()
+}
+
+func isGzipBytes(b []byte) bool {
+	return len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b
+}
+
+func decodeMaybeGzipBlob(raw []byte) ([]byte, error) {
+	if !isGzipBytes(raw) {
+		return raw, nil
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	return io.ReadAll(gr)
+}
+
 func (s *Store) SaveEmbyAuditReport(report *model.EmbyAuditReport) error {
 	if report == nil || strings.TrimSpace(report.ID) == "" {
 		return errors.New("audit report or id is empty")
@@ -3205,13 +3354,14 @@ func (s *Store) SaveEmbyAuditReport(report *model.EmbyAuditReport) error {
 	}
 	sum := sha256.Sum256(raw)
 	etag := fmt.Sprintf("%s-%x", report.ID, sum[:8])
+	stored := encodeMaybeGzipBlob(raw)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO emby_audit_reports (id, created_at, report_json, etag) VALUES (?,?,?,?)`,
-		report.ID, createdAt, string(raw), etag); err != nil {
+		report.ID, createdAt, stored, etag); err != nil {
 		return err
 	}
 	// Retain latest 10 audit reports to keep SQLite compact.
@@ -3222,7 +3372,7 @@ func (s *Store) SaveEmbyAuditReport(report *model.EmbyAuditReport) error {
 }
 
 func (s *Store) GetLatestEmbyAuditReport() (*model.EmbyAuditReport, error) {
-	var raw string
+	var raw []byte
 	err := s.readDB.QueryRow(`SELECT report_json FROM emby_audit_reports ORDER BY created_at DESC LIMIT 1`).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -3230,8 +3380,12 @@ func (s *Store) GetLatestEmbyAuditReport() (*model.EmbyAuditReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	plain, err := decodeMaybeGzipBlob(raw)
+	if err != nil {
+		return nil, err
+	}
 	var report model.EmbyAuditReport
-	if err := json.Unmarshal([]byte(raw), &report); err != nil {
+	if err := json.Unmarshal(plain, &report); err != nil {
 		return nil, err
 	}
 	return &report, nil
@@ -3265,7 +3419,7 @@ func (s *Store) GetLatestEmbyAuditReportETag() (string, error) {
 }
 
 // GetLatestEmbyAuditReportRaw returns the newest audit report content ETag (or legacy ID)
-// and raw JSON bytes without json.Unmarshal.
+// and uncompressed raw JSON bytes without json.Unmarshal.
 func (s *Store) GetLatestEmbyAuditReportRaw() (string, []byte, error) {
 	var etag string
 	var raw []byte
@@ -3276,7 +3430,24 @@ func (s *Store) GetLatestEmbyAuditReportRaw() (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return etag, raw, nil
+	plain, err := decodeMaybeGzipBlob(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	return etag, plain, nil
+}
+
+// GetLatestEmbyAuditReportStored returns the newest audit report ETag, raw stored bytes, and
+// whether those bytes are already gzip-compressed (enabling zero-recompress HTTP responses).
+func (s *Store) GetLatestEmbyAuditReportStored() (etag string, payload []byte, gzipped bool, err error) {
+	err = s.readDB.QueryRow(`SELECT CASE WHEN etag != '' THEN etag ELSE id END, report_json FROM emby_audit_reports ORDER BY created_at DESC LIMIT 1`).Scan(&etag, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	return etag, payload, isGzipBytes(payload), nil
 }
 
 func (s *Store) ListEmbyAuditReports(limit int) ([]model.EmbyAuditReport, error) {
@@ -3290,12 +3461,16 @@ func (s *Store) ListEmbyAuditReports(limit int) ([]model.EmbyAuditReport, error)
 	defer rows.Close()
 	var list []model.EmbyAuditReport
 	for rows.Next() {
-		var raw string
+		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
+		plain, decErr := decodeMaybeGzipBlob(raw)
+		if decErr != nil {
+			continue
+		}
 		var rep model.EmbyAuditReport
-		if err := json.Unmarshal([]byte(raw), &rep); err == nil {
+		if err := json.Unmarshal(plain, &rep); err == nil {
 			list = append(list, rep)
 		}
 	}
@@ -3310,10 +3485,46 @@ const insertOrganizeRecordSQL = `INSERT INTO organize_records (
 		status, message, file_size, created_at
 	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
+const organizedRecordPredicate = `(+status='success' OR (+status='skipped' AND transfer_mode='exists'))`
+
+const upsertOrganizedSourceSQL = `INSERT INTO organized_sources (source_path, target_path, transfer_mode, organized_at)
+	VALUES (?,?,?,?)
+	ON CONFLICT(source_path) DO UPDATE SET
+		target_path=CASE WHEN excluded.target_path != '' THEN excluded.target_path ELSE organized_sources.target_path END,
+		transfer_mode=CASE WHEN excluded.transfer_mode != '' THEN excluded.transfer_mode ELSE organized_sources.transfer_mode END,
+		organized_at=excluded.organized_at`
+
+func isOrganizedRecordStatus(status, transferMode string) bool {
+	return status == "success" || (status == "skipped" && transferMode == "exists")
+}
+
 func (s *Store) AddOrganizeRecord(rec *model.OrganizeRecord) (int64, error) {
 	now := time.Now()
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = now
+	}
+	if rec.SourcePath != "" && isOrganizedRecordStatus(rec.Status, rec.TransferMode) {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		res, err := tx.Exec(insertOrganizeRecordSQL,
+			rec.RunID, rec.SourceType, rec.TorrentHash, rec.SourcePath, rec.TargetPath, rec.QuarantinePath, rec.TransferMode,
+			string(rec.MediaType), rec.Title, rec.Year, rec.TMDBID, rec.Season, rec.Episode, rec.SecondaryCat,
+			boolToInt(rec.UsedAI), rec.AIConfidence, rec.Status, rec.Message, rec.FileSize, rec.CreatedAt)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(upsertOrganizedSourceSQL, rec.SourcePath, rec.TargetPath, rec.TransferMode, rec.CreatedAt); err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		id, err := res.LastInsertId()
+		rec.ID = id
+		return id, err
 	}
 	res, err := s.db.Exec(insertOrganizeRecordSQL,
 		rec.RunID, rec.SourceType, rec.TorrentHash, rec.SourcePath, rec.TargetPath, rec.QuarantinePath, rec.TransferMode,
@@ -3420,6 +3631,12 @@ func (s *Store) AddOrganizeRecordsBatch(recs []*model.OrganizeRecord) error {
 		return err
 	}
 	defer stmt.Close()
+	var ledgerStmt *sql.Stmt
+	defer func() {
+		if ledgerStmt != nil {
+			_ = ledgerStmt.Close()
+		}
+	}()
 	now := time.Now()
 	for _, rec := range recs {
 		if rec == nil {
@@ -3439,19 +3656,27 @@ func (s *Store) AddOrganizeRecordsBatch(recs []*model.OrganizeRecord) error {
 		if id, idErr := res.LastInsertId(); idErr == nil {
 			rec.ID = id
 		}
+		if rec.SourcePath != "" && isOrganizedRecordStatus(rec.Status, rec.TransferMode) {
+			if ledgerStmt == nil {
+				ledgerStmt, err = tx.Prepare(upsertOrganizedSourceSQL)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := ledgerStmt.Exec(rec.SourcePath, rec.TargetPath, rec.TransferMode, rec.CreatedAt); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
 
-// organizedRecordPredicate matches organize_records that represent an already-organized source file:
-// either a successful transfer or a verified-identical skip (status='skipped' AND transfer_mode='exists').
-// Unary + on status prevents SQLite from choosing idx_organize_records_status_id or a multi-index OR,
-// keeping all lookups on COVERING INDEX idx_organize_records_source_mode(source_path, status, transfer_mode).
-const organizedRecordPredicate = `(+status='success' OR (+status='skipped' AND transfer_mode='exists'))`
-
 func (s *Store) HasOrganizedSource(sourcePath string) (bool, error) {
+	if sourcePath == "" {
+		return false, nil
+	}
 	var one int
-	err := s.readDB.QueryRow(`SELECT 1 FROM organize_records WHERE source_path=? AND `+organizedRecordPredicate+` LIMIT 1`, sourcePath).Scan(&one)
+	err := s.readDB.QueryRow(`SELECT 1 FROM organized_sources WHERE source_path=? LIMIT 1`, sourcePath).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -3462,8 +3687,7 @@ func (s *Store) HasOrganizedSource(sourcePath string) (bool, error) {
 }
 
 // HasOrganizedSourcesBatch checks multiple source_path values in chunked IN (...) queries
-// and returns the set of paths that have at least one organized record (status='success'
-// or verified-identical status='skipped' with transfer_mode='exists').
+// against the compact organized_sources PK ledger.
 func (s *Store) HasOrganizedSourcesBatch(paths []string) (map[string]struct{}, error) {
 	out := make(map[string]struct{})
 	if len(paths) == 0 {
@@ -3490,7 +3714,7 @@ func (s *Store) HasOrganizedSourcesBatch(paths []string) (map[string]struct{}, e
 		for i, v := range chunk {
 			args[i] = v
 		}
-		q := fmt.Sprintf("SELECT DISTINCT source_path FROM organize_records WHERE source_path IN (%s) AND %s", placeholders, organizedRecordPredicate)
+		q := fmt.Sprintf("SELECT source_path FROM organized_sources WHERE source_path IN (%s)", placeholders)
 		rows, err := s.readDB.Query(q, args...)
 		if err != nil {
 			return nil, err
@@ -3516,20 +3740,19 @@ func (s *Store) HasOrganizedSourcesBatch(paths []string) (map[string]struct{}, e
 	return out, nil
 }
 
-// ListOrganizedSources preloads distinct organized source_path values (status='success' or
-// verified-identical status='skipped' with transfer_mode='exists'), optionally restricted
-// to paths beginning with prefix using a covering index range scan.
+// ListOrganizedSources preloads organized source_path values from the compact organized_sources
+// primary-key index, optionally restricted to paths beginning with prefix using a PK range scan.
 func (s *Store) ListOrganizedSources(prefix string) (map[string]struct{}, error) {
 	var (
 		rows *sql.Rows
 		err  error
 	)
 	if prefix == "" {
-		rows, err = s.readDB.Query(`SELECT DISTINCT source_path FROM organize_records WHERE ` + organizedRecordPredicate)
+		rows, err = s.readDB.Query(`SELECT source_path FROM organized_sources`)
 	} else if upper, ok := utf8PrefixUpperBound(prefix); ok {
-		rows, err = s.readDB.Query(`SELECT DISTINCT source_path FROM organize_records WHERE source_path >= ? AND source_path < ? AND `+organizedRecordPredicate, prefix, upper)
+		rows, err = s.readDB.Query(`SELECT source_path FROM organized_sources WHERE source_path >= ? AND source_path < ?`, prefix, upper)
 	} else {
-		rows, err = s.readDB.Query(`SELECT DISTINCT source_path FROM organize_records WHERE source_path >= ? AND `+organizedRecordPredicate, prefix)
+		rows, err = s.readDB.Query(`SELECT source_path FROM organized_sources WHERE source_path >= ?`, prefix)
 	}
 	if err != nil {
 		return nil, err
@@ -3974,6 +4197,25 @@ func (s *Store) RunMaintenance(ctx context.Context) (MaintenanceResult, error) {
 		return out, fmt.Errorf("purge old non-success organize_records: %w", err)
 	}
 	out.OldNonSuccessOrgDeleted, _ = res.RowsAffected()
+
+	// Cap surviving non-success non-exists audit rows so bursts can never bloat velabox.db.
+	var remainingNonSucc int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM organize_records WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')`).Scan(&remainingNonSucc); err == nil && remainingNonSucc > maxRetainedNonSuccessOrgRecords {
+		if capRes, capErr := s.db.ExecContext(ctx, `DELETE FROM organize_records
+			WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')
+			  AND id NOT IN (
+				SELECT id FROM organize_records
+				WHERE status != 'success' AND NOT (status = 'skipped' AND transfer_mode = 'exists')
+				ORDER BY id DESC LIMIT ?
+			  )`, maxRetainedNonSuccessOrgRecords); capErr == nil {
+			if n, _ := capRes.RowsAffected(); n > 0 {
+				out.OldNonSuccessOrgDeleted += n
+			}
+		}
+	}
+
+	// Incrementally reclaim freed pages when auto_vacuum=INCREMENTAL is active.
+	_, _ = s.db.ExecContext(ctx, `PRAGMA incremental_vacuum(400)`)
 
 	if _, err := s.db.ExecContext(ctx, `PRAGMA optimize=0x10002`); err != nil {
 		return out, fmt.Errorf("sqlite pragma optimize: %w", err)

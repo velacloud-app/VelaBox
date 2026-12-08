@@ -514,12 +514,29 @@ func execUpsertMediaItemTx(tx *sql.Tx, item *model.MediaItem, preserveAdded int)
 }
 
 func upsertMediaFTSTx(tx *sql.Tx, rowID int64, itemID, title, origTitle string, genres, tags []string, cast []model.MediaCastMember) error {
+	genresStr := strings.Join(genres, " ")
+	tagsStr := strings.Join(tags, " ")
+	castStr := joinCastNames(cast)
+
+	// Skip FTS5 delete+insert write amplification when indexed text columns are unchanged.
+	var curID, curTitle, curOrig, curGenres, curTags, curCast string
+	err := tx.QueryRow(`SELECT item_id, title, original_title, genres, tags, cast_names FROM media_fts WHERE rowid=?`, rowID).
+		Scan(&curID, &curTitle, &curOrig, &curGenres, &curTags, &curCast)
+	if err == nil &&
+		curID == itemID &&
+		curTitle == title &&
+		curOrig == origTitle &&
+		curGenres == genresStr &&
+		curTags == tagsStr &&
+		curCast == castStr {
+		return nil
+	}
+
 	if _, err := tx.Exec(`DELETE FROM media_fts WHERE rowid=?`, rowID); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO media_fts (rowid, item_id, title, original_title, genres, tags, cast_names) VALUES (?,?,?,?,?,?,?)`,
-		rowID, itemID, title, origTitle,
-		strings.Join(genres, " "), strings.Join(tags, " "), joinCastNames(cast),
+	_, err = tx.Exec(`INSERT INTO media_fts (rowid, item_id, title, original_title, genres, tags, cast_names) VALUES (?,?,?,?,?,?,?)`,
+		rowID, itemID, title, origTitle, genresStr, tagsStr, castStr,
 	)
 	return err
 }
@@ -889,9 +906,9 @@ func (s *Store) enrichSeriesSummary(item *model.MediaItem) error {
 	}
 
 	if err := s.readDB.QueryRow(`SELECT COALESCE(SUM(mf.size), 0)
-		FROM media_files mf
-		JOIN media_items ep ON ep.id = mf.item_id
-		WHERE ep.series_id=? AND mf.missing=0`, item.ID).
+		FROM media_items ep
+		CROSS JOIN media_files mf ON mf.item_id = ep.id AND mf.missing=0
+		WHERE ep.item_type='episode' AND ep.series_id=?`, item.ID).
 		Scan(&item.TotalBytes); err != nil {
 		return err
 	}
@@ -900,9 +917,9 @@ func (s *Store) enrichSeriesSummary(item *model.MediaItem) error {
 	var hdr, verLabel string
 	var durMS int64
 	err := s.readDB.QueryRow(`SELECT mf.width, mf.height, mf.hdr_type, mf.duration_ms, mf.version_label
-		FROM media_files mf
-		JOIN media_items ep ON ep.id = mf.item_id
-		WHERE ep.series_id=? AND mf.missing=0
+		FROM media_items ep
+		CROSS JOIN media_files mf ON mf.item_id = ep.id AND mf.missing=0
+		WHERE ep.item_type='episode' AND ep.series_id=?
 		ORDER BY mf.width DESC, mf.height DESC, mf.size DESC
 		LIMIT 1`, item.ID).Scan(&w, &h, &hdr, &durMS, &verLabel)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1036,7 +1053,7 @@ func (s *Store) FindMediaItemByTMDBInLibrary(libraryID, itemType, tmdbID string)
 	if tmdbID == "" {
 		return nil, sql.ErrNoRows
 	}
-	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.tmdb_id=?`
+	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.tmdb_id != '' AND i.tmdb_id=?`
 	args := []any{tmdbID}
 	if libID := strings.TrimSpace(libraryID); libID != "" {
 		q += ` AND i.library_id=?`
@@ -1056,7 +1073,7 @@ func (s *Store) FindMediaItemByDir(itemType, dirPath string) (*model.MediaItem, 
 	if dirPath == "" {
 		return nil, sql.ErrNoRows
 	}
-	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.dir_path=?`
+	q := `SELECT ` + mediaItemSelectCols + ` FROM media_items i WHERE i.dir_path != '' AND i.dir_path=?`
 	args := []any{dirPath}
 	if it := strings.TrimSpace(itemType); it != "" {
 		q += ` AND i.item_type=?`
@@ -1548,7 +1565,9 @@ func (s *Store) DeleteMediaItem(id string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	rows, err := tx.Query(`SELECT id FROM media_items WHERE id=? OR parent_id=? OR series_id=?`, id, id, id)
+	rows, err := tx.Query(`SELECT id FROM media_items WHERE id=?
+		UNION SELECT id FROM media_items WHERE parent_id=?
+		UNION SELECT id FROM media_items WHERE series_id=? AND item_type='episode'`, id, id, id)
 	if err != nil {
 		return err
 	}
@@ -1858,7 +1877,7 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 		resCond := buildResolutionFilterSQL(resFilter)
 		if resCond != "" {
 			conds = append(conds, `i.id IN (
-				SELECT DISTINCT COALESCE(NULLIF(mi.series_id, ''), mi.id)
+				SELECT DISTINCT CAST(COALESCE(NULLIF(mi.series_id, ''), mi.id) AS TEXT)
 				FROM media_files mf
 				JOIN media_items mi ON mi.id = mf.item_id
 				WHERE mf.missing = 0 AND (`+resCond+`)
@@ -1900,9 +1919,10 @@ func (s *Store) QueryMediaItems(q MediaItemQuery) ([]model.MediaItem, int, error
 	selectJoins := joins
 	useSeriesLatestAdded := false
 	if sortKey == "size_desc" {
-		// Single-pass aggregate CTE avoids O(N^2) per-row correlated SUM(mf.size) subqueries.
+		// Single-pass aggregate CTE with explicit TEXT affinity so SQLite builds an automatic
+		// index on sr(root_id) instead of falling back to an O(N^2) nested-loop scan.
 		ctePrefix = `WITH item_size_rollups AS (
-			SELECT COALESCE(NULLIF(mi.series_id, ''), mi.id) AS root_id, COALESCE(SUM(mf.size), 0) AS total_bytes
+			SELECT CAST(COALESCE(NULLIF(mi.series_id, ''), mi.id) AS TEXT) AS root_id, COALESCE(SUM(mf.size), 0) AS total_bytes
 			FROM media_files mf
 			JOIN media_items mi ON mi.id = mf.item_id
 			WHERE mf.missing = 0
@@ -2525,9 +2545,9 @@ func (s *Store) enrichMediaItems(items []model.MediaItem, profileID string) erro
 
 			// Aggregate bytes & highest-quality episode file per series.
 			fRows, err := s.readDB.Query(`SELECT ep.series_id, mf.size, mf.width, mf.height, mf.hdr_type, mf.duration_ms, mf.version_label
-				FROM media_files mf
-				JOIN media_items ep ON ep.id = mf.item_id
-				WHERE mf.missing=0 AND ep.series_id IN (`+ph+`)
+				FROM media_items ep
+				CROSS JOIN media_files mf ON mf.item_id = ep.id AND mf.missing=0
+				WHERE ep.item_type='episode' AND ep.series_id IN (`+ph+`)
 				ORDER BY ep.series_id ASC, mf.width DESC, mf.height DESC, mf.size DESC`, args...)
 			if err != nil {
 				return err
@@ -3816,7 +3836,7 @@ func (s *Store) UpsertMediaWatchStatesBatch(states []model.MediaWatchState) erro
 			return err
 		}
 	}
-	if err := s.commitMediaTx(tx); err != nil {
+	if err := s.commitWatchTx(tx); err != nil {
 		return err
 	}
 	return nil
@@ -3876,7 +3896,7 @@ func (s *Store) MergeMediaWatchStatesBatch(states []model.MediaWatchState) error
 			return err
 		}
 	}
-	return s.commitMediaTx(tx)
+	return s.commitWatchTx(tx)
 }
 
 // ListMediaWatchStatesByProfile loads all watch states for profileID keyed by item_id.
@@ -4054,7 +4074,7 @@ func (s *Store) SetMediaWatchFlags(profileID, itemID string, watched, favorited,
 	); err != nil {
 		return nil, err
 	}
-	if err := s.commitMediaTx(tx); err != nil {
+	if err := s.commitWatchTx(tx); err != nil {
 		return nil, err
 	}
 	return &ws, nil
@@ -4744,7 +4764,7 @@ func (s *Store) SaveDiskCleanupReport(report *model.DiskCleanupReport) error {
 		)`, diskCleanupLogRetention); err != nil {
 		return err
 	}
-	return s.commitMediaTx(tx)
+	return tx.Commit()
 }
 
 // ListDiskCleanupReports returns the most recent disk cleanup audit reports.

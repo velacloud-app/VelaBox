@@ -4,6 +4,7 @@ package media
 
 import (
 	"context"
+	"encoding/binary"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	maxInotifyWatches = 4096
-	inotifyWatchMask  = unix.IN_CREATE | unix.IN_DELETE | unix.IN_MOVED_FROM | unix.IN_MOVED_TO |
+	maxInotifyWatches      = 4096
+	inotifyWatchMask       = unix.IN_CREATE | unix.IN_DELETE | unix.IN_MOVED_FROM | unix.IN_MOVED_TO |
 		unix.IN_CLOSE_WRITE | unix.IN_DELETE_SELF | unix.IN_MOVE_SELF
+	watchSafetyRefreshInterval = 6 * time.Hour
 )
 
 type linuxInotifyWatcher struct {
@@ -75,16 +77,62 @@ func (s *Service) runLinuxFSWatcher(ctx context.Context) {
 		maxWindow = defaultWatchDebounceMax
 	}
 
-	refreshTicker := time.NewTicker(defaultWatchRefreshInterval)
+	// Use an eventfd to wake unix.Poll immediately on shutdown or config root changes,
+	// allowing true blocking Poll(timeout=-1) with ZERO idle wakeups/sec on NAS hosts.
+	efd, efdErr := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	wakeStop := make(chan struct{})
+	if efdErr == nil {
+		defer func() {
+			close(wakeStop)
+			_ = unix.Close(efd)
+		}()
+		signalWake := func() {
+			var one [8]byte
+			binary.LittleEndian.PutUint64(one[:], 1)
+			_, _ = unix.Write(efd, one[:])
+		}
+		go func() {
+			refreshTicker := time.NewTicker(watchSafetyRefreshInterval)
+			defer refreshTicker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					signalWake()
+					return
+				case <-s.stopCh:
+					signalWake()
+					return
+				case <-wakeStop:
+					return
+				case <-s.watchRefreshCh:
+					// Re-deliver to main loop via eventfd wake; set flag via non-blocking channel below.
+					signalWake()
+				case <-refreshTicker.C:
+					signalWake()
+				}
+			}
+		}()
+	}
+
+	refreshTicker := time.NewTicker(watchSafetyRefreshInterval)
 	defer refreshTicker.Stop()
 
 	var (
-		pendingKind   watchChangeKind
-		pendingSince  time.Time
-		lastEventAt   time.Time
-		buf           = make([]byte, 32*1024)
-		pollFDs       = []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		pendingKind  watchChangeKind
+		pendingSince time.Time
+		lastEventAt  time.Time
+		buf          = make([]byte, 32*1024)
+		efdBuf       [8]byte
+		pollFDs      []unix.PollFd
 	)
+	if efdErr == nil {
+		pollFDs = []unix.PollFd{
+			{Fd: int32(fd), Events: unix.POLLIN},
+			{Fd: int32(efd), Events: unix.POLLIN},
+		}
+	} else {
+		pollFDs = []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	}
 
 	flushIfDue := func(now time.Time) {
 		if pendingKind == watchChangeNone {
@@ -100,6 +148,30 @@ func (s *Service) runLinuxFSWatcher(ctx context.Context) {
 		s.dispatchWatchSync(ctx, kind)
 	}
 
+	nextPollTimeoutMS := func(now time.Time) int {
+		if pendingKind == watchChangeNone {
+			if efdErr == nil {
+				return -1 // True zero-wakeup blocking wait until kernel inotify or eventfd fires.
+			}
+			return 1000
+		}
+		remQuiet := quietWindow - now.Sub(lastEventAt)
+		remMax := maxWindow - now.Sub(pendingSince)
+		rem := remQuiet
+		if remMax < rem {
+			rem = remMax
+		}
+		if rem <= 0 {
+			return 0
+		}
+		ms := int(rem.Milliseconds())
+		if ms < 10 {
+			ms = 10
+		}
+		return ms
+	}
+
+	lastSyncAt := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -108,19 +180,36 @@ func (s *Service) runLinuxFSWatcher(ctx context.Context) {
 			return
 		case <-refreshTicker.C:
 			w.syncWatches()
-		case <-s.watchRefreshCh:
-			w.syncWatches()
+			lastSyncAt = time.Now()
 		default:
 		}
 
-		pollFDs[0].Revents = 0
-		nReady, pErr := unix.Poll(pollFDs, 250)
+		for i := range pollFDs {
+			pollFDs[i].Revents = 0
+		}
+		nReady, pErr := unix.Poll(pollFDs, nextPollTimeoutMS(time.Now()))
 		if pErr != nil {
 			if pErr == syscall.EINTR {
 				continue
 			}
 			applog.Warnf("media", "inotify poll 异常，退出实时监听并回退快速定时同步: %v", pErr)
 			return
+		}
+
+		// Check eventfd wakeups (shutdown or root refresh).
+		if efdErr == nil && len(pollFDs) > 1 && (pollFDs[1].Revents&unix.POLLIN) != 0 {
+			_, _ = unix.Read(efd, efdBuf[:])
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.stopCh:
+				return
+			default:
+			}
+			if time.Since(lastSyncAt) >= time.Second {
+				w.syncWatches()
+				lastSyncAt = time.Now()
+			}
 		}
 
 		now := time.Now()

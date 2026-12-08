@@ -95,8 +95,17 @@ func (m *ArtworkManager) serveCachedThumbnailConditional(
 	ifNoneMatch string,
 ) (data []byte, contentType string, etag string, notModified bool, err error) {
 	basePath, keyHash := m.thumbCacheBasePath(sourceKey, fileSize, fileMtime, size)
+	memKey := "thb:" + keyHash
 
-	// Fast path: metadata-only 304 or direct disk cache hit.
+	// Tier-0 fast path: in-memory byte-bounded LRU (0 syscalls).
+	if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+			return nil, "", tag, true, nil
+		}
+		return d, ct, tag, false, nil
+	}
+
+	// Tier-1 fast path: metadata-only 304 or direct disk cache hit.
 	if thumbPath, thumbExt, tfi, ok := m.findCachedThumbFile(basePath, srcExt); ok {
 		touchCacheFileIfStale(thumbPath, tfi.ModTime())
 		tag := computeCachedThumbETag(keyHash, tfi.Size())
@@ -104,19 +113,28 @@ func (m *ArtworkManager) serveCachedThumbnailConditional(
 			return nil, "", tag, true, nil
 		}
 		if d, rErr := os.ReadFile(thumbPath); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
-			return d, detectArtworkContentType(thumbExt, d), computeCachedThumbETag(keyHash, int64(len(d))), false, nil
+			ct := detectArtworkContentType(thumbExt, d)
+			tag = computeCachedThumbETag(keyHash, int64(len(d)))
+			m.memLRU.Put(memKey, d, ct, tag)
+			return d, ct, tag, false, nil
 		}
 	}
 
 	sfKey := "thumb:" + keyHash
 	res, err := m.sf.Do(ctx, sfKey, func(workCtx context.Context) (artworkResult, error) {
+		if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+			return artworkResult{data: d, contentType: ct, etag: tag}, nil
+		}
 		if thumbPath, thumbExt, tfi, ok := m.findCachedThumbFile(basePath, srcExt); ok {
 			touchCacheFileIfStale(thumbPath, tfi.ModTime())
 			if d, rErr := os.ReadFile(thumbPath); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				ct := detectArtworkContentType(thumbExt, d)
+				tag := computeCachedThumbETag(keyHash, int64(len(d)))
+				m.memLRU.Put(memKey, d, ct, tag)
 				return artworkResult{
 					data:        d,
-					contentType: detectArtworkContentType(thumbExt, d),
-					etag:        computeCachedThumbETag(keyHash, int64(len(d))),
+					contentType: ct,
+					etag:        tag,
 				}, nil
 			}
 		}
@@ -127,8 +145,11 @@ func (m *ArtworkManager) serveCachedThumbnailConditional(
 		}
 		origCT := detectArtworkContentType(srcExt, srcData)
 
-		resizedData, resizedCT, resizedExt, resized := resizeArtworkImage(srcData, targetWidth)
+		resizedData, resizedCT, resizedExt, resized := m.resizeArtworkBounded(workCtx, srcData, targetWidth)
 		if !resized || len(resizedData) == 0 || len(resizedData) > maxArtworkBytes {
+			// Cache pass-through images in RAM LRU too so narrow/undecodable files
+			// never re-read and re-decode from disk on every request.
+			m.memLRU.Put(memKey, srcData, origCT, origETag)
 			return artworkResult{
 				data:        srcData,
 				contentType: origCT,
@@ -143,10 +164,12 @@ func (m *ArtworkManager) serveCachedThumbnailConditional(
 				m.scheduleAutoPrune(capBytes)
 			}
 		}
+		tag := computeCachedThumbETag(keyHash, int64(len(resizedData)))
+		m.memLRU.Put(memKey, resizedData, resizedCT, tag)
 		return artworkResult{
 			data:        resizedData,
 			contentType: resizedCT,
-			etag:        computeCachedThumbETag(keyHash, int64(len(resizedData))),
+			etag:        tag,
 		}, nil
 	})
 	if err != nil {
@@ -156,6 +179,18 @@ func (m *ArtworkManager) serveCachedThumbnailConditional(
 		return nil, "", res.etag, true, nil
 	}
 	return res.data, res.contentType, res.etag, false, nil
+}
+
+func (m *ArtworkManager) resizeArtworkBounded(ctx context.Context, srcData []byte, targetWidth int) ([]byte, string, string, bool) {
+	if m != nil && m.resizeSem != nil {
+		select {
+		case m.resizeSem <- struct{}{}:
+			defer func() { <-m.resizeSem }()
+		case <-ctx.Done():
+			return nil, "", "", false
+		}
+	}
+	return resizeArtworkImage(srcData, targetWidth)
 }
 
 func readBoundedArtworkFile(cleanPath string) ([]byte, error) {
@@ -226,7 +261,7 @@ func resizeArtworkImage(srcData []byte, targetWidth int) (data []byte, contentTy
 
 	var buf bytes.Buffer
 	if format == "png" && hasAlpha {
-		enc := png.Encoder{CompressionLevel: png.DefaultCompression}
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
 		if err := enc.Encode(&buf, dst); err != nil {
 			return nil, "", "", false
 		}
@@ -486,8 +521,9 @@ func buildAreaSpans(srcLen, dstLen int) []areaSpan {
 	return spans
 }
 
-// resizeNRGBAArea performs exact fractional-area box filtering for high-ratio downscaling (>2x),
-// using premultiplied alpha weighting when hasAlpha is true to avoid edge fringes.
+// resizeNRGBAArea performs exact fractional-area box filtering for high-ratio downscaling (>2x)
+// using a streaming 2-pass separable horizontal+vertical decomposition with L1-resident row buffers
+// (zero multi-MB intermediate allocations, 100% sequential row-major memory scans, premultiplied alpha).
 func resizeNRGBAArea(src *image.NRGBA, dstW, dstH int, hasAlpha bool) *image.NRGBA {
 	srcW := src.Bounds().Dx()
 	srcH := src.Bounds().Dy()
@@ -496,18 +532,43 @@ func resizeNRGBAArea(src *image.NRGBA, dstW, dstH int, hasAlpha bool) *image.NRG
 	xSpans := buildAreaSpans(srcW, dstW)
 	ySpans := buildAreaSpans(srcH, dstH)
 
-	for dy := 0; dy < dstH; dy++ {
-		ys := ySpans[dy]
-		dRow := dst.Pix[dy*dst.Stride:]
+	if !hasAlpha {
+		hRow := make([]float64, dstW*3)
+		acc := make([]float64, dstW*3)
+		cachedSY := -1
 
-		for dx := 0; dx < dstW; dx++ {
-			xs := xSpans[dx]
-			var sumR, sumG, sumB, sumA float64
-			sumW := xs.totalW * ys.totalW
-			if sumW <= 0 {
-				continue
+		computeHorizRow := func(sy int) {
+			sRow := src.Pix[sy*src.Stride:]
+			for dx := 0; dx < dstW; dx++ {
+				xs := xSpans[dx]
+				o0 := xs.i0 * 4
+				rowR := xs.leftW * float64(sRow[o0])
+				rowG := xs.leftW * float64(sRow[o0+1])
+				rowB := xs.leftW * float64(sRow[o0+2])
+				if xs.i1 > xs.i0+1 {
+					var midR, midG, midB uint32
+					for sx := xs.i0 + 1; sx < xs.i1-1; sx++ {
+						off := sx * 4
+						midR += uint32(sRow[off])
+						midG += uint32(sRow[off+1])
+						midB += uint32(sRow[off+2])
+					}
+					oLast := (xs.i1 - 1) * 4
+					rowR += float64(midR) + xs.rightW*float64(sRow[oLast])
+					rowG += float64(midG) + xs.rightW*float64(sRow[oLast+1])
+					rowB += float64(midB) + xs.rightW*float64(sRow[oLast+2])
+				}
+				base := dx * 3
+				hRow[base] = rowR
+				hRow[base+1] = rowG
+				hRow[base+2] = rowB
 			}
+			cachedSY = sy
+		}
 
+		for dy := 0; dy < dstH; dy++ {
+			ys := ySpans[dy]
+			clear(acc)
 			for sy := ys.i0; sy < ys.i1; sy++ {
 				var wy float64
 				switch {
@@ -521,83 +582,130 @@ func resizeNRGBAArea(src *image.NRGBA, dstW, dstH int, hasAlpha bool) *image.NRG
 				if wy <= 0 {
 					continue
 				}
-				sRow := src.Pix[sy*src.Stride:]
-
-				if !hasAlpha {
-					var rowR, rowG, rowB float64
-					o0 := xs.i0 * 4
-					rowR = xs.leftW * float64(sRow[o0])
-					rowG = xs.leftW * float64(sRow[o0+1])
-					rowB = xs.leftW * float64(sRow[o0+2])
-					if xs.i1 > xs.i0+1 {
-						var midR, midG, midB uint32
-						for sx := xs.i0 + 1; sx < xs.i1-1; sx++ {
-							off := sx * 4
-							midR += uint32(sRow[off])
-							midG += uint32(sRow[off+1])
-							midB += uint32(sRow[off+2])
-						}
-						oLast := (xs.i1 - 1) * 4
-						rowR += float64(midR) + xs.rightW*float64(sRow[oLast])
-						rowG += float64(midG) + xs.rightW*float64(sRow[oLast+1])
-						rowB += float64(midB) + xs.rightW*float64(sRow[oLast+2])
+				if sy != cachedSY {
+					computeHorizRow(sy)
+				}
+				if wy == 1.0 {
+					for i := range acc {
+						acc[i] += hRow[i]
 					}
-					sumR += wy * rowR
-					sumG += wy * rowG
-					sumB += wy * rowB
 				} else {
-					var rowR, rowG, rowB, rowA float64
-					o0 := xs.i0 * 4
-					wa0 := xs.leftW * float64(sRow[o0+3])
-					rowR = wa0 * float64(sRow[o0])
-					rowG = wa0 * float64(sRow[o0+1])
-					rowB = wa0 * float64(sRow[o0+2])
-					rowA = wa0
-					if xs.i1 > xs.i0+1 {
-						var midR, midG, midB, midA uint32
-						for sx := xs.i0 + 1; sx < xs.i1-1; sx++ {
-							off := sx * 4
-							a := uint32(sRow[off+3])
-							midR += uint32(sRow[off]) * a
-							midG += uint32(sRow[off+1]) * a
-							midB += uint32(sRow[off+2]) * a
-							midA += a
-						}
-						oLast := (xs.i1 - 1) * 4
-						waLast := xs.rightW * float64(sRow[oLast+3])
-						rowR += float64(midR) + waLast*float64(sRow[oLast])
-						rowG += float64(midG) + waLast*float64(sRow[oLast+1])
-						rowB += float64(midB) + waLast*float64(sRow[oLast+2])
-						rowA += float64(midA) + waLast
+					for i := range acc {
+						acc[i] += wy * hRow[i]
 					}
-					sumR += wy * rowR
-					sumG += wy * rowG
-					sumB += wy * rowB
-					sumA += wy * rowA
 				}
 			}
 
-			dOff := dx * 4
-			if !hasAlpha {
-				invW := 1.0 / sumW
-				dRow[dOff] = clampUint8(sumR * invW)
-				dRow[dOff+1] = clampUint8(sumG * invW)
-				dRow[dOff+2] = clampUint8(sumB * invW)
-				dRow[dOff+3] = 255
-			} else {
-				outA := clampUint8(sumA / sumW)
-				if outA == 0 || sumA <= 0 {
-					dRow[dOff] = 0
-					dRow[dOff+1] = 0
-					dRow[dOff+2] = 0
-					dRow[dOff+3] = 0
-				} else {
-					invA := 1.0 / sumA
-					dRow[dOff] = clampUint8(sumR * invA)
-					dRow[dOff+1] = clampUint8(sumG * invA)
-					dRow[dOff+2] = clampUint8(sumB * invA)
-					dRow[dOff+3] = outA
+			dRow := dst.Pix[dy*dst.Stride:]
+			for dx := 0; dx < dstW; dx++ {
+				sumW := xSpans[dx].totalW * ys.totalW
+				if sumW <= 0 {
+					continue
 				}
+				invW := 1.0 / sumW
+				base := dx * 3
+				dOff := dx * 4
+				dRow[dOff] = clampUint8(acc[base] * invW)
+				dRow[dOff+1] = clampUint8(acc[base+1] * invW)
+				dRow[dOff+2] = clampUint8(acc[base+2] * invW)
+				dRow[dOff+3] = 255
+			}
+		}
+		return dst
+	}
+
+	// Premultiplied alpha path.
+	hRow := make([]float64, dstW*4)
+	acc := make([]float64, dstW*4)
+	cachedSY := -1
+
+	computeHorizRowAlpha := func(sy int) {
+		sRow := src.Pix[sy*src.Stride:]
+		for dx := 0; dx < dstW; dx++ {
+			xs := xSpans[dx]
+			o0 := xs.i0 * 4
+			wa0 := xs.leftW * float64(sRow[o0+3])
+			rowR := wa0 * float64(sRow[o0])
+			rowG := wa0 * float64(sRow[o0+1])
+			rowB := wa0 * float64(sRow[o0+2])
+			rowA := wa0
+			if xs.i1 > xs.i0+1 {
+				var midR, midG, midB, midA uint32
+				for sx := xs.i0 + 1; sx < xs.i1-1; sx++ {
+					off := sx * 4
+					a := uint32(sRow[off+3])
+					midR += uint32(sRow[off]) * a
+					midG += uint32(sRow[off+1]) * a
+					midB += uint32(sRow[off+2]) * a
+					midA += a
+				}
+				oLast := (xs.i1 - 1) * 4
+				waLast := xs.rightW * float64(sRow[oLast+3])
+				rowR += float64(midR) + waLast*float64(sRow[oLast])
+				rowG += float64(midG) + waLast*float64(sRow[oLast+1])
+				rowB += float64(midB) + waLast*float64(sRow[oLast+2])
+				rowA += float64(midA) + waLast
+			}
+			base := dx * 4
+			hRow[base] = rowR
+			hRow[base+1] = rowG
+			hRow[base+2] = rowB
+			hRow[base+3] = rowA
+		}
+		cachedSY = sy
+	}
+
+	for dy := 0; dy < dstH; dy++ {
+		ys := ySpans[dy]
+		clear(acc)
+		for sy := ys.i0; sy < ys.i1; sy++ {
+			var wy float64
+			switch {
+			case sy == ys.i0:
+				wy = ys.leftW
+			case sy == ys.i1-1:
+				wy = ys.rightW
+			default:
+				wy = 1.0
+			}
+			if wy <= 0 {
+				continue
+			}
+			if sy != cachedSY {
+				computeHorizRowAlpha(sy)
+			}
+			if wy == 1.0 {
+				for i := range acc {
+					acc[i] += hRow[i]
+				}
+			} else {
+				for i := range acc {
+					acc[i] += wy * hRow[i]
+				}
+			}
+		}
+
+		dRow := dst.Pix[dy*dst.Stride:]
+		for dx := 0; dx < dstW; dx++ {
+			sumW := xSpans[dx].totalW * ys.totalW
+			if sumW <= 0 {
+				continue
+			}
+			base := dx * 4
+			sumA := acc[base+3]
+			outA := clampUint8(sumA / sumW)
+			dOff := dx * 4
+			if outA == 0 || sumA <= 0 {
+				dRow[dOff] = 0
+				dRow[dOff+1] = 0
+				dRow[dOff+2] = 0
+				dRow[dOff+3] = 0
+			} else {
+				invA := 1.0 / sumA
+				dRow[dOff] = clampUint8(acc[base] * invA)
+				dRow[dOff+1] = clampUint8(acc[base+1] * invA)
+				dRow[dOff+2] = clampUint8(acc[base+2] * invA)
+				dRow[dOff+3] = outA
 			}
 		}
 	}

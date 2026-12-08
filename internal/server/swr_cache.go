@@ -279,11 +279,16 @@ func (s *Server) slowRequestMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		tw := &statusTrackResponseWriter{
-			ResponseWriter: w,
-			statusCode:     http.StatusOK,
+		tw, reused := w.(*statusTrackResponseWriter)
+		if !reused {
+			tw = &statusTrackResponseWriter{
+				ResponseWriter: w,
+				statusCode:     http.StatusOK,
+			}
+			next.ServeHTTP(tw, r)
+		} else {
+			next.ServeHTTP(w, r)
 		}
-		next.ServeHTTP(tw, r)
 		elapsed := time.Since(start)
 		if elapsed >= threshold {
 			slog.Warn("slow http request",

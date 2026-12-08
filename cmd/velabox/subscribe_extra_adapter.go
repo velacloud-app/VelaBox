@@ -211,9 +211,29 @@ func (p *posterCache) writeDisk(key string, data []byte, ct string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return h
 	}
-	_ = os.WriteFile(filepath.Join(dir, h+".img"), data, 0o644)
+	writeAtomically := func(target string, payload []byte) {
+		tmp, err := os.CreateTemp(dir, ".poster-*.tmp")
+		if err != nil {
+			return
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(payload); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+			return
+		}
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return
+		}
+		_ = os.Chmod(tmpName, 0o644)
+		if err := os.Rename(tmpName, target); err != nil {
+			_ = os.Remove(tmpName)
+		}
+	}
+	writeAtomically(filepath.Join(dir, h+".img"), data)
 	if ct != "" {
-		_ = os.WriteFile(filepath.Join(dir, h+".ct"), []byte(ct), 0o644)
+		writeAtomically(filepath.Join(dir, h+".ct"), []byte(ct))
 	}
 	return h
 }
@@ -672,12 +692,9 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 	}
 
 	if !isSeries {
-		// Enrich movie overview/rating from Douban if available (cached).
+		// Enrich movie overview/rating from Douban if available (persistent kv_cache + negative cache).
 		if a.douban != nil && strings.TrimSpace(sub.DoubanID) != "" {
-			dbCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			det, dErr := a.douban.GetDetail(dbCtx, sub.DoubanID)
-			cancel()
-			if dErr == nil && det != nil {
+			if det := a.cachedDoubanDetail(ctx, sub.DoubanID); det != nil {
 				detail.Overview = det.Summary
 				detail.Rating = det.Rating
 			}
@@ -702,18 +719,26 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 		return ov
 	}
 
-	// 4a & 4b. Fetch Douban season search + TMDB TV details concurrently so cold misses
-	// wait max(Douban, TMDB) instead of sum(Douban + TMDB).
+	// 4a & 4b. Fetch Douban season search, Douban subject detail (when ID is already known),
+	// and TMDB TV details concurrently so cold misses wait max(...) instead of sum(...).
 	var (
-		metaWG      sync.WaitGroup
-		dbItems     []model.DoubanItem
-		tmdbDetails *ai.TMDBTVDetails
+		metaWG        sync.WaitGroup
+		dbItems       []model.DoubanItem
+		prefetchedDet *model.DoubanItem
+		tmdbDetails   *ai.TMDBTVDetails
 	)
 	if a.douban != nil && strings.TrimSpace(sub.Title) != "" {
 		metaWG.Add(1)
 		go func() {
 			defer metaWG.Done()
 			dbItems = a.cachedDoubanSeasonSearch(ctx, sub.Title)
+		}()
+	}
+	if a.douban != nil && strings.TrimSpace(sub.DoubanID) != "" {
+		metaWG.Add(1)
+		go func() {
+			defer metaWG.Done()
+			prefetchedDet = a.cachedDoubanDetail(ctx, sub.DoubanID)
 		}()
 	}
 	metaWG.Add(1)
@@ -776,10 +801,13 @@ func (a *serverSubscribeAdapter) GetDetail(ctx context.Context, subID int64) (*m
 		if targetDoubanID != "" {
 			curOv := ensureSeason(curSeason)
 			if curOv.EpisodeCount == 0 || detail.Overview == "" {
-				dbCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-				det, dErr := a.douban.GetDetail(dbCtx, targetDoubanID)
-				cancel()
-				if dErr == nil && det != nil {
+				var det *model.DoubanItem
+				if prefetchedDet != nil && strings.TrimSpace(sub.DoubanID) == targetDoubanID {
+					det = prefetchedDet
+				} else {
+					det = a.cachedDoubanDetail(ctx, targetDoubanID)
+				}
+				if det != nil {
 					if det.EpisodesCount > 0 && curOv.EpisodeCount == 0 {
 						curOv.EpisodeCount = det.EpisodesCount
 					}
@@ -934,6 +962,9 @@ func (a *serverSubscribeAdapter) cachedDoubanSeasonSearch(ctx context.Context, t
 	ck := "subdetail:douban:v1:" + ai.NormalizeTitle(title)
 	if a.st != nil {
 		if raw, ok := a.st.CacheGet(ck); ok {
+			if raw == "__MISS__" {
+				return nil
+			}
 			var cached []model.DoubanItem
 			if json.Unmarshal([]byte(raw), &cached) == nil {
 				return cached
@@ -943,15 +974,54 @@ func (a *serverSubscribeAdapter) cachedDoubanSeasonSearch(ctx context.Context, t
 	dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	items, err := a.douban.Search(dbCtx, title)
 	cancel()
-	if err != nil {
+	if err != nil || len(items) == 0 {
+		// Negative-cache misses/timeouts for 30m so subsequent clicks return in <2ms
+		// instead of repeatedly stalling 5 seconds against rate-limited Douban search.
+		if a.st != nil && ctx.Err() == nil {
+			_ = a.st.CacheSet(ck, "__MISS__", 30*time.Minute)
+		}
 		return nil
 	}
-	if a.st != nil && len(items) > 0 {
+	if a.st != nil {
 		if b, mErr := json.Marshal(items); mErr == nil {
 			_ = a.st.CacheSet(ck, string(b), subDetailCacheTTL)
 		}
 	}
 	return items
+}
+
+func (a *serverSubscribeAdapter) cachedDoubanDetail(ctx context.Context, doubanID string) *model.DoubanItem {
+	doubanID = strings.TrimSpace(doubanID)
+	if a.douban == nil || doubanID == "" {
+		return nil
+	}
+	ck := "subdetail:doubandet:v1:" + doubanID
+	if a.st != nil {
+		if raw, ok := a.st.CacheGet(ck); ok {
+			if raw == "__MISS__" {
+				return nil
+			}
+			var cached model.DoubanItem
+			if json.Unmarshal([]byte(raw), &cached) == nil && cached.DoubanID != "" {
+				return &cached
+			}
+		}
+	}
+	dbCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	det, err := a.douban.GetDetail(dbCtx, doubanID)
+	cancel()
+	if err != nil || det == nil {
+		if a.st != nil && ctx.Err() == nil {
+			_ = a.st.CacheSet(ck, "__MISS__", 30*time.Minute)
+		}
+		return nil
+	}
+	if a.st != nil {
+		if b, mErr := json.Marshal(det); mErr == nil {
+			_ = a.st.CacheSet(ck, string(b), 24*time.Hour)
+		}
+	}
+	return det
 }
 
 func (a *serverSubscribeAdapter) cachedTMDBTVDetails(ctx context.Context, sub model.Subscription) *ai.TMDBTVDetails {

@@ -3689,7 +3689,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.5.5</span>
+            <span id="version-badge">v1.6.0</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -4976,7 +4976,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.5.5</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.6.0</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -6578,7 +6578,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.5.5';
+        const ver = h.version || 'v1.6.0';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -7949,7 +7949,7 @@
             <div class="sub-poster-fallback-mark">${esc(typeLabel)}</div>
             <div class="sub-poster-fallback-title">${esc(s.title)}</div>
           </div>
-          <img class="sub-poster-img" loading="lazy" src="${esc(posterSrc)}" alt="${esc(s.title)}" onerror="handlePosterImgError(this)" />
+          <img class="sub-poster-img" loading="lazy" decoding="async" src="${esc(posterSrc)}" alt="${esc(s.title)}" onerror="handlePosterImgError(this)" />
           <div class="sub-poster-top">
             <span class="sub-poster-pill">${esc(typeLabel)}</span>
             <span class="sub-poster-pill ${st.cls}"><span class="dot"></span>${esc(st.label)}</span>
@@ -8030,7 +8030,7 @@
                 <div class="sub-poster-fallback-mark">${esc(typeLabel)}</div>
                 <div class="sub-poster-fallback-title">${esc(it.title)}</div>
               </div>
-              ${pUrl ? `<img class="sub-poster-img" loading="lazy" src="${esc(pUrl)}" alt="${esc(it.title)}" onerror="handlePosterImgError(this)" />` : ''}
+              ${pUrl ? `<img class="sub-poster-img" loading="lazy" decoding="async" src="${esc(pUrl)}" alt="${esc(it.title)}" onerror="handlePosterImgError(this)" />` : ''}
               <div class="sub-poster-top">
                 <span class="sub-poster-pill">${esc(typeLabel)}</span>
                 ${subBadgePill || ratingPill}
@@ -8640,8 +8640,29 @@
     function toggleDetailEpisode(ep) {
       ep = Math.trunc(Number(ep));
       if (ep <= 0) return;
-      if (state.subDetailSelectedEps[ep]) delete state.subDetailSelectedEps[ep];
-      else state.subDetailSelectedEps[ep] = true;
+      const isSel = !state.subDetailSelectedEps[ep];
+      if (isSel) state.subDetailSelectedEps[ep] = true;
+      else delete state.subDetailSelectedEps[ep];
+      // Fast O(1) DOM patch when episode chip is already mounted; fall back to full render otherwise.
+      const chip = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+        ? document.querySelector(`#sub-detail-body .ep-chip[data-ep="${ep}"]`)
+        : null;
+      if (chip && chip.classList) {
+        const inEmby = chip.classList.contains('emby');
+        chip.classList.toggle('selected', isSel);
+        chip.textContent = `${inEmby && !isSel ? '✓' : ''}E${String(ep).padStart(2, '0')}`;
+        const actBtn = document.querySelector('#sub-detail-body [data-ep-action="1"]');
+        if (actBtn) {
+          const selCount = getSelectedDetailEpisodesSorted().length;
+          const sn = actBtn.dataset?.season || state.subDetailSeason;
+          if (actBtn.dataset?.mode === 'save') {
+            actBtn.textContent = `保存第 ${sn} 季选集 (${selCount} 集)`;
+          } else {
+            actBtn.textContent = `订阅第 ${sn} 季${selCount > 0 ? ` (${selCount} 集)` : ' (整季)'}`;
+          }
+        }
+        return;
+      }
       renderSubDetailModal();
     }
     function onDetailSeasonTotalChange(val, kind) {
@@ -8744,7 +8765,7 @@
             else if (inFlight) cls.push('inflight');
             if (isSel) cls.push('selected');
             const tip = `第 ${ep} 集${inEmby ? ' · 媒体库已入库' : ''}${inFlight ? ' · 下载/待整理中' : ''}${isSel ? ' · 已勾选订阅' : ' · 点击勾选'}`;
-            chips.push(`<button type="button" class="${cls.join(' ')}" title="${esc(tip)}" onclick="toggleDetailEpisode(${ep})">${inEmby && !isSel ? '✓' : ''}E${String(ep).padStart(2, '0')}</button>`);
+            chips.push(`<button type="button" class="${cls.join(' ')}" data-ep="${ep}" title="${esc(tip)}" onclick="toggleDetailEpisode(${ep})">${inEmby && !isSel ? '✓' : ''}E${String(ep).padStart(2, '0')}</button>`);
           }
           epGridHtml = `<div class="sub-ep-grid">${chips.join('')}</div>`;
         } else {
@@ -8755,9 +8776,9 @@
           ? `${subSearchBadge(seasonSub)} <span class="rp-label">订阅 #${seasonSub.id}</span>`
           : '<span class="rp-tag">本季尚未订阅</span>';
         const seasonActionBtns = seasonSub
-          ? `<button class="rp-btn sm accent" onclick="saveDetailSeasonEpisodes()">保存第 ${ov.season} 季选集 (${selectedEps.length} 集)</button>
+          ? `<button data-ep-action="1" data-mode="save" data-season="${ov.season}" class="rp-btn sm accent" onclick="saveDetailSeasonEpisodes()">保存第 ${ov.season} 季选集 (${selectedEps.length} 集)</button>
              <button class="rp-btn sm positive" onclick="openSubSearchModal(${seasonSub.id})">🔍 搜第 ${ov.season} 季种子</button>`
-          : `<button class="rp-btn sm accent" onclick="subscribeDetailSeason(false)">订阅第 ${ov.season} 季${selectedEps.length > 0 ? ` (${selectedEps.length} 集)` : ' (整季)'}</button>
+          : `<button data-ep-action="1" data-mode="subscribe" data-season="${ov.season}" class="rp-btn sm accent" onclick="subscribeDetailSeason(false)">订阅第 ${ov.season} 季${selectedEps.length > 0 ? ` (${selectedEps.length} 集)` : ' (整季)'}</button>
              <button class="rp-btn sm positive" onclick="subscribeDetailSeason(true)">订阅并立即搜种</button>`;
 
         seasonsHtml = `<div style="display:flex;flex-direction:column;gap:10px;">
@@ -11525,7 +11546,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.5.5';
+      const curVer = snap.current_version || 'v1.6.0';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -12341,6 +12362,14 @@
       const ds = img.dataset || {};
       const fileId = String(ds.fileId || '').trim();
       if (!fileId || ds.clientThumb === '1') return;
+      // Apply cached client thumbnail immediately if present; only fall back to browser
+      // <video> frame scraping when the server does not have FFmpeg thumbnailing enabled.
+      const cache = state.cinemaClientThumbs || {};
+      if (Object.prototype.hasOwnProperty.call(cache, fileId)) {
+        enqueueCinemaClientThumb(img, fileId);
+        return;
+      }
+      if (state.cinemaCapabilities && state.cinemaCapabilities.ffmpeg_available) return;
       enqueueCinemaClientThumb(img, fileId);
     }
     function cacheCinemaClientThumb(fileId, val) {
@@ -12478,10 +12507,10 @@
       state.embyAuditDirty = true;
       state.cinemaHubDirty = true;
       try {
-        const hub = await api(`/api/v1/media/hub?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`);
-        if (hub && typeof hub === 'object') {
-          const st = hub.stats || {};
-          const mediaDisabled = hub.enabled === false || hub.media_enabled === false;
+        const res = await api(`/api/v1/media/stats?profile_id=${encodeURIComponent(state.cinemaProfileId || 'default')}`);
+        if (res && typeof res === 'object') {
+          const st = res.stats || res || {};
+          const mediaDisabled = res.enabled === false || res.media_enabled === false;
           const totalItems = Number(st.movie_count || 0) + Number(st.series_count || 0) + Number(st.video_count || 0);
           const navEl = document.getElementById('nav-cinema-cnt');
           if (navEl) navEl.textContent = String(totalItems);
@@ -12831,7 +12860,7 @@
         ? `<img class="vc-clearlogo" style="display:none;" src="${esc(logoUrl)}" alt="${esc(item.title)}" onload="handleCinemaLogoLoad(this)" onerror="handleCinemaLogoError(this)" /><div class="vc-hero-title" data-logo-fallback="1">${esc(item.title)}</div>`
         : `<div class="vc-hero-title">${esc(item.title)}</div>`;
       wrap.innerHTML = `<div class="vc-hero" onmouseenter="pauseCinemaHeroAutoRotate(true)" onmouseleave="pauseCinemaHeroAutoRotate(false)">
-        <img class="vc-hero-bg" src="${esc(bgUrl)}" alt="" onerror="this.style.display='none'" />
+        <img class="vc-hero-bg" src="${esc(bgUrl)}" alt="" fetchpriority="high" decoding="async" onerror="this.style.display='none'" />
         <div class="vc-hero-scrim"></div>
         ${navHtml}
         <div class="vc-hero-inner">
@@ -12925,7 +12954,7 @@
       return `<div class="vc-wide-card" onclick="openCinemaPlayer('${esc(item.id)}')">
         <div class="vc-wide-thumb" style="background:linear-gradient(135deg,${palA},${palB});">
           <div class="vc-poster-fallback" style="padding:14px 12px;font-size:13px;"><span class="vc-poster-fallback-text">${esc(headline || '未命名')}${epTag ? ' · ' + esc(epTag) : ''}</span></div>
-          <img src="${esc(imgUrl)}" alt="" loading="lazy" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
+          <img src="${esc(imgUrl)}" alt="" loading="lazy" decoding="async" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
           <div class="vc-badge-tl">
             ${epTag ? `<span class="vc-badge-pill uhd">${esc(epTag)}</span>` : ''}
             ${item.resolution ? `<span class="vc-badge-pill">${esc(item.resolution)}</span>` : ''}
@@ -12956,7 +12985,7 @@
       return `<div class="vc-poster-card" onclick="openCinemaDetail('${esc(item.id)}')">
         <div class="vc-poster-art" style="background:linear-gradient(155deg,${palA},${palB});">
           <div class="vc-poster-fallback"><span class="vc-poster-fallback-text">${esc(item.title || '未命名')}</span></div>
-          <img src="${esc(posterUrl)}" alt="${esc(item.title)}" loading="lazy" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
+          <img src="${esc(posterUrl)}" alt="${esc(item.title)}" loading="lazy" decoding="async" ${fileId ? `data-file-id="${esc(fileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
           <div class="vc-badge-tl">
             ${item.resolution ? `<span class="vc-badge-pill ${resCls}">${esc(item.resolution)}</span>` : ''}
             ${item.hdr_type ? `<span class="vc-badge-pill hdr">${esc(item.hdr_type)}</span>` : ''}
@@ -13884,7 +13913,7 @@
             <div class="vc-ep-top">
               <div class="vc-ep-still" style="background:linear-gradient(135deg,${epPalA},${epPalB});">
                 <div class="vc-poster-fallback" style="padding:6px;font-size:11px;"><span class="vc-poster-fallback-text">${esc(code || 'EP')}</span></div>
-                <img src="${esc(stillUrl)}" alt="" loading="lazy" ${epFileId ? `data-file-id="${esc(epFileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
+                <img src="${esc(stillUrl)}" alt="" loading="lazy" decoding="async" ${epFileId ? `data-file-id="${esc(epFileId)}"` : ''} onload="handleCinemaImgLoad(this)" onerror="handleCinemaImgError(this)" />
                 ${epct > 0 ? `<div class="vc-prog-bar"><div class="vc-prog-fill" style="width:${epct}%;"></div></div>` : ''}
               </div>
               <div style="min-width:0;">
@@ -14717,6 +14746,29 @@
       }
     }
 
+    function shiftActiveSubtitleCuesInPlace(deltaSec) {
+      if (typeof deltaSec !== 'number' || !Number.isFinite(deltaSec)) return false;
+      const video = document.getElementById('cinema-video');
+      if (!video || !video.textTracks || video.textTracks.length === 0) return false;
+      let shifted = false;
+      for (let i = 0; i < video.textTracks.length; i++) {
+        const track = video.textTracks[i];
+        if (!track || track.mode !== 'showing' || !track.cues || track.cues.length === 0) continue;
+        for (let j = 0; j < track.cues.length; j++) {
+          const cue = track.cues[j];
+          if (typeof cue.startTime !== 'number' || typeof cue.endTime !== 'number') continue;
+          const origStart = (typeof cue._vbOrigStart === 'number') ? cue._vbOrigStart : (cue._vbOrigStart = cue.startTime);
+          const origEnd = (typeof cue._vbOrigEnd === 'number') ? cue._vbOrigEnd : (cue._vbOrigEnd = cue.endTime);
+          const nextStart = Math.max(0, origStart + deltaSec);
+          const nextEnd = Math.max(nextStart + 0.05, origEnd + deltaSec);
+          cue.startTime = nextStart;
+          cue.endTime = nextEnd;
+        }
+        shifted = true;
+      }
+      return shifted;
+    }
+
     function adjustPlayerSubOffset(deltaMs) {
       if (deltaMs === 0) state.playerSubOffsetMs = 0;
       else state.playerSubOffsetMs = Math.trunc(state.playerSubOffsetMs + Number(deltaMs || 0));
@@ -14725,6 +14777,11 @@
         valEl.textContent = state.playerSubOffsetMs > 0
           ? `+${state.playerSubOffsetMs} ms`
           : `${state.playerSubOffsetMs} ms`;
+      }
+      // Shift already-loaded TextTrack cues client-side with zero network roundtrips;
+      // fall back to reloading the WebVTT track when cues are not yet populated.
+      if (state.playerSubId && shiftActiveSubtitleCuesInPlace(state.playerSubOffsetMs / 1000)) {
+        return;
       }
       applyPlayerSubtitle();
     }
@@ -15276,7 +15333,8 @@
         const res = await api('/api/v1/logs?' + params.toString());
         if (!res) return;
         const incoming = Array.isArray(res.items) ? res.items.slice().reverse() : [];
-        if (reset || state.logsLatestId <= 0) {
+        const wasInitial = reset || state.logsLatestId <= 0;
+        if (wasInitial) {
           state.logsItems = incoming;
         } else if (incoming.length > 0) {
           const seen = new Set(state.logsItems.map(x => x.id));
@@ -15290,7 +15348,7 @@
           state.logsLatestId = 0;
         }
         state.logsStats = res.stats || null;
-        renderLogsUI(res);
+        renderLogsUI(res, wasInitial || incoming.length > 0);
       } catch (e) {
         if (reset) reportErr('加载运行日志失败', e);
       } finally {
@@ -15298,60 +15356,66 @@
       }
     }
 
-    function renderLogsUI(res) {
+    function renderLogsUI(res, listDirty = true) {
       const st = state.logsStats || (res && res.stats) || {};
-      const totalBytes = Number(st.total_bytes || 0);
-      const maxBytes = Number(st.max_bytes || (10 * 1024 * 1024));
-      const pct = maxBytes > 0 ? Math.min(100, (totalBytes / maxBytes) * 100) : 0;
+      const statsSig = JSON.stringify([st.total_bytes || 0, st.file_count || 0, st.total_entries || 0, st.counts_by_level || {}, st.counts_by_module || {}]);
+      if (statsSig !== state.logsLastStatsSig) {
+        state.logsLastStatsSig = statsSig;
+        const totalBytes = Number(st.total_bytes || 0);
+        const maxBytes = Number(st.max_bytes || (10 * 1024 * 1024));
+        const pct = maxBytes > 0 ? Math.min(100, (totalBytes / maxBytes) * 100) : 0;
 
-      const diskEl = document.getElementById('logs-disk-usage');
-      if (diskEl) diskEl.textContent = `${formatLogBytes(totalBytes)} / ${formatLogBytes(maxBytes)}`;
-      const filesEl = document.getElementById('logs-disk-files');
-      if (filesEl) filesEl.textContent = `${st.file_count || 0} 分片 (${pct.toFixed(1)}%)`;
-      const barEl = document.getElementById('logs-disk-bar');
-      if (barEl) {
-        barEl.style.width = `${pct.toFixed(1)}%`;
-        barEl.className = 'log-disk-fill' + (pct >= 85 ? ' hot' : (pct >= 65 ? ' warn' : ''));
-      }
+        const diskEl = document.getElementById('logs-disk-usage');
+        if (diskEl) diskEl.textContent = `${formatLogBytes(totalBytes)} / ${formatLogBytes(maxBytes)}`;
+        const filesEl = document.getElementById('logs-disk-files');
+        if (filesEl) filesEl.textContent = `${st.file_count || 0} 分片 (${pct.toFixed(1)}%)`;
+        const barEl = document.getElementById('logs-disk-bar');
+        if (barEl) {
+          barEl.style.width = `${pct.toFixed(1)}%`;
+          barEl.className = 'log-disk-fill' + (pct >= 85 ? ' hot' : (pct >= 65 ? ' warn' : ''));
+        }
 
-      const byLvl = st.counts_by_level || {};
-      const byMod = st.counts_by_module || {};
-      const totalEl = document.getElementById('logs-stat-total');
-      if (totalEl) totalEl.textContent = String(st.total_entries || 0);
-      const warnEl = document.getElementById('logs-stat-warn');
-      if (warnEl) warnEl.textContent = String(byLvl.warn || 0);
-      const errEl = document.getElementById('logs-stat-error');
-      if (errEl) errEl.textContent = String(byLvl.error || 0);
+        const byLvl = st.counts_by_level || {};
+        const byMod = st.counts_by_module || {};
+        const totalEl = document.getElementById('logs-stat-total');
+        if (totalEl) totalEl.textContent = String(st.total_entries || 0);
+        const warnEl = document.getElementById('logs-stat-warn');
+        if (warnEl) warnEl.textContent = String(byLvl.warn || 0);
+        const errEl = document.getElementById('logs-stat-error');
+        if (errEl) errEl.textContent = String(byLvl.error || 0);
 
-      const navErr = document.getElementById('nav-log-err-cnt');
-      if (navErr) {
-        const ec = Number(byLvl.error || 0);
-        navErr.textContent = String(ec);
-        navErr.style.display = ec > 0 ? '' : 'none';
-      }
+        const navErr = document.getElementById('nav-log-err-cnt');
+        if (navErr) {
+          const ec = Number(byLvl.error || 0);
+          navErr.textContent = String(ec);
+          navErr.style.display = ec > 0 ? '' : 'none';
+        }
 
-      const modCounts = {
-        all: st.total_entries || 0,
-        media: byMod.media || 0,
-        subscribe: byMod.subscribe || 0,
-        brush: byMod.brush || 0,
-        download: byMod.download || 0,
-        organizer: (byMod.organizer || 0) + (byMod.ai || 0) + (byMod.audit || 0),
-        storage: byMod.storage || 0,
-        scheduler: byMod.scheduler || 0,
-        system: (byMod.system || 0) + (byMod.updater || 0)
-      };
-      for (const k of Object.keys(modCounts)) {
-        const cEl = document.getElementById('log-cnt-' + k);
-        if (cEl) cEl.textContent = String(modCounts[k]);
+        const modCounts = {
+          all: st.total_entries || 0,
+          media: byMod.media || 0,
+          subscribe: byMod.subscribe || 0,
+          brush: byMod.brush || 0,
+          download: byMod.download || 0,
+          organizer: (byMod.organizer || 0) + (byMod.ai || 0) + (byMod.audit || 0),
+          storage: byMod.storage || 0,
+          scheduler: byMod.scheduler || 0,
+          system: (byMod.system || 0) + (byMod.updater || 0)
+        };
+        for (const k of Object.keys(modCounts)) {
+          const cEl = document.getElementById('log-cnt-' + k);
+          if (cEl) cEl.textContent = String(modCounts[k]);
+        }
       }
 
       const items = state.logsItems || [];
+      const maxBytes = Number(st.max_bytes || (10 * 1024 * 1024));
       const metaEl = document.getElementById('logs-result-meta');
       if (metaEl) {
         metaEl.textContent = `当前显示 ${items.length} 条日志 · 内存缓冲共 ${st.total_entries || 0} 条 · 上限 ${formatLogBytes(maxBytes)} 自动滚动清理`;
       }
 
+      if (!listDirty) return;
       const listEl = document.getElementById('logs-list');
       if (!listEl) return;
       if (items.length === 0) {
@@ -15443,13 +15507,24 @@
       if (tabParam === 'subscribe' && qParam) {
         setV('sub-filter-q', qParam);
         switchTab('subscribe');
-        loadSubscriptions();
         return true;
       }
       if (qParam) {
         setV('cinema-search-input', qParam);
+        state.cinemaSub = 'library';
+        ['home', 'library', 'collections', 'connect'].forEach(p => {
+          const el = document.getElementById('cinema-pane-' + p);
+          if (el) el.style.display = p === 'library' ? 'flex' : 'none';
+        });
+        const libBtn = document.querySelector('#cinema-sub-seg .rp-seg-btn[data-cinema-sub="library"]');
+        if (libBtn) {
+          const seg = libBtn.closest('.rp-seg');
+          if (seg) {
+            seg.querySelectorAll('.rp-seg-btn').forEach(b => b.classList.toggle('active', b === libBtn));
+            syncSegmented(seg);
+          }
+        }
         switchTab('cinema');
-        switchCinemaSub('library');
         return true;
       }
       const targetTab = tabParam || hash;

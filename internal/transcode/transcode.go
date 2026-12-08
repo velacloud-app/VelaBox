@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,14 +47,23 @@ const (
 	defaultStartupTimeout       = 10 * time.Second
 	defaultPollInterval         = 100 * time.Millisecond
 	defaultStderrMaxBytes       = 8 << 10  // 8 KiB
-	defaultSubtitleTimeout      = 20 * time.Second
+	defaultSubtitleTimeout      = 90 * time.Second
 	defaultSubtitleMaxBytes     = 16 << 20 // 16 MiB
 	defaultThumbnailTimeout     = 15 * time.Second
 	defaultThumbnailMaxBytes    = 4 << 20 // 4 MiB
 	defaultThumbnailConcurrency = 2
 	defaultThumbnailMaxDim      = 960
-	remuxCopyBufSize            = 32 << 10 // 32 KiB
+	remuxCopyBufSize            = 256 << 10 // 256 KiB
+	remuxFlushMinBytes          = 128 << 10 // coalesce Flusher.Flush to >=128 KiB or >=50ms
+	remuxFlushMaxInterval       = 50 * time.Millisecond
 )
+
+var remuxBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, remuxCopyBufSize)
+		return &b
+	},
+}
 
 var (
 	sessionIDPattern   = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
@@ -224,6 +234,13 @@ type Manager struct {
 
 // NewManager creates a new Transcode Manager backed by cfgMgr.
 func NewManager(cfgMgr *config.Manager) *Manager {
+	thumbConc := runtime.NumCPU() / 4
+	if thumbConc < defaultThumbnailConcurrency {
+		thumbConc = defaultThumbnailConcurrency
+	}
+	if thumbConc > 6 {
+		thumbConc = 6
+	}
 	return &Manager{
 		cfgMgr:            cfgMgr,
 		logger:            slog.Default(),
@@ -238,7 +255,7 @@ func NewManager(cfgMgr *config.Manager) *Manager {
 		thumbnailMaxBytes: defaultThumbnailMaxBytes,
 		driDevicePath:     "/dev/dri/renderD128",
 		nvidiaDevicePath:  "/dev/nvidia0",
-		thumbSem:          make(chan struct{}, defaultThumbnailConcurrency),
+		thumbSem:          make(chan struct{}, thumbConc),
 		sessions:          make(map[string]*hlsSession),
 		byKey:             make(map[sessionKey]*hlsSession),
 		activeRemuxPaths:  make(map[string]int),
@@ -248,11 +265,17 @@ func NewManager(cfgMgr *config.Manager) *Manager {
 }
 
 // CacheDir returns the base directory for temporary HLS remux session caches.
+// Supports VELABOX_TRANSCODE_DIR override and automatically places ephemeral HLS
+// segments in container tmpdir when DataDir is the default "/config" mount (often
+// backed by FUSE/mechanical NAS arrays) so HLS playback never thrashes HDDs.
 func (m *Manager) CacheDir() string {
+	if envDir := strings.TrimSpace(os.Getenv("VELABOX_TRANSCODE_DIR")); envDir != "" {
+		return filepath.Clean(envDir)
+	}
 	cfg := m.cfgMgr.ReadOnly()
 	dataDir := strings.TrimSpace(cfg.Server.DataDir)
-	if dataDir == "" {
-		dataDir = "/config"
+	if dataDir == "" || filepath.Clean(dataDir) == "/config" {
+		return filepath.Join(os.TempDir(), "velabox-transcode")
 	}
 	return filepath.Join(dataDir, "media_cache", "transcode")
 }
@@ -504,10 +527,14 @@ func (m *Manager) EnsureHLSSession(ctx context.Context, fileID, sourcePath strin
 
 	if sess == nil {
 		// Enforce concurrency cap across HLS sessions + live fMP4 remux streams;
-		// evict oldest idle ready HLS session(s) idle >= activeGrace.
+		// evict oldest idle ready HLS session(s) idle >= activeGrace, or an older
+		// superseded session for the same fileID (e.g. user scrubbing/seeking).
 		now := time.Now()
 		for len(m.sessions)+m.activeRemuxes >= maxSessions {
 			victim := m.findOldestIdleLocked(now)
+			if victim == nil {
+				victim = m.findOldestSameFileLocked(fileID)
+			}
 			if victim == nil {
 				m.mu.Unlock()
 				for _, e := range evicted {
@@ -635,9 +662,10 @@ func (m *Manager) runSessionStartup(startupCtx context.Context, sess *hlsSession
 		"-ac", "2",
 		"-b:a", "192k",
 		"-f", "hls",
+		"-hls_playlist_type", "event",
 		"-hls_time", "4",
-		"-hls_list_size", "30",
-		"-hls_flags", "delete_segments+independent_segments",
+		"-hls_list_size", "0",
+		"-hls_flags", "independent_segments",
 		"-hls_segment_filename", segPattern,
 		sess.playlistPath,
 	)
@@ -762,6 +790,22 @@ func (m *Manager) findOldestIdleLocked(now time.Time) *hlsSession {
 		if now.Sub(last) < m.activeGrace {
 			continue
 		}
+		if oldest == nil || last.Before(oldestTime) {
+			oldest = s
+			oldestTime = last
+		}
+	}
+	return oldest
+}
+
+func (m *Manager) findOldestSameFileLocked(fileID string) *hlsSession {
+	var oldest *hlsSession
+	var oldestTime time.Time
+	for _, s := range m.sessions {
+		if !s.readyDone || s.key.fileID != fileID {
+			continue
+		}
+		last := s.lastAccessTime()
 		if oldest == nil || last.Before(oldestTime) {
 			oldest = s
 			oldestTime = last
@@ -934,7 +978,9 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 		return cmd.Wait()
 	}
 
-	buf := make([]byte, remuxCopyBufSize)
+	bufPtr := remuxBufPool.Get().(*[]byte)
+	defer remuxBufPool.Put(bufPtr)
+	buf := *bufPtr
 	firstN, firstErr := stdout.Read(buf)
 	if firstN == 0 {
 		waitErr := reap()
@@ -970,19 +1016,24 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 	w.WriteHeader(http.StatusOK)
 
 	flusher, canFlush := w.(http.Flusher)
+	var unflushed int
+	lastFlush := time.Now()
 
-	writeChunk := func(p []byte) error {
+	writeChunk := func(p []byte, forceFlush bool) error {
 		if _, wErr := w.Write(p); wErr != nil {
 			return wErr
 		}
-		if canFlush {
+		unflushed += len(p)
+		if canFlush && (forceFlush || unflushed >= remuxFlushMinBytes || time.Since(lastFlush) >= remuxFlushMaxInterval) {
 			flusher.Flush()
+			unflushed = 0
+			lastFlush = time.Now()
 		}
 		return nil
 	}
 
 	var writeErr error
-	if err := writeChunk(buf[:firstN]); err != nil {
+	if err := writeChunk(buf[:firstN], true); err != nil {
 		writeErr = err
 	}
 
@@ -990,7 +1041,7 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 		for {
 			n, rErr := stdout.Read(buf)
 			if n > 0 {
-				if err := writeChunk(buf[:n]); err != nil {
+				if err := writeChunk(buf[:n], false); err != nil {
 					writeErr = err
 					break
 				}
@@ -1002,6 +1053,9 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 				break
 			}
 		}
+	}
+	if writeErr == nil && canFlush && unflushed > 0 {
+		flusher.Flush()
 	}
 
 	var waitErr error
@@ -1135,6 +1189,129 @@ func (m *Manager) ExtractEmbeddedSubtitleVTT(ctx context.Context, sourcePath str
 	return data, nil
 }
 
+// ExtractAllEmbeddedSubtitlesVTT extracts multiple embedded text subtitle streams from
+// sourcePath in a SINGLE sequential FFmpeg pass, returning a map from streamIndex to
+// raw WebVTT bytes. This avoids re-reading multi-GB MKV/MP4 files for each subtitle track.
+func (m *Manager) ExtractAllEmbeddedSubtitlesVTT(ctx context.Context, sourcePath string, streamIndices []int) (map[int][]byte, error) {
+	if m == nil {
+		return nil, ErrTranscodeUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	caps := m.DetectCapabilities()
+	if !caps.FFmpegAvailable || caps.FFmpegPath == "" {
+		return nil, ErrTranscodeUnavailable
+	}
+
+	sourcePath = strings.TrimSpace(sourcePath)
+	if sourcePath == "" {
+		return nil, errors.New("sourcePath is required")
+	}
+	srcInfo, err := os.Stat(sourcePath)
+	if err != nil {
+		return nil, fmt.Errorf("stat source media: %w", err)
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("source media is not a regular file: %s", sourcePath)
+	}
+
+	// Deduplicate and validate stream indices.
+	seen := make(map[int]bool, len(streamIndices))
+	cleanIndices := make([]int, 0, len(streamIndices))
+	for _, idx := range streamIndices {
+		if idx < 0 || seen[idx] {
+			continue
+		}
+		seen[idx] = true
+		cleanIndices = append(cleanIndices, idx)
+	}
+	if len(cleanIndices) == 0 {
+		return nil, errors.New("no valid subtitle stream indices provided")
+	}
+
+	tmpDir, err := os.MkdirTemp("", "velabox-sub-*")
+	if err != nil {
+		return nil, fmt.Errorf("create subtitle temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	timeout := m.subtitleTimeout
+	if timeout <= 0 {
+		timeout = defaultSubtitleTimeout
+	}
+	maxBytes := m.subtitleMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultSubtitleMaxBytes
+	}
+
+	subCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-m.closeCh:
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+
+	args := make([]string, 0, 8+len(cleanIndices)*5)
+	args = append(args,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+		"-i", sourcePath,
+	)
+	outPaths := make(map[int]string, len(cleanIndices))
+	for _, idx := range cleanIndices {
+		outPath := filepath.Join(tmpDir, fmt.Sprintf("%d.vtt", idx))
+		outPaths[idx] = outPath
+		args = append(args,
+			"-map", fmt.Sprintf("0:%d", idx),
+			"-f", "webvtt",
+			"-y",
+			outPath,
+		)
+	}
+
+	cmd := exec.CommandContext(subCtx, caps.FFmpegPath, args...)
+	stderr := newTailBuffer(defaultStderrMaxBytes)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+
+	runErr := cmd.Run()
+	if subCtx.Err() != nil {
+		return nil, subCtx.Err()
+	}
+
+	result := make(map[int][]byte, len(cleanIndices))
+	for _, idx := range cleanIndices {
+		p := outPaths[idx]
+		fi, sErr := os.Stat(p)
+		if sErr != nil || fi.Size() <= 0 || fi.Size() > maxBytes {
+			continue
+		}
+		if b, rErr := os.ReadFile(p); rErr == nil && len(b) > 0 {
+			result[idx] = b
+		}
+	}
+	if len(result) == 0 {
+		if runErr != nil {
+			tail := stderr.String()
+			if tail != "" {
+				return nil, fmt.Errorf("ffmpeg multi-subtitle extraction failed (%w): %s", runErr, tail)
+			}
+			return nil, fmt.Errorf("ffmpeg multi-subtitle extraction failed: %w", runErr)
+		}
+		return nil, errors.New("ffmpeg produced no subtitle outputs")
+	}
+	return result, nil
+}
+
 // ExtractVideoThumbnail extracts a single JPEG frame from sourcePath at seekSec (seconds),
 // scaling the longer dimension to at most maxDimension pixels without upscaling.
 // Concurrency is bounded via a semaphore so bursts of artwork requests never starve the host.
@@ -1240,12 +1417,18 @@ func (m *Manager) runFFmpegThumbnail(ctx context.Context, ffmpegPath, sourcePath
 		"-hide_banner",
 		"-loglevel", "error",
 		"-nostdin",
+		"-noaccurate_seek",
+		"-discard", "nokey",
 	}
 	if seekSec > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(seekSec, 'f', 2, 64))
 	}
 	args = append(args,
 		"-i", sourcePath,
+		"-an",
+		"-sn",
+		"-dn",
+		"-threads", "2",
 		"-map", "0:v:0",
 		"-frames:v", "1",
 		"-vf", vf,
@@ -1475,15 +1658,19 @@ func (m *Manager) reapIdleSessions() {
 			expired = append(expired, s)
 		}
 	}
+	remainingSessions := len(m.sessions)
 	m.mu.Unlock()
 
 	for _, s := range expired {
 		s.stopAndCleanup()
 	}
 
-	if maxBytes := m.effectiveCacheMaxBytes(); maxBytes > 0 {
-		if pathSize(m.CacheDir()) > maxBytes {
-			m.PruneCache(false)
+	// Avoid walking CacheDir every 15 seconds when idle with zero active/expired sessions.
+	if remainingSessions > 0 || len(expired) > 0 {
+		if maxBytes := m.effectiveCacheMaxBytes(); maxBytes > 0 {
+			if pathSize(m.CacheDir()) > maxBytes {
+				m.PruneCache(false)
+			}
 		}
 	}
 }

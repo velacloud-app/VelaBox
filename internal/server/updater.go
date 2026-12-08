@@ -141,9 +141,9 @@ func (s *Server) collectUpdateActiveTasks() UpdateActiveTasksSummary {
 
 	if s.deps.StorageGuard != nil {
 		sgCtx, sgCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		sgStatus := s.deps.StorageGuard.Status(sgCtx)
+		sgStatus, sgErr := s.getStorageStatusCached(sgCtx, false)
 		sgCancel()
-		if sgStatus.Running {
+		if sgErr == nil && sgStatus.Running {
 			summary.StorageGuard = 1
 			summary.Details = append(summary.Details, "磁盘空间守卫清理进行中")
 		}

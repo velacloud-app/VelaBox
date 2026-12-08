@@ -108,10 +108,13 @@ func (s *Service) ReconcileDisk(ctx context.Context, triggerScanOnNew bool) (mod
 		defer s.bgWG.Done()
 		defer s.scanRunning.Store(false)
 
-		libs, err := s.SyncConfiguredLibraries()
-		if err != nil {
-			firstErr = err
-			return
+		libs, err := s.store.ListMediaLibraryConfigs()
+		if err != nil || len(libs) == 0 {
+			libs, err = s.SyncConfiguredLibraries()
+			if err != nil {
+				firstErr = err
+				return
+			}
 		}
 
 		grace := s.missingGraceWindow
@@ -398,9 +401,22 @@ func (s *Service) notifyWatchRootsChanged() {
 	}
 }
 
+const (
+	defaultWatchSafetyReconcileInterval = 6 * time.Hour
+)
+
 func (s *Service) runQuickReconcileLoop(ctx context.Context, interval time.Duration) {
 	defer s.bgWG.Done()
-	ticker := time.NewTicker(interval)
+	// When Linux inotify is active and the caller did not override quickReconcileInterval
+	// to a custom short test interval, back off full-disk stat walks to a 6-hour safety net
+	// (re-checking watcher health every 10 minutes so fallback stays automatic if inotify exits).
+	useWatchBackoff := interval >= defaultQuickReconcileInterval
+	lastReconcile := time.Now()
+	tickInterval := interval
+	if useWatchBackoff {
+		tickInterval = interval
+	}
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
 	for {
@@ -409,6 +425,10 @@ func (s *Service) runQuickReconcileLoop(ctx context.Context, interval time.Durat
 			if s.cfgMgr != nil && !s.cfgMgr.ReadOnly().Media.Enabled {
 				continue
 			}
+			if useWatchBackoff && s.watchActive.Load() && time.Since(lastReconcile) < defaultWatchSafetyReconcileInterval {
+				continue
+			}
+			lastReconcile = time.Now()
 			if _, err := s.ReconcileDisk(ctx, true); err != nil && !errors.Is(err, context.Canceled) && s.logger != nil {
 				s.logger.Warn("media quick reconcile failed", "err", err)
 			}

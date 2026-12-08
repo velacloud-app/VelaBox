@@ -633,6 +633,32 @@ func (c *Client) GetTransferInfo(ctx context.Context) (*TransferInfo, error) {
 	return &info, nil
 }
 
+// MainDataResponse models a qBittorrent /api/v2/sync/maindata incremental delta payload.
+type MainDataResponse struct {
+	RID             int64                      `json:"rid"`
+	FullUpdate      bool                       `json:"full_update"`
+	Torrents        map[string]json.RawMessage `json:"torrents,omitempty"`
+	TorrentsRemoved []string                   `json:"torrents_removed,omitempty"`
+}
+
+// SyncMainData queries GET /api/v2/sync/maindata?rid=<rid> for incremental torrent state deltas.
+// Pass rid=0 on the initial call (or after host change/reset) to receive full_update=true.
+func (c *Client) SyncMainData(ctx context.Context, rid int64) (*MainDataResponse, error) {
+	if rid < 0 {
+		rid = 0
+	}
+	endpoint := fmt.Sprintf("/api/v2/sync/maindata?rid=%d", rid)
+	body, err := c.doOK(ctx, http.MethodGet, endpoint, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp MainDataResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode sync maindata: %w", err)
+	}
+	return &resp, nil
+}
+
 // ListTorrents queries GET /api/v2/torrents/info optionally filtered by hashes, category, and tag.
 // Large hash slices are automatically chunked into batches of 50 to avoid HTTP 414 URI Too Long
 // and fetched concurrently with bounded workers while preserving deterministic chunk order.

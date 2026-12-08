@@ -306,6 +306,17 @@ func ProbeMP4(rs io.ReadSeeker) (*ProbeResult, error) {
 		case "moov":
 			foundValidBox = true
 			foundMoov = true
+			// Bulk-read moov atom into memory in a single syscall when <= mp4MaxReadBytes
+			// to eliminate dozens of small Seek+Read FUSE/disk syscalls during nested parsing.
+			if moovLen := boxEnd - dataStart; moovLen > 0 && moovLen <= mp4MaxReadBytes {
+				if moovBuf := p.readSlice(dataStart, boxEnd, mp4MaxReadBytes); len(moovBuf) > 0 {
+					origRS := p.rs
+					p.rs = bytes.NewReader(moovBuf)
+					p.parseMoov(0, int64(len(moovBuf)), 1)
+					p.rs = origRS
+					break
+				}
+			}
 			p.parseMoov(dataStart, boxEnd, 1)
 		case "mdat", "free", "skip", "wide", "moof", "meta", "uuid":
 			foundValidBox = true

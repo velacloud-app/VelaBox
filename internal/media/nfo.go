@@ -588,6 +588,13 @@ func writeXMLAtomically(path string, v any) error {
 	buf.Write(body)
 	buf.WriteByte('\n')
 
+	// Skip temp-create + fsync + rename when the on-disk NFO already matches byte-for-byte.
+	if fi, sErr := os.Stat(path); sErr == nil && fi.Mode().IsRegular() && fi.Size() == int64(buf.Len()) {
+		if existing, rErr := os.ReadFile(path); rErr == nil && bytes.Equal(existing, buf.Bytes()) {
+			return nil
+		}
+	}
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir nfo dir: %w", err)

@@ -4,9 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
+)
+
+const (
+	defaultJobHardTimeout = 30 * time.Minute
+	jitterMinInterval     = 10 * time.Second
 )
 
 // JobFunc defines a background job callback.
@@ -110,6 +116,21 @@ func (s *Scheduler) Start(ctx context.Context) {
 				case <-timer.C:
 				}
 			}
+			// For intervals >= 10s, apply +-10% jitter per tick to prevent periodic
+			// thundering-herd collisions on NAS disks and SQLite write locks.
+			if e.interval >= jitterMinInterval {
+				for {
+					wait := jitterDuration(e.interval)
+					timer := time.NewTimer(wait)
+					select {
+					case <-runCtx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+						s.execute(runCtx, e)
+					}
+				}
+			}
 			ticker := time.NewTicker(e.interval)
 			defer ticker.Stop()
 			for {
@@ -124,12 +145,31 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}
 }
 
+func jitterDuration(base time.Duration) time.Duration {
+	if base < jitterMinInterval {
+		return base
+	}
+	spread := int64(base / 5) // +-10% total span of 20%
+	if spread <= 0 {
+		return base
+	}
+	offset := rand.Int64N(spread) - spread/2
+	return base + time.Duration(offset)
+}
+
 func (s *Scheduler) execute(ctx context.Context, e *jobEntry) {
 	if !e.running.CompareAndSwap(false, true) {
 		log.Printf("[Scheduler] skip overlapping job: %s", e.name)
 		return
 	}
 	defer e.running.Store(false)
+
+	jobCtx := ctx
+	var jobCancel context.CancelFunc
+	if e.interval >= time.Minute {
+		jobCtx, jobCancel = context.WithTimeout(ctx, defaultJobHardTimeout)
+		defer jobCancel()
+	}
 
 	var err error
 	func() {
@@ -139,7 +179,7 @@ func (s *Scheduler) execute(ctx context.Context, e *jobEntry) {
 				log.Printf("[Scheduler] panic recovered in job %s: %v", e.name, r)
 			}
 		}()
-		err = e.fn(ctx)
+		err = e.fn(jobCtx)
 	}()
 
 	e.runCount.Add(1)

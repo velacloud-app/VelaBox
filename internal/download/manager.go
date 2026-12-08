@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -134,7 +135,28 @@ const (
 	defaultTorrentSnapshotTTL = 2 * time.Second
 	qbVersionCacheTTL         = 60 * time.Second
 	qbCategoriesCacheTTL      = 60 * time.Second
+	qbRatioCheckpointInterval = 15 * time.Minute
+	qbUnorgLogRepeatInterval  = 1 * time.Hour
 )
+
+type qbSyncMainDataClient interface {
+	SyncMainData(ctx context.Context, rid int64) (*qb.MainDataResponse, error)
+}
+
+type persistedTorrentSig struct {
+	name        string
+	source      string
+	mediaType   model.MediaType
+	category    string
+	tags        string
+	savePath    string
+	contentPath string
+	size        int64
+	state       string
+	progressPct int
+	organized   bool
+	completed   bool
+}
 
 type torrentListFlight struct {
 	done       chan struct{}
@@ -155,9 +177,16 @@ type Manager struct {
 	now      func() time.Time
 	pollWait time.Duration
 
-	syncMu          sync.Mutex
-	lastSyncAt      time.Time
-	lastSyncSummary *SyncResult
+	syncMu             sync.Mutex
+	lastSyncAt         time.Time
+	lastSyncSummary    *SyncResult
+	syncRID            int64
+	syncHost           string
+	syncTorrents       map[string]model.QBTorrent
+	lastPersistedSigs  map[string]persistedTorrentSig
+	lastFullPersistAt  time.Time
+	lastUnorgLogCount  int
+	lastUnorgLogAt     time.Time
 
 	torCacheMu   sync.Mutex
 	torCacheGen  uint64
@@ -746,9 +775,18 @@ func (m *Manager) SyncTorrents(ctx context.Context) (*SyncResult, error) {
 	}
 	if res != nil {
 		if res.CompletedUnorganized > 0 {
-			applog.Infof("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d / 待整理入库 %d）",
-				res.Total, res.Downloading, res.Seeding, res.CompletedUnorganized)
+			now := m.now()
+			if res.CompletedUnorganized != m.lastUnorgLogCount || m.lastUnorgLogAt.IsZero() || now.Sub(m.lastUnorgLogAt) >= qbUnorgLogRepeatInterval {
+				m.lastUnorgLogCount = res.CompletedUnorganized
+				m.lastUnorgLogAt = now
+				applog.Infof("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d / 待整理入库 %d）",
+					res.Total, res.Downloading, res.Seeding, res.CompletedUnorganized)
+			} else {
+				applog.Debugf("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d / 待整理入库 %d）",
+					res.Total, res.Downloading, res.Seeding, res.CompletedUnorganized)
+			}
 		} else {
+			m.lastUnorgLogCount = 0
 			applog.Debugf("download", "qB 同步完成：总计 %d（下载中 %d / 做种中 %d）",
 				res.Total, res.Downloading, res.Seeding)
 		}
@@ -805,9 +843,54 @@ func cloneSyncSummary(src *SyncResult) *SyncResult {
 	return &cp
 }
 
+func (m *Manager) fetchTorrentsIncrementalLocked(ctx context.Context, qbHost string) ([]model.QBTorrent, error) {
+	if qbHost != m.syncHost {
+		m.syncHost = qbHost
+		m.syncRID = 0
+		m.syncTorrents = nil
+		m.lastPersistedSigs = nil
+		m.lastFullPersistAt = time.Time{}
+	}
+	if sc, ok := m.qb.(qbSyncMainDataClient); ok {
+		md, err := sc.SyncMainData(ctx, m.syncRID)
+		if err == nil && md != nil {
+			if md.FullUpdate || m.syncTorrents == nil {
+				m.syncTorrents = make(map[string]model.QBTorrent, len(md.Torrents))
+			}
+			for _, remHash := range md.TorrentsRemoved {
+				h := strings.ToLower(strings.TrimSpace(remHash))
+				if h != "" {
+					delete(m.syncTorrents, h)
+				}
+			}
+			for rawHash, rawPatch := range md.Torrents {
+				h := strings.ToLower(strings.TrimSpace(rawHash))
+				if h == "" || len(rawPatch) == 0 {
+					continue
+				}
+				cur := m.syncTorrents[h]
+				if uErr := json.Unmarshal(rawPatch, &cur); uErr == nil {
+					cur.Hash = h
+					m.syncTorrents[h] = cur
+				}
+			}
+			m.syncRID = md.RID
+			out := make([]model.QBTorrent, 0, len(m.syncTorrents))
+			for _, t := range m.syncTorrents {
+				out = append(out, t)
+			}
+			return out, nil
+		}
+		// Graceful fallback to ListTorrents (e.g., older qB or mock servers without /sync/maindata).
+		m.syncRID = 0
+		m.syncTorrents = nil
+	}
+	return m.qb.ListTorrents(ctx, nil, "", "")
+}
+
 func (m *Manager) syncTorrentsLocked(ctx context.Context) (*SyncResult, error) {
 	qbHost := m.currentQBHost()
-	torrents, err := m.qb.ListTorrents(ctx, nil, "", "")
+	torrents, err := m.fetchTorrentsIncrementalLocked(ctx, qbHost)
 	if err != nil {
 		return nil, fmt.Errorf("list qbittorrent torrents: %w", err)
 	}
@@ -938,15 +1021,58 @@ func (m *Manager) syncTorrentsLocked(ctx context.Context) (*SyncResult, error) {
 	}
 
 	if m.store != nil {
-		if err := m.store.SyncDownloadTasksBatch(store.DownloadSyncBatchInput{
-			Tasks:               batchTasks,
-			ProtectedHashes:     protectedHashes,
-			DeletePendingHashes: deletePendingHashes,
-			CompletedHashes:     completedHashes,
-			CompletedAt:         m.now(),
-			ActiveHashes:        activeHashes,
-		}); err != nil {
-			return nil, fmt.Errorf("sync download tasks batch: %w", err)
+		// Compute semantic signatures so pure 1-byte upload/ratio ticks during idle seeding
+		// skip full 54-row × 8-index SQLite WAL rewrites; persist immediately on any structural/state
+		// change or at least once every 15 minutes as a ratio/upload checkpoint.
+		now := m.now()
+		curSigs := make(map[string]persistedTorrentSig, len(batchTasks))
+		needPersist := m.lastFullPersistAt.IsZero() ||
+			now.Sub(m.lastFullPersistAt) >= qbRatioCheckpointInterval ||
+			len(protectedHashes) > 0 ||
+			len(deletePendingHashes) > 0 ||
+			len(m.lastPersistedSigs) != len(batchTasks)
+
+		for _, dt := range batchTasks {
+			pct := int(dt.Progress * 100)
+			if dt.Progress >= 0.9999 {
+				pct = 100
+			}
+			sig := persistedTorrentSig{
+				name:        dt.Name,
+				source:      dt.Source,
+				mediaType:   dt.MediaType,
+				category:    dt.Category,
+				tags:        dt.Tags,
+				savePath:    dt.SavePath,
+				contentPath: dt.ContentPath,
+				size:        dt.Size,
+				state:       dt.State,
+				progressPct: pct,
+				organized:   dt.Organized,
+				completed:   pct == 100,
+			}
+			curSigs[dt.Hash] = sig
+			if !needPersist {
+				prev, ok := m.lastPersistedSigs[dt.Hash]
+				if !ok || prev != sig {
+					needPersist = true
+				}
+			}
+		}
+
+		if needPersist {
+			if err := m.store.SyncDownloadTasksBatch(store.DownloadSyncBatchInput{
+				Tasks:               batchTasks,
+				ProtectedHashes:     protectedHashes,
+				DeletePendingHashes: deletePendingHashes,
+				CompletedHashes:     completedHashes,
+				CompletedAt:         now,
+				ActiveHashes:        activeHashes,
+			}); err != nil {
+				return nil, fmt.Errorf("sync download tasks batch: %w", err)
+			}
+			m.lastPersistedSigs = curSigs
+			m.lastFullPersistAt = now
 		}
 		unorg, err := m.store.ListUnorganizedCompletedDownloads()
 		if err != nil {

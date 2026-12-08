@@ -100,6 +100,7 @@ type Client struct {
 	cachedHTTP  *http.Client
 	cachedProxy string
 	cachedTO    int
+	reqSem      chan struct{}
 }
 
 // NewClient constructs a new M-Team API client backed by the given config.Manager.
@@ -107,6 +108,7 @@ func NewClient(cfgMgr *config.Manager, opts ...Option) *Client {
 	c := &Client{
 		cfgMgr:         cfgMgr,
 		retryBaseDelay: defaultRetryBaseDelay,
+		reqSem:         make(chan struct{}, 4),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -423,6 +425,14 @@ func (c *Client) httpClient(cfg *config.MTeamConfig) *http.Client {
 // doRequest executes an HTTP request with M-Team headers and up to maxRetries attempts
 // using linear backoff on network errors, HTTP 429, or HTTP >= 500.
 func (c *Client) doRequest(ctx context.Context, method, targetURL string, body []byte, contentType, accept string) (int, []byte, error) {
+	if c.reqSem != nil {
+		select {
+		case c.reqSem <- struct{}{}:
+			defer func() { <-c.reqSem }()
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
 	cfg := &c.getConfig().MTeam
 	hc := c.httpClient(cfg)
 

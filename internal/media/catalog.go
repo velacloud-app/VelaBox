@@ -21,12 +21,12 @@ func NewLocalCatalog(svc *Service) *LocalCatalog {
 	return &LocalCatalog{svc: svc}
 }
 
-// GetCounts returns movie, series, and episode counts from the local SQLite media library.
+// GetCounts returns movie, series, and episode counts from the in-memory CatalogSnapshot.
 func (c *LocalCatalog) GetCounts() (*model.EmbyCounts, error) {
 	if c == nil || c.svc == nil || c.svc.store == nil {
 		return nil, errors.New("local catalog service unavailable")
 	}
-	stats, err := c.svc.store.GetMediaStats("default")
+	stats, err := c.svc.GetStats("default")
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +86,9 @@ func (c *LocalCatalog) ListCatalogItems() ([]model.EmbyItem, error) {
 	if c == nil || c.svc == nil || c.svc.store == nil {
 		return nil, errors.New("local catalog service unavailable")
 	}
+	if snap, err := c.svc.getCatalogSnapshot(); err == nil && snap != nil {
+		return snap.listAllEmbyItems(), nil
+	}
 	return c.svc.store.ListAllMediaItemsForCatalog()
 }
 
@@ -106,6 +109,56 @@ func (c *LocalCatalog) ExistsMovie(tmdbID, title, year string) (bool, *model.Emb
 	title = strings.TrimSpace(title)
 	year = strings.TrimSpace(year)
 	if tmdbID == "" && title == "" {
+		return false, nil, nil
+	}
+
+	// Fast path: resolve entirely from in-memory CatalogSnapshot (zero SQLite queries).
+	if snap, err := c.svc.getCatalogSnapshot(); err == nil && snap != nil {
+		if tmdbID != "" {
+			if si := snap.moviesByTMDB[tmdbID]; si != nil {
+				ei := snap.toEmbyItem(si)
+				return true, &ei, nil
+			}
+		}
+		if title == "" {
+			return false, nil, nil
+		}
+		titleLower := strings.ToLower(title)
+		var exactMatch, normYearless *snapItem
+		normQuery := ai.NormalizeTitle(title)
+		for _, si := range snap.topVisible {
+			if si.raw.ItemType != "movie" {
+				continue
+			}
+			if tmdbID != "" && si.raw.TMDBID != "" && si.raw.TMDBID != tmdbID {
+				continue
+			}
+			if strings.EqualFold(si.raw.Title, titleLower) || strings.EqualFold(si.raw.OriginalTitle, titleLower) {
+				if year == "" || si.raw.Year == year {
+					if exactMatch == nil || (strings.EqualFold(si.raw.Title, titleLower) && !strings.EqualFold(exactMatch.raw.Title, titleLower)) {
+						exactMatch = si
+					}
+					continue
+				}
+			}
+			if normQuery != "" && (si.normTitle == normQuery || si.normOrigTitle == normQuery) {
+				if year != "" && si.raw.Year != "" {
+					if si.raw.Year == year && exactMatch == nil {
+						exactMatch = si
+					}
+				} else if normYearless == nil {
+					normYearless = si
+				}
+			}
+		}
+		if exactMatch != nil {
+			ei := snap.toEmbyItem(exactMatch)
+			return true, &ei, nil
+		}
+		if normYearless != nil {
+			ei := snap.toEmbyItem(normYearless)
+			return true, &ei, nil
+		}
 		return false, nil, nil
 	}
 
@@ -193,6 +246,59 @@ func (c *LocalCatalog) MissingEpisodes(tmdbID, title string, season, totalEpisod
 	}
 	if startEpisode <= 0 {
 		startEpisode = 1
+	}
+
+	// Fast path: resolve series and episode numbers directly from in-memory CatalogSnapshot.
+	if snap, err := c.svc.getCatalogSnapshot(); err == nil && snap != nil {
+		tmdbClean := strings.TrimSpace(tmdbID)
+		titleClean := strings.TrimSpace(title)
+		var matched *snapItem
+		if tmdbClean != "" {
+			matched = snap.seriesByTMDB[tmdbClean]
+		}
+		if matched == nil && titleClean != "" {
+			normQuery := ai.NormalizeTitle(titleClean)
+			for _, si := range snap.topVisible {
+				if si.raw.ItemType != "series" {
+					continue
+				}
+				if tmdbClean != "" && si.raw.TMDBID != "" && si.raw.TMDBID != tmdbClean {
+					continue
+				}
+				if strings.EqualFold(si.raw.Title, titleClean) || strings.EqualFold(si.raw.OriginalTitle, titleClean) ||
+					(normQuery != "" && (si.normTitle == normQuery || si.normOrigTitle == normQuery)) {
+					matched = si
+					break
+				}
+			}
+		}
+		if matched == nil {
+			if totalEpisodes < startEpisode {
+				return nil, false, nil
+			}
+			missing := make([]int, 0, totalEpisodes-startEpisode+1)
+			for ep := startEpisode; ep <= totalEpisodes; ep++ {
+				missing = append(missing, ep)
+			}
+			return missing, false, nil
+		}
+		if totalEpisodes < startEpisode {
+			return nil, true, nil
+		}
+		eps := snap.episodesBySeries[matched.raw.ID]
+		existing := make(map[int]struct{}, len(eps))
+		for _, ep := range eps {
+			if ep.raw.SeasonNumber == season && ep.raw.EpisodeNumber > 0 {
+				existing[ep.raw.EpisodeNumber] = struct{}{}
+			}
+		}
+		var missing []int
+		for ep := startEpisode; ep <= totalEpisodes; ep++ {
+			if _, ok := existing[ep]; !ok {
+				missing = append(missing, ep)
+			}
+		}
+		return missing, true, nil
 	}
 
 	seriesID, err := c.findLocalSeriesID(tmdbID, title)

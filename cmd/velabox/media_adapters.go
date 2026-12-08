@@ -304,7 +304,8 @@ func (h *hybridLibraryAdapter) SyncLibrary(ctx context.Context, st *store.Store)
 		return h.emby.SyncLibrary(ctx, st)
 	}
 	if h.useLocalMedia() {
-		if _, err := h.media.ScanAll(ctx, false); err != nil && !errors.Is(err, media.ErrScanAlreadyRunning) {
+		scanStatus, err := h.media.ScanAll(ctx, false)
+		if err != nil && !errors.Is(err, media.ErrScanAlreadyRunning) {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -318,7 +319,15 @@ func (h *hybridLibraryAdapter) SyncLibrary(ctx context.Context, st *store.Store)
 		if targetStore == nil {
 			targetStore = h.st
 		}
-		if targetStore != nil {
+		// ScanAll already mirrored emby_items when mutations occurred on h.st; only write
+		// when targeting a different store or when emby_items is out of sync/empty.
+		needReplace := targetStore != nil && (targetStore != h.st || (scanStatus.AddedItems == 0 && scanStatus.UpdatedItems == 0 && scanStatus.MissingFiles == 0))
+		if needReplace && targetStore == h.st {
+			if existing, cErr := targetStore.ListEmbyItems("", 1); cErr == nil && len(existing) > 0 && len(items) > 0 {
+				needReplace = false
+			}
+		}
+		if needReplace {
 			if err := targetStore.ReplaceEmbyItems(items); err != nil {
 				return nil, err
 			}

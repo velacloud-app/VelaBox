@@ -53,8 +53,9 @@ func acceptsHTML(r *http.Request) bool {
 }
 
 func (s *Server) registerMediaRoutes(mux *http.ServeMux) {
-	// VelaCinema Hub, Capabilities, Libraries, Browsing & Detail
+	// VelaCinema Hub, Stats, Capabilities, Libraries, Browsing & Detail
 	mux.HandleFunc("GET /api/v1/media/hub", s.handleMediaHub)
+	mux.HandleFunc("GET /api/v1/media/stats", s.handleMediaStats)
 	mux.HandleFunc("GET /api/v1/media/capabilities", s.handleMediaCapabilities)
 	mux.HandleFunc("GET /api/v1/media/libraries", s.handleMediaLibraries)
 	mux.HandleFunc("GET /api/v1/media/items", s.handleMediaListItems)
@@ -352,6 +353,26 @@ func (s *Server) handleMediaHub(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, hub)
 }
 
+func (s *Server) handleMediaStats(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	st, err := s.deps.Media.GetStats(mediaProfileFromQuery(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("load media stats failed: %v", err))
+		return
+	}
+	enabled := true
+	if s.cfgMgr != nil {
+		enabled = s.getConfigRO().Media.Enabled
+	}
+	writeOKWithETag(w, r, map[string]any{
+		"enabled": enabled,
+		"stats":   st,
+	})
+}
+
 func (s *Server) handleMediaCapabilities(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Media == nil {
 		writeServiceUnavailable(w, "media")
@@ -379,7 +400,7 @@ func (s *Server) handleMediaLibraries(w http.ResponseWriter, r *http.Request) {
 	if libs == nil {
 		libs = []model.MediaLibrary{}
 	}
-	writeOK(w, libs)
+	writeOKWithETag(w, r, libs)
 }
 
 func (s *Server) handleMediaListItems(w http.ResponseWriter, r *http.Request) {
@@ -909,7 +930,7 @@ func (s *Server) handleMediaListCollections(w http.ResponseWriter, r *http.Reque
 	if cols == nil {
 		cols = []model.MediaCollection{}
 	}
-	writeOK(w, cols)
+	writeOKWithETag(w, r, cols)
 }
 
 func (s *Server) handleMediaGetCollection(w http.ResponseWriter, r *http.Request) {

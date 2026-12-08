@@ -63,10 +63,71 @@ const (
 	maxPageSize         = 200
 	maxPaginationPage   = 1_000_000
 	gzipMinLength       = 1024
-	maxGzipPooledBufCap = 64 << 10 // 64 KiB
+	maxGzipPooledBufCap = 64 << 10  // 64 KiB
+	maxJSONPooledBufCap = 256 << 10 // 256 KiB
 	qbTorrentsCacheTTL  = 3 * time.Second
 	qbTorrentsStaleTTL  = 30 * time.Second
 )
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+func getJSONBuf() *bytes.Buffer {
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putJSONBuf(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > maxJSONPooledBufCap {
+		return
+	}
+	buf.Reset()
+	jsonBufPool.Put(buf)
+}
+
+func gzipBytesBestSpeed(raw []byte) []byte {
+	if len(raw) < gzipMinLength {
+		return nil
+	}
+	buf := getJSONBuf()
+	defer putJSONBuf(buf)
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(buf)
+	_, wErr := gz.Write(raw)
+	cErr := gz.Close()
+	gz.Reset(io.Discard)
+	gzipWriterPool.Put(gz)
+	if wErr != nil || cErr != nil || buf.Len() == 0 || buf.Len() >= len(raw) {
+		return nil
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out
+}
+
+func isPrecompressedContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = ct[:semi]
+	}
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if strings.HasPrefix(ct, "image/") && ct != "image/svg+xml" && ct != "image/bmp" {
+		return true
+	}
+	return strings.HasPrefix(ct, "video/") ||
+		strings.HasPrefix(ct, "audio/") ||
+		ct == "application/gzip" ||
+		ct == "application/zip" ||
+		ct == "application/zstd" ||
+		ct == "application/octet-stream" ||
+		ct == "font/woff2"
+}
 
 var gzipWriterPool = sync.Pool{
 	New: func() any {
@@ -101,13 +162,14 @@ type PagedResult struct {
 }
 
 type dashboardFlight struct {
-	done       chan struct{}
-	gen        uint64
-	payload    []byte
-	err        error
-	waiters    int
-	background bool
-	cancel     context.CancelFunc
+	done        chan struct{}
+	gen         uint64
+	payload     []byte
+	payloadGzip []byte
+	err         error
+	waiters     int
+	background  bool
+	cancel      context.CancelFunc
 }
 
 type qbTorrentsFlight struct {
@@ -138,6 +200,7 @@ type Server struct {
 	dashCacheGen     uint64
 	dashCacheAt      time.Time
 	dashCachePayload []byte
+	dashCacheGzip    []byte
 	dashFlight       *dashboardFlight
 
 	qbCacheMu      sync.Mutex
@@ -405,7 +468,10 @@ func (tw *statusTrackResponseWriter) Unwrap() http.ResponseWriter {
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tw := &statusTrackResponseWriter{ResponseWriter: w}
+		tw := &statusTrackResponseWriter{
+			ResponseWriter: w,
+			statusCode:     http.StatusOK,
+		}
 		defer func() {
 			if rec := recover(); rec != nil {
 				slog.Error("http handler panic recovered", "path", r.URL.Path, "panic", rec)
@@ -436,8 +502,9 @@ func shouldBypassGzip(r *http.Request) bool {
 	return strings.HasPrefix(p, "/api/v1/media/stream/") ||
 		strings.HasPrefix(p, "/api/v1/media/remux/") ||
 		strings.HasPrefix(p, "/api/v1/media/hls/") ||
-		strings.HasPrefix(p, "/api/v1/media/subtitles/") ||
-		strings.HasPrefix(p, "/api/v1/media/artwork/")
+		strings.HasPrefix(p, "/api/v1/media/artwork/") ||
+		p == "/api/v1/poster" ||
+		strings.HasSuffix(p, "/poster")
 }
 
 func (s *Server) gzipMiddleware(next http.Handler) http.Handler {
@@ -520,8 +587,9 @@ func (gw *gzipResponseWriter) Write(p []byte) (int, error) {
 		gw.buf = append(gw.buf, p...)
 		return len(p), nil
 	}
-	// If handler set Content-Encoding before crossing threshold, bypass compression.
-	if gw.Header().Get("Content-Encoding") != "" {
+	// If handler set Content-Encoding or an already-compressed media Content-Type before
+	// crossing the threshold, bypass gzip cleanly without wasting CPU.
+	if gw.Header().Get("Content-Encoding") != "" || isPrecompressedContentType(gw.Header().Get("Content-Type")) {
 		gw.decided = true
 		gw.ResponseWriter.WriteHeader(gw.statusCode)
 		if len(gw.buf) > 0 {
@@ -825,6 +893,7 @@ func (s *Server) invalidateDashboardCache() {
 	s.dashCacheMu.Lock()
 	s.dashCacheGen++
 	s.dashCachePayload = nil
+	s.dashCacheGzip = nil
 	s.dashCacheAt = time.Time{}
 	s.dashFlight = nil
 	s.dashCacheMu.Unlock()
@@ -885,7 +954,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	forceRefresh := parseQueryBool(r, "refresh")
 	if ttl := s.deps.DashboardCacheTTL; ttl > 0 && !forceRefresh {
-		payload, err := s.getDashboardPayloadCached(r.Context(), ttl)
+		payload, gzPayload, err := s.getDashboardPayloadCached(r.Context(), ttl)
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -894,6 +963,15 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		addVaryHeader(w.Header(), "Accept-Encoding")
+		if len(gzPayload) > 0 && acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gzPayload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(gzPayload)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)
 		return
@@ -904,7 +982,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, s.buildDashboardData(r.Context()))
 }
 
-func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duration) ([]byte, error) {
+func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duration) ([]byte, []byte, error) {
 	now := time.Now()
 	staleTTL := ttl * 10
 	if staleTTL < 60*time.Second {
@@ -915,17 +993,17 @@ func (s *Server) getDashboardPayloadCached(ctx context.Context, ttl time.Duratio
 	if len(s.dashCachePayload) > 0 {
 		age := now.Sub(s.dashCacheAt)
 		if age < ttl {
-			payload := s.dashCachePayload
+			payload, gz := s.dashCachePayload, s.dashCacheGzip
 			s.dashCacheMu.Unlock()
-			return payload, nil
+			return payload, gz, nil
 		}
 		if age < staleTTL {
-			payload := s.dashCachePayload
+			payload, gz := s.dashCachePayload, s.dashCacheGzip
 			if s.dashFlight == nil {
 				s.startDashboardFlightLocked(true)
 			}
 			s.dashCacheMu.Unlock()
-			return payload, nil
+			return payload, gz, nil
 		}
 	}
 	if f := s.dashFlight; f != nil {
@@ -957,12 +1035,18 @@ func (s *Server) startDashboardFlightLocked(background bool) *dashboardFlight {
 	go func() {
 		defer cancel()
 		payload, err := s.buildDashboardJSON(flightCtx)
+		var gz []byte
+		if err == nil && len(payload) > 0 {
+			gz = gzipBytesBestSpeed(payload)
+		}
 
 		s.dashCacheMu.Lock()
 		f.payload = payload
+		f.payloadGzip = gz
 		f.err = err
 		if err == nil && len(payload) > 0 && s.dashCacheGen == f.gen {
 			s.dashCachePayload = payload
+			s.dashCacheGzip = gz
 			s.dashCacheAt = time.Now()
 		}
 		if s.dashFlight == f {
@@ -974,10 +1058,10 @@ func (s *Server) startDashboardFlightLocked(background bool) *dashboardFlight {
 	return f
 }
 
-func (s *Server) waitDashboardFlight(ctx context.Context, f *dashboardFlight) ([]byte, error) {
+func (s *Server) waitDashboardFlight(ctx context.Context, f *dashboardFlight) ([]byte, []byte, error) {
 	select {
 	case <-f.done:
-		return f.payload, f.err
+		return f.payload, f.payloadGzip, f.err
 	case <-ctx.Done():
 		s.dashCacheMu.Lock()
 		f.waiters--
@@ -988,7 +1072,7 @@ func (s *Server) waitDashboardFlight(ctx context.Context, f *dashboardFlight) ([
 			f.cancel()
 		}
 		s.dashCacheMu.Unlock()
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 }
 
@@ -1336,7 +1420,19 @@ func (s *Server) buildDashboardData(ctx context.Context) map[string]any {
 		out["media"] = mediaSummary
 	}
 	if storageSummary != nil {
-		out["storage_guard"] = *storageSummary
+		// Trim per-item dry-run/cleanup arrays on the dashboard summary payload (which can
+		// account for >95% of dashboard JSON size); full per-item details remain available
+		// on /api/v1/storage/status and /api/v1/storage/logs.
+		stCopy := *storageSummary
+		if stCopy.LastReport != nil {
+			lr := *stCopy.LastReport
+			if lr.DryRun && lr.WouldDeleteCount == 0 && len(lr.Items) > 0 {
+				lr.WouldDeleteCount = len(lr.Items)
+			}
+			lr.Items = nil
+			stCopy.LastReport = &lr
+		}
+		out["storage_guard"] = stCopy
 	}
 
 	return out
@@ -3998,6 +4094,7 @@ func (s *Server) handleAISubscriptionAuditRun(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid subscription audit payload: %v", err))
 		return
 	}
+	clearWriteDeadline(w)
 	rep, err := svc.AuditSubscriptions(r.Context(), req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, fmt.Sprintf("audit subscriptions failed: %v", err))
@@ -4279,9 +4376,21 @@ func (s *Server) handleOrganizerIgnore(w http.ResponseWriter, r *http.Request) {
 // --- Helpers ---
 
 func writeJSON(w http.ResponseWriter, status int, payload APIResponse) {
+	buf := getJSONBuf()
+	defer putJSONBuf(buf)
+	if err := json.NewEncoder(buf).Encode(payload); err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"code":500,"message":"json encode failed"}` + "\n"))
+		return
+	}
+	raw := buf.Bytes()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if w.Header().Get("Content-Encoding") == "" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(raw)
 }
 
 func writeOK(w http.ResponseWriter, data any) {
@@ -4290,6 +4399,34 @@ func writeOK(w http.ResponseWriter, data any) {
 		Message: "ok",
 		Data:    data,
 	})
+}
+
+func writeOKWithETag(w http.ResponseWriter, r *http.Request, data any) {
+	buf := getJSONBuf()
+	defer putJSONBuf(buf)
+	if err := json.NewEncoder(buf).Encode(APIResponse{
+		Code:    0,
+		Message: "ok",
+		Data:    data,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, "json encode failed")
+		return
+	}
+	raw := buf.Bytes()
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if w.Header().Get("Content-Encoding") == "" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

@@ -412,7 +412,63 @@ func (s *Service) IndexOrganizedFile(ctx context.Context, rec model.OrganizeReco
 	if hydrateTargetID != "" && leafItem != nil && leafItem.ItemType != "video" {
 		s.hydrateItemAsync(hydrateTargetID)
 	}
+	// Prewarm embedded text subtitle cache asynchronously (bounded by subtitleCache semaphore)
+	// so first-time playback of newly organized media loads subtitles in <1ms.
+	if s.subCache != nil && s.transcode != nil && leafItem != nil {
+		s.prewarmEmbeddedSubtitlesAsync(cleanPath, fi.Size(), fi.ModTime().Unix())
+	}
 	return nil
+}
+
+func (s *Service) prewarmEmbeddedSubtitlesAsync(filePath string, size, mtime int64) {
+	if s == nil || s.store == nil || s.subCache == nil || s.transcode == nil {
+		return
+	}
+	caps := s.transcode.DetectCapabilities()
+	if !caps.FFmpegAvailable || caps.FFmpegPath == "" {
+		return
+	}
+	mf, err := s.store.GetMediaFileByPath(filePath)
+	if err != nil || mf == nil {
+		return
+	}
+	subs, err := s.store.ListMediaSubtitles(mf.ID)
+	if err != nil || len(subs) == 0 {
+		return
+	}
+	firstIdx := -1
+	for _, sub := range subs {
+		if sub.Source == "embedded" && sub.StreamIndex >= 0 &&
+			!isBitmapSubtitleFormat(sub.Format) && isExtractableTextSubtitleFormat(sub.Format) {
+			firstIdx = sub.StreamIndex
+			break
+		}
+	}
+	if firstIdx < 0 {
+		return
+	}
+	mfCopy := *mf
+	if mfCopy.Size <= 0 {
+		mfCopy.Size = size
+	}
+	if mfCopy.Mtime == 0 {
+		mfCopy.Mtime = mtime
+	}
+	s.lifecycleMu.Lock()
+	if s.closed {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	s.bgWG.Add(1)
+	s.lifecycleMu.Unlock()
+	go func() {
+		defer s.bgWG.Done()
+		bgCtx := s.baseCtx
+		if bgCtx == nil {
+			bgCtx = context.Background()
+		}
+		_, _ = s.extractEmbeddedSubtitleCached(bgCtx, &mfCopy, firstIdx)
+	}()
 }
 
 func (s *Service) resolveLibraryForPath(cleanPath string, recType, analysisType model.MediaType) (model.MediaLibrary, string, error) {
@@ -618,10 +674,14 @@ func (s *Service) updateScanStatus(fn func(*model.MediaScanStatus)) model.MediaS
 }
 
 func (s *Service) notifyScanComplete() {
+	s.notifyScanCompleteWithMutation(true)
+}
+
+func (s *Service) notifyScanCompleteWithMutation(mutated bool) {
 	if s == nil {
 		return
 	}
-	if s.artwork != nil {
+	if mutated && s.artwork != nil {
 		s.artwork.ClearLocalStatCache()
 	}
 	s.scanMu.Lock()
@@ -1082,6 +1142,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 		}
 	}
 
+	hydratedCount := 0
 	if hydrate && ctx.Err() == nil {
 		hasTMDB := s.tmdb != nil && strings.TrimSpace(cfg.TMDB.APIKey) != ""
 		hasFallback := s.douban != nil || (s.bangumi != nil && cfg.Bangumi.Enabled)
@@ -1098,14 +1159,15 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 			s.updateScanStatus(func(cur *model.MediaScanStatus) {
 				cur.Phase = "hydrating"
 			})
-			hydrated := s.hydratePendingItems(ctx)
-			if ctx.Err() == nil && hydrated > 0 && hasTMDB {
+			hydratedCount = s.hydratePendingItems(ctx)
+			if ctx.Err() == nil && hydratedCount > 0 && hasTMDB {
 				_ = s.store.SyncTMDBCollections()
 			}
 		}
 	}
 
-	if ctx.Err() == nil {
+	didMutate := mutatedCount > 0 || hydratedCount > 0 || force
+	if ctx.Err() == nil && didMutate {
 		s.mirrorCatalogToEmbyItems()
 	}
 
@@ -1131,7 +1193,7 @@ func (s *Service) runScanLocked(ctx context.Context, hydrate, force bool) (model
 			modeLabel, elapsed, st.ScannedFiles, st.TotalFiles, st.AddedItems, st.UpdatedItems, st.MissingFiles,
 			st.HydrateDone, st.HydrateTotal, st.HydrateSucceeded)
 	}
-	s.notifyScanComplete()
+	s.notifyScanCompleteWithMutation(didMutate)
 	return st, firstErr
 }
 
@@ -1141,9 +1203,16 @@ func probeWithFastFallback(ctx context.Context, path, ffprobePath string) (*Prob
 		return nil, err
 	}
 	// Only invoke external ffprobe when pure-Go header parsing couldn't extract core metrics.
-	if ffprobePath != "" && (res.VideoCodec == "" || res.Width == 0 || res.DurationMS == 0) {
-		if upgraded, uErr := ProbeFile(ctx, path, ffprobePath); uErr == nil && upgraded != nil {
-			return upgraded, nil
+	// Call probeWithFFprobe directly instead of re-opening and re-parsing the container header.
+	if ffprobePath = strings.TrimSpace(ffprobePath); ffprobePath != "" && (res.VideoCodec == "" || res.Width == 0 || res.DurationMS == 0) {
+		if ffRes, uErr := probeWithFFprobe(ctx, path, ffprobePath); uErr == nil && ffRes != nil {
+			mergeProbeResult(res, ffRes)
+			res.ProbeSource = "ffprobe"
+			var sz int64
+			if fi, sErr := os.Stat(path); sErr == nil {
+				sz = fi.Size()
+			}
+			populateProbeSummary(res, sz)
 		}
 	}
 	return res, nil
@@ -2338,37 +2407,16 @@ func (s *Service) hydratePendingItems(ctx context.Context) int {
 	}
 	hasTMDB := s.tmdb != nil && s.cfgMgr != nil && strings.TrimSpace(s.cfgMgr.ReadOnly().TMDB.APIKey) != ""
 
-	// Gather top-level movies and series needing TMDB / multi-source enrichment.
+	// Gather top-level movies and series needing TMDB / multi-source enrichment via a single indexed SQL query.
 	var toHydrate []pendingHydrateTarget
-	offset := 0
-	const pageSize = 100
-	for {
-		if ctx.Err() != nil {
-			return 0
-		}
-		items, total, err := s.store.QueryMediaItems(store.MediaItemQuery{
-			Limit:  pageSize,
-			Offset: offset,
-			Sort:   "added_desc",
-		})
-		if err != nil || len(items) == 0 {
-			break
-		}
-		for _, it := range items {
-			if it.ItemType != "movie" && it.ItemType != "series" {
-				continue
-			}
-			if it.Overview == "" || it.PosterPath == "" || it.BackdropPath == "" || it.Rating == 0 || (hasTMDB && it.TMDBID == "") {
-				toHydrate = append(toHydrate, pendingHydrateTarget{
-					id:    it.ID,
-					title: it.Title,
-					year:  it.Year,
-				})
-			}
-		}
-		offset += len(items)
-		if offset >= total {
-			break
+	if rows, err := s.store.ListPendingHydrationItems(hasTMDB); err == nil {
+		toHydrate = make([]pendingHydrateTarget, 0, len(rows))
+		for _, r := range rows {
+			toHydrate = append(toHydrate, pendingHydrateTarget{
+				id:    r.ID,
+				title: r.Title,
+				year:  r.Year,
+			})
 		}
 	}
 

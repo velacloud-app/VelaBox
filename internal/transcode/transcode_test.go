@@ -325,16 +325,17 @@ func TestHLSSessionLifecycleDeduplicationServeAndCloseCleanup(t *testing.T) {
 		"-ac 2",
 		"-b:a 192k",
 		"-f hls",
+		"-hls_playlist_type event",
 		"-hls_time 4",
-		"-hls_list_size 30",
-		"-hls_flags delete_segments+independent_segments",
+		"-hls_list_size 0",
+		"-hls_flags independent_segments",
 	} {
 		if !strings.Contains(argLine, flag) {
 			t.Fatalf("expected ffmpeg args to contain %q, got: %s", flag, argLine)
 		}
 	}
-	if strings.Contains(argLine, "-hls_playlist_type") {
-		t.Fatalf("sliding-window HLS must not set -hls_playlist_type, got: %s", argLine)
+	if strings.Contains(argLine, "delete_segments") {
+		t.Fatalf("event VOD HLS must not set delete_segments, got: %s", argLine)
 	}
 	// Verify SessionBelongsToFile & IsSourcePathActive while HLS session is live.
 	if !m.SessionBelongsToFile(sid[0], "file-42") {

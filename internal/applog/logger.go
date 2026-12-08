@@ -27,6 +27,9 @@ const (
 	// DefaultMemCapacity keeps the latest 5000 structured entries in memory for instant UI queries.
 	DefaultMemCapacity = 5000
 	maxMessageRunes    = 4096
+	logWriteBufSize    = 32 * 1024
+	logWriteChanCap    = 4096
+	logFlushInterval   = 200 * time.Millisecond
 )
 
 // Level represents normalized log severity.
@@ -92,8 +95,16 @@ type segFile struct {
 	size int64
 }
 
+type logWriteCmd struct {
+	line   []byte
+	flush  chan struct{}
+	clear  chan error
+	stop   bool
+}
+
 // Store is a thread-safe, bounded (default 10 MiB) rotating JSONL log store
-// with an in-memory ring buffer for low-latency querying and live polling.
+// with a fixed-capacity circular ring buffer, O(1) level/module counters,
+// and an asynchronous 32 KiB buffered disk writer for zero-blocking logging.
 type Store struct {
 	mu            sync.RWMutex
 	dir           string
@@ -102,15 +113,31 @@ type Store struct {
 	memCap        int
 	echo          io.Writer
 
-	nextID     int64
-	activeSeq  int64
-	activeFile *os.File
-	activeSize int64
-	segments   []segFile
-	totalBytes int64
+	nextID         int64
+	ring           []Entry
+	ringHead       int
+	ringCount      int
+	countsByLevel  map[string]int
+	countsByModule map[string]int
+	closed         bool
 
-	entries []Entry
-	closed  bool
+	// Disk state owned exclusively by the background writer goroutine once started.
+	activeSeq      int64
+	activeFile     *os.File
+	activeBW       *bufio.Writer
+	activeSize     int64
+	segments       []segFile
+	totalBytes     int64
+	diskTotalBytes atomic.Int64
+	diskFileCount  atomic.Int64
+	pendingWrites  atomic.Int64
+	segPathsMu     sync.RWMutex
+	segPaths       []string
+
+	writeCh    chan logWriteCmd
+	writerDone chan struct{}
+	writerWG   sync.WaitGroup
+	closeOnce  sync.Once
 }
 
 var (
@@ -171,7 +198,16 @@ func NewStore(dir string, opts Options) (*Store, error) {
 		segmentBytes:  segBytes,
 		memCap:        memCap,
 		echo:          opts.Echo,
-		entries:       make([]Entry, 0, minInt(memCap, 512)),
+		ring:          make([]Entry, memCap),
+		countsByLevel: map[string]int{
+			"debug": 0,
+			"info":  0,
+			"warn":  0,
+			"error": 0,
+		},
+		countsByModule: make(map[string]int, 16),
+		writeCh:        make(chan logWriteCmd, logWriteChanCap),
+		writerDone:     make(chan struct{}),
 	}
 
 	if err := s.loadExistingLocked(); err != nil {
@@ -180,6 +216,10 @@ func NewStore(dir string, opts Options) (*Store, error) {
 	if err := s.openOrContinueActiveLocked(); err != nil {
 		return nil, err
 	}
+	s.publishDiskStatsLocked()
+
+	s.writerWG.Add(1)
+	go s.runDiskWriter()
 	return s, nil
 }
 
@@ -259,6 +299,10 @@ func (s *Store) loadExistingLocked() error {
 }
 
 func (s *Store) openOrContinueActiveLocked() error {
+	if s.activeBW != nil {
+		_ = s.activeBW.Flush()
+		s.activeBW = nil
+	}
 	if s.activeFile != nil {
 		_ = s.activeFile.Close()
 		s.activeFile = nil
@@ -269,6 +313,7 @@ func (s *Store) openOrContinueActiveLocked() error {
 			f, err := os.OpenFile(last.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 			if err == nil {
 				s.activeFile = f
+				s.activeBW = bufio.NewWriterSize(f, logWriteBufSize)
 				s.activeSeq = last.seq
 				s.activeSize = last.size
 				return nil
@@ -279,6 +324,10 @@ func (s *Store) openOrContinueActiveLocked() error {
 }
 
 func (s *Store) rotateLocked() error {
+	if s.activeBW != nil {
+		_ = s.activeBW.Flush()
+		s.activeBW = nil
+	}
 	if s.activeFile != nil {
 		_ = s.activeFile.Close()
 		s.activeFile = nil
@@ -290,9 +339,11 @@ func (s *Store) rotateLocked() error {
 		return fmt.Errorf("open log segment %s: %w", p, err)
 	}
 	s.activeFile = f
+	s.activeBW = bufio.NewWriterSize(f, logWriteBufSize)
 	s.activeSize = 0
 	s.segments = append(s.segments, segFile{seq: s.activeSeq, path: p, size: 0})
 	s.pruneOldestLocked()
+	s.publishDiskStatsLocked()
 	return nil
 }
 
@@ -316,36 +367,190 @@ func (s *Store) pruneOldestLocked() {
 	}
 }
 
-func (s *Store) appendMemLocked(e Entry) {
-	if len(s.entries) >= s.memCap {
-		// Drop oldest 10% batch to keep amortized O(1) slice maintenance.
-		drop := s.memCap / 10
-		if drop < 1 {
-			drop = 1
-		}
-		copy(s.entries, s.entries[drop:])
-		s.entries = s.entries[:len(s.entries)-drop]
+func (s *Store) publishDiskStatsLocked() {
+	s.diskTotalBytes.Store(s.totalBytes)
+	s.diskFileCount.Store(int64(len(s.segments)))
+	paths := make([]string, len(s.segments))
+	for i, seg := range s.segments {
+		paths[i] = seg.path
 	}
-	s.entries = append(s.entries, e)
+	s.segPathsMu.Lock()
+	s.segPaths = paths
+	s.segPathsMu.Unlock()
 }
 
-// Close flushes and closes the active log file.
+func (s *Store) writeLineDisk(line []byte) {
+	if len(line) == 0 {
+		return
+	}
+	lineLen := int64(len(line))
+	if s.activeFile == nil || s.activeBW == nil || (s.activeSize > 0 && s.activeSize+lineLen > s.segmentBytes) {
+		_ = s.rotateLocked()
+	}
+	if s.activeBW != nil {
+		if n, wErr := s.activeBW.Write(line); wErr == nil && n > 0 {
+			written := int64(n)
+			s.activeSize += written
+			s.totalBytes += written
+			if len(s.segments) > 0 {
+				s.segments[len(s.segments)-1].size = s.activeSize
+			}
+			if s.totalBytes > s.maxTotalBytes {
+				_ = s.activeBW.Flush()
+				s.pruneOldestLocked()
+			}
+			s.publishDiskStatsLocked()
+		}
+	}
+}
+
+func (s *Store) flushActiveDisk() {
+	if s.activeBW != nil {
+		_ = s.activeBW.Flush()
+	}
+	s.publishDiskStatsLocked()
+}
+
+func (s *Store) runDiskWriter() {
+	defer close(s.writerDone)
+	defer s.writerWG.Done()
+	ticker := time.NewTicker(logFlushInterval)
+	defer ticker.Stop()
+
+	dirty := false
+	for {
+		select {
+		case cmd := <-s.writeCh:
+			if cmd.stop {
+				// Drain any remaining queued log lines before closing.
+				for {
+					select {
+					case rem := <-s.writeCh:
+						if len(rem.line) > 0 {
+							s.writeLineDisk(rem.line)
+							s.pendingWrites.Add(-1)
+						}
+						if rem.flush != nil {
+							s.flushActiveDisk()
+							close(rem.flush)
+						}
+					default:
+						s.flushActiveDisk()
+						if s.activeFile != nil {
+							_ = s.activeFile.Close()
+							s.activeFile = nil
+							s.activeBW = nil
+						}
+						return
+					}
+				}
+			}
+			if len(cmd.line) > 0 {
+				s.writeLineDisk(cmd.line)
+				s.pendingWrites.Add(-1)
+				dirty = true
+			}
+			if cmd.clear != nil {
+				s.flushActiveDisk()
+				if s.activeFile != nil {
+					_ = s.activeFile.Close()
+					s.activeFile = nil
+					s.activeBW = nil
+				}
+				for _, seg := range s.segments {
+					_ = os.Remove(seg.path)
+				}
+				s.segments = nil
+				s.totalBytes = 0
+				s.activeSize = 0
+				err := s.rotateLocked()
+				s.publishDiskStatsLocked()
+				dirty = false
+				cmd.clear <- err
+			}
+			if cmd.flush != nil {
+				if dirty {
+					s.flushActiveDisk()
+					dirty = false
+				}
+				close(cmd.flush)
+			}
+		case <-ticker.C:
+			if dirty {
+				s.flushActiveDisk()
+				dirty = false
+			}
+		}
+	}
+}
+
+func (s *Store) flushDisk() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case s.writeCh <- logWriteCmd{flush: done}:
+	case <-s.writerDone:
+		return
+	}
+	select {
+	case <-done:
+	case <-s.writerDone:
+	}
+}
+
+func (s *Store) appendMemLocked(e Entry) {
+	if s.memCap <= 0 {
+		return
+	}
+	if s.ringCount < s.memCap {
+		idx := (s.ringHead + s.ringCount) % s.memCap
+		s.ring[idx] = e
+		s.ringCount++
+	} else {
+		old := s.ring[s.ringHead]
+		if c := s.countsByLevel[string(old.Level)]; c > 0 {
+			s.countsByLevel[string(old.Level)] = c - 1
+		}
+		if c := s.countsByModule[old.Module]; c <= 1 {
+			delete(s.countsByModule, old.Module)
+		} else {
+			s.countsByModule[old.Module] = c - 1
+		}
+		s.ring[s.ringHead] = e
+		s.ringHead = (s.ringHead + 1) % s.memCap
+	}
+	s.countsByLevel[string(e.Level)]++
+	s.countsByModule[e.Module]++
+}
+
+func (s *Store) entryAtLocked(i int) Entry {
+	return s.ring[(s.ringHead+i)%s.memCap]
+}
+
+// Close flushes and closes the active log file after draining queued async writes.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closed = true
-	if s.activeFile != nil {
-		err := s.activeFile.Close()
-		s.activeFile = nil
-		return err
-	}
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		s.writeCh <- logWriteCmd{stop: true}
+		s.writerWG.Wait()
+	})
 	return nil
 }
 
-// Record appends a structured log entry to memory and disk (rotating & pruning to <= MaxTotalBytes).
+// Record appends a structured log entry to memory and queues it to the async buffered disk writer.
 // When echoLine is true and Store.echo is configured, also writes a human-readable line to echo.
 func (s *Store) Record(level Level, module, message string, echoLine bool) Entry {
 	if s == nil {
@@ -373,29 +578,19 @@ func (s *Store) Record(level Level, module, message string, echoLine bool) Entry
 		Message: cleanMsg,
 	}
 	s.appendMemLocked(e)
+	echo := s.echo
+	s.mu.Unlock()
 
 	if line, err := json.Marshal(e); err == nil {
 		line = append(line, '\n')
-		lineLen := int64(len(line))
-		if s.activeFile == nil || (s.activeSize > 0 && s.activeSize+lineLen > s.segmentBytes) {
-			_ = s.rotateLocked()
-		}
-		if s.activeFile != nil {
-			if n, wErr := s.activeFile.Write(line); wErr == nil && n > 0 {
-				written := int64(n)
-				s.activeSize += written
-				s.totalBytes += written
-				if len(s.segments) > 0 {
-					s.segments[len(s.segments)-1].size = s.activeSize
-				}
-				if s.totalBytes > s.maxTotalBytes {
-					s.pruneOldestLocked()
-				}
-			}
+		s.pendingWrites.Add(1)
+		select {
+		case s.writeCh <- logWriteCmd{line: line}:
+		default:
+			// Never block caller even under extreme burst; drop disk write if 4096-line channel is saturated.
+			s.pendingWrites.Add(-1)
 		}
 	}
-	echo := s.echo
-	s.mu.Unlock()
 
 	if echoLine && echo != nil {
 		_, _ = fmt.Fprintf(echo, "%s [%s] [%s] %s\n",
@@ -434,30 +629,39 @@ func (s *Store) Query(opts QueryOptions) QueryResult {
 	defer s.mu.RUnlock()
 
 	stats := s.buildStatsLocked()
-	matched := make([]Entry, 0, minInt(limit, len(s.entries)))
+	n := s.ringCount
+	matched := make([]Entry, 0, minInt(limit, n))
 	totalMatched := 0
 
 	if opts.AfterID > 0 {
-		// Incremental tail mode: ascending order for IDs strictly > AfterID.
-		for _, e := range s.entries {
-			if e.ID <= opts.AfterID {
-				continue
-			}
-			if !entryMatches(e, modFilter, lvlFilter, kw) {
-				continue
-			}
-			totalMatched++
-			if len(matched) < limit {
-				matched = append(matched, e)
+		// Incremental tail mode: O(log N) binary search for first ID > AfterID (0 scan when up-to-date!).
+		if n > 0 && s.entryAtLocked(n-1).ID > opts.AfterID {
+			start := sort.Search(n, func(i int) bool {
+				return s.entryAtLocked(i).ID > opts.AfterID
+			})
+			for i := start; i < n; i++ {
+				e := s.entryAtLocked(i)
+				if !entryMatches(e, modFilter, lvlFilter, kw) {
+					continue
+				}
+				totalMatched++
+				if len(matched) < limit {
+					matched = append(matched, e)
+				}
 			}
 		}
 	} else {
 		// Reverse scan to pick latest matching entries first (optionally < BeforeID).
-		for i := len(s.entries) - 1; i >= 0; i-- {
-			e := s.entries[i]
-			if opts.BeforeID > 0 && e.ID >= opts.BeforeID {
-				continue
-			}
+		end := n - 1
+		if opts.BeforeID > 0 && n > 0 {
+			// Binary search for first entry with ID >= BeforeID, then walk backwards from idx-1.
+			idx := sort.Search(n, func(i int) bool {
+				return s.entryAtLocked(i).ID >= opts.BeforeID
+			})
+			end = idx - 1
+		}
+		for i := end; i >= 0; i-- {
+			e := s.entryAtLocked(i)
 			if !entryMatches(e, modFilter, lvlFilter, kw) {
 				continue
 			}
@@ -489,6 +693,9 @@ func (s *Store) Stats() Stats {
 			CountsByModule: map[string]int{},
 		}
 	}
+	if s.pendingWrites.Load() > 0 {
+		s.flushDisk()
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.buildStatsLocked()
@@ -496,47 +703,61 @@ func (s *Store) Stats() Stats {
 
 func (s *Store) buildStatsLocked() Stats {
 	byLevel := map[string]int{
-		"debug": 0,
-		"info":  0,
-		"warn":  0,
-		"error": 0,
+		"debug": s.countsByLevel["debug"],
+		"info":  s.countsByLevel["info"],
+		"warn":  s.countsByLevel["warn"],
+		"error": s.countsByLevel["error"],
 	}
-	byModule := make(map[string]int, 10)
-	for _, e := range s.entries {
-		byLevel[string(e.Level)]++
-		byModule[e.Module]++
+	byModule := make(map[string]int, len(s.countsByModule))
+	for k, v := range s.countsByModule {
+		if v > 0 {
+			byModule[k] = v
+		}
 	}
 	return Stats{
 		Dir:            s.dir,
-		TotalBytes:     s.totalBytes,
+		TotalBytes:     s.diskTotalBytes.Load(),
 		MaxBytes:       s.maxTotalBytes,
-		FileCount:      len(s.segments),
-		TotalEntries:   len(s.entries),
+		FileCount:      int(s.diskFileCount.Load()),
+		TotalEntries:   s.ringCount,
 		LatestID:       s.nextID,
 		CountsByLevel:  byLevel,
 		CountsByModule: byModule,
 	}
 }
 
-// Clear removes all persisted log segments and empties the in-memory buffer.
+// Clear removes all persisted log segments and empties the in-memory ring buffer.
 func (s *Store) Clear() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.activeFile != nil {
-		_ = s.activeFile.Close()
-		s.activeFile = nil
+	if s.closed {
+		s.mu.Unlock()
+		return nil
 	}
-	for _, seg := range s.segments {
-		_ = os.Remove(seg.path)
+	clear(s.ring)
+	s.ringHead = 0
+	s.ringCount = 0
+	s.countsByLevel["debug"] = 0
+	s.countsByLevel["info"] = 0
+	s.countsByLevel["warn"] = 0
+	s.countsByLevel["error"] = 0
+	clear(s.countsByModule)
+	s.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	select {
+	case s.writeCh <- logWriteCmd{clear: errCh}:
+	case <-s.writerDone:
+		return nil
 	}
-	s.segments = nil
-	s.totalBytes = 0
-	s.activeSize = 0
-	s.entries = s.entries[:0]
-	return s.rotateLocked()
+	select {
+	case err := <-errCh:
+		return err
+	case <-s.writerDone:
+		return nil
+	}
 }
 
 // ExportText streams matching persisted log entries from disk in plain-text format.
@@ -544,6 +765,8 @@ func (s *Store) ExportText(w io.Writer, opts QueryOptions) error {
 	if s == nil || w == nil {
 		return nil
 	}
+	s.flushDisk()
+
 	modFilter := strings.ToLower(strings.TrimSpace(opts.Module))
 	if modFilter == "all" {
 		modFilter = ""
@@ -554,12 +777,9 @@ func (s *Store) ExportText(w io.Writer, opts QueryOptions) error {
 	}
 	kw := strings.ToLower(strings.TrimSpace(opts.Keyword))
 
-	s.mu.RLock()
-	paths := make([]string, len(s.segments))
-	for i, seg := range s.segments {
-		paths[i] = seg.path
-	}
-	s.mu.RUnlock()
+	s.segPathsMu.RLock()
+	paths := append([]string(nil), s.segPaths...)
+	s.segPathsMu.RUnlock()
 
 	for _, p := range paths {
 		f, err := os.Open(p)
@@ -928,17 +1148,30 @@ func inferLevelFromText(msg string) Level {
 
 func sanitizeLogMessage(raw string) string {
 	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r", ""))
-	s = strings.ReplaceAll(s, "\n", " | ")
+	if strings.IndexByte(s, '\n') >= 0 {
+		s = strings.ReplaceAll(s, "\n", " | ")
+	}
 	if s == "" {
 		return ""
 	}
-	s = reQuerySecret.ReplaceAllString(s, "${1}***")
-	s = reProxyCreds.ReplaceAllString(s, "${1}***${3}")
-	s = reBearerSecret.ReplaceAllString(s, "${1}***")
-	s = reKeyValueSecret.ReplaceAllString(s, "${1}=***")
-	runes := []rune(s)
-	if len(runes) > maxMessageRunes {
-		s = string(runes[:maxMessageRunes]) + "...(truncated)"
+	// Fast-path byte checks skip all 4 regex engines on 99% of normal log messages.
+	if strings.IndexByte(s, '=') >= 0 {
+		if strings.IndexByte(s, '?') >= 0 || strings.IndexByte(s, '&') >= 0 {
+			s = reQuerySecret.ReplaceAllString(s, "${1}***")
+		}
+		s = reKeyValueSecret.ReplaceAllString(s, "${1}=***")
+	}
+	if strings.Contains(s, "://") && strings.IndexByte(s, '@') >= 0 {
+		s = reProxyCreds.ReplaceAllString(s, "${1}***${3}")
+	}
+	if strings.Contains(s, "Bearer") || strings.Contains(s, "bearer") {
+		s = reBearerSecret.ReplaceAllString(s, "${1}***")
+	}
+	if len(s) > maxMessageRunes {
+		runes := []rune(s)
+		if len(runes) > maxMessageRunes {
+			s = string(runes[:maxMessageRunes]) + "...(truncated)"
+		}
 	}
 	return s
 }

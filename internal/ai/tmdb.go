@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	tmdbSearchPositiveTTL   = 24 * time.Hour
+	tmdbSearchPositiveTTL   = 7 * 24 * time.Hour
 	tmdbSearchNegativeTTL   = 30 * time.Minute
 	tmdbSearchMemMaxEntries = 2048
+	tmdbMaxConcurrency      = 6
 	tmdbNegativeSentinel    = "__TMDB_MISS__"
 	tmdbMaxRetries          = 2
 	tmdbDefaultBackoff      = 150 * time.Millisecond
@@ -306,6 +307,7 @@ type TMDBClient struct {
 	tvDetailSF    singleflightGroup[*TMDBTVDetails]
 	movieDetailSF singleflightGroup[*TMDBMovieDetails]
 	seasonEpSF    singleflightGroup[[]TMDBEpisodeInfo]
+	reqSem        chan struct{}
 }
 
 // NewTMDBClient creates an optional TMDB verification client.
@@ -315,6 +317,7 @@ func NewTMDBClient(cfgMgr *config.Manager, httpClient *http.Client) *TMDBClient 
 		httpClient:   httpClient,
 		retryBackoff: tmdbDefaultBackoff,
 		searchCache:  make(map[string]tmdbSearchCacheEntry),
+		reqSem:       make(chan struct{}, tmdbMaxConcurrency),
 	}
 }
 
@@ -682,6 +685,14 @@ func (c *TMDBClient) searchAndVerify(ctx context.Context, title, year string, me
 }
 
 func (c *TMDBClient) doTMDBGetJSON(ctx context.Context, hc *http.Client, reqURL, apiKey, errLabel string, notFoundOK bool, dst any) (int, error) {
+	if c.reqSem != nil {
+		select {
+		case c.reqSem <- struct{}{}:
+			defer func() { <-c.reqSem }()
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
 	backoff := c.retryBackoff
 	if backoff <= 0 {
 		backoff = tmdbDefaultBackoff

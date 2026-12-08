@@ -38,7 +38,7 @@ const (
 	mediaTokenSecretTTL        = 10 * 365 * 24 * time.Hour
 	defaultStreamTokenTTL      = 24 * time.Hour
 	defaultScopeTokenTTL       = 24 * time.Hour
-	defaultProgressFlushFreq   = 10 * time.Second
+	defaultProgressFlushFreq   = 30 * time.Second
 	defaultHydrateWorkers      = 2
 	defaultHydrateQueueSize    = 256
 	defaultMissingGraceWindow  = 48 * time.Hour
@@ -66,6 +66,7 @@ type Service struct {
 	embyWatch EmbyWatchSource
 	transcode *transcode.Manager
 	artwork   *ArtworkManager
+	subCache  *subtitleCache
 	signer    *StreamTokenSigner
 	logger    *slog.Logger
 
@@ -89,6 +90,14 @@ type Service struct {
 	collectionsCache map[string]cachedMediaCollections
 	librariesCache   cachedMediaLibraries
 	statsCache       map[string]cachedMediaStats
+
+	catalogSnapMu sync.Mutex
+	catalogSnap   atomic.Pointer[catalogSnapshot]
+	watchSnapMu   sync.Mutex
+	watchSnap     atomic.Pointer[watchSnapshot]
+	profilesMu    sync.RWMutex
+	profilesGen   uint64
+	profilesCache []model.MediaProfile
 
 	hubRecMu      sync.Mutex
 	hubRecNonce   uint64
@@ -140,6 +149,7 @@ func NewService(cfgMgr *config.Manager, st *store.Store, tmdbClient *ai.TMDBClie
 		tmdb:                  tmdbClient,
 		transcode:             transcodeMgr,
 		artwork:               NewArtworkManager(cfgMgr, nil),
+		subCache:              newSubtitleCache(cfgMgr),
 		signer:                NewStreamTokenSigner(secret),
 		logger:                slog.Default(),
 		pendingProgress:       make(map[string]model.MediaWatchState),
@@ -468,7 +478,13 @@ func (s *Service) FileBelongsToItem(fileID, itemID string) bool {
 	if fileID == "" || itemID == "" {
 		return false
 	}
-	mf, err := s.store.GetMediaFile(fileID)
+	if snap, err := s.getCatalogSnapshot(); err == nil && snap != nil {
+		if f, ok := snap.filesByID[fileID]; ok {
+			return f.ItemID == itemID
+		}
+		return false
+	}
+	mf, err := s.store.GetMediaFileLight(fileID)
 	if err != nil || mf == nil {
 		return false
 	}
@@ -713,6 +729,96 @@ func collectAllowedMediaRoots(cfg *config.Config) []string {
 	return out
 }
 
+type cachedMediaRootsEntry struct {
+	fingerprint      string
+	allowedRoots     []string
+	dataDirResolved  string
+	cacheDirResolved string
+	expiresAt        time.Time
+}
+
+var (
+	mediaRootsCacheMu sync.RWMutex
+	mediaRootsCache   cachedMediaRootsEntry
+)
+
+const mediaRootsCacheTTL = 5 * time.Second
+
+func mediaRootsConfigFingerprint(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(256)
+	writeSep := func(s string) {
+		b.WriteString(strings.TrimSpace(s))
+		b.WriteByte('|')
+	}
+	writeSep(cfg.Server.DataDir)
+	writeSep(cfg.Organizer.MoviePath)
+	writeSep(cfg.Organizer.TVPath)
+	writeSep(cfg.Organizer.AnimePath)
+	writeSep(cfg.Organizer.EducationPath)
+	writeSep(cfg.Organizer.UnknownPath)
+	for _, sd := range cfg.Organizer.SyncDirs {
+		writeSep(sd.SourceDir)
+		writeSep(sd.TargetDir)
+	}
+	for _, cl := range cfg.Media.CustomLibraries {
+		for _, p := range cl.Paths {
+			writeSep(p)
+		}
+	}
+	writeSep(cfg.Brush.DefaultSavePath)
+	writeSep(cfg.QBittorrent.DownloadPlan.Movie.SavePath)
+	writeSep(cfg.QBittorrent.DownloadPlan.TV.SavePath)
+	writeSep(cfg.QBittorrent.DownloadPlan.Anime.SavePath)
+	writeSep(cfg.QBittorrent.DownloadPlan.Brush.SavePath)
+	for _, pm := range cfg.QBittorrent.PathMappings {
+		writeSep(pm.ContainerPath)
+		writeSep(pm.SavePath)
+	}
+	return b.String()
+}
+
+func resolveAllowedMediaRootsCached(cfg *config.Config) (allowedRoots []string, dataDirResolved, cacheDirResolved string) {
+	if cfg == nil {
+		return nil, "", ""
+	}
+	fp := mediaRootsConfigFingerprint(cfg)
+	now := time.Now()
+
+	mediaRootsCacheMu.RLock()
+	if mediaRootsCache.fingerprint == fp && now.Before(mediaRootsCache.expiresAt) {
+		ar := mediaRootsCache.allowedRoots
+		dd := mediaRootsCache.dataDirResolved
+		cd := mediaRootsCache.cacheDirResolved
+		mediaRootsCacheMu.RUnlock()
+		return ar, dd, cd
+	}
+	mediaRootsCacheMu.RUnlock()
+
+	ar := collectAllowedMediaRoots(cfg)
+	var dd, cd string
+	if rawDD := strings.TrimSpace(cfg.Server.DataDir); rawDD != "" {
+		if cand := evalSymlinksBestEffort(rawDD); cand != "" && cand != string(filepath.Separator) {
+			dd = cand
+			cd = filepath.Join(cand, "media_cache")
+		}
+	}
+
+	mediaRootsCacheMu.Lock()
+	mediaRootsCache = cachedMediaRootsEntry{
+		fingerprint:      fp,
+		allowedRoots:     ar,
+		dataDirResolved:  dd,
+		cacheDirResolved: cd,
+		expiresAt:        now.Add(mediaRootsCacheTTL),
+	}
+	mediaRootsCacheMu.Unlock()
+	return ar, dd, cd
+}
+
 // isSafeMediaPath resolves symlinks and enforces strict path containment:
 //   - Rejects empty paths, NUL bytes, traversal ("..") segments, and dangling symlinks.
 //   - Unconditionally denies any path inside cfg.Server.DataDir (except <DataDir>/media_cache
@@ -746,16 +852,7 @@ func isSafeMediaPath(path string, cfg *config.Config) bool {
 		return true
 	}
 
-	allowedRoots := collectAllowedMediaRoots(cfg)
-
-	var dataDirResolved string
-	var cacheDirResolved string
-	if dd := strings.TrimSpace(cfg.Server.DataDir); dd != "" {
-		if cand := evalSymlinksBestEffort(dd); cand != "" && cand != string(filepath.Separator) {
-			dataDirResolved = cand
-			cacheDirResolved = filepath.Join(cand, "media_cache")
-		}
-	}
+	allowedRoots, dataDirResolved, cacheDirResolved := resolveAllowedMediaRootsCached(cfg)
 
 	inCache := cacheDirResolved != "" && isPathUnderDir(cacheDirResolved, resolved)
 
@@ -1134,37 +1231,74 @@ func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, bas
 	}
 
 	const maxQueueItems = 500
+	if len(episodes) > maxQueueItems {
+		episodes = episodes[:maxQueueItems]
+	}
+
+	// Pre-resolve active files from in-memory CatalogSnapshot (or single batch SQL fallback)
+	// and preload all subtitles in ONE batch IN (...) query instead of up to 1,000 N+1 queries.
+	snap, _ := s.getCatalogSnapshot()
+	selectedFiles := make([]model.MediaFile, len(episodes))
+	hasSelected := make([]bool, len(episodes))
+	var missingFileItemIDs []string
+	for i := range episodes {
+		ep := episodes[i]
+		if len(ep.Files) > 0 {
+			selectedFiles[i] = pickEpisodeFile(ep.Files, ep.WatchState)
+			hasSelected[i] = true
+			continue
+		}
+		if snap != nil {
+			if sfiles := snap.filesByItem[ep.ID]; len(sfiles) > 0 {
+				mfiles := make([]model.MediaFile, len(sfiles))
+				for k, sf := range sfiles {
+					mfiles[k] = snap.toModelFile(sf)
+				}
+				selectedFiles[i] = pickEpisodeFile(mfiles, ep.WatchState)
+				hasSelected[i] = true
+				continue
+			}
+		}
+		missingFileItemIDs = append(missingFileItemIDs, ep.ID)
+	}
+	if len(missingFileItemIDs) > 0 {
+		if batchFiles, fErr := s.store.ListMediaFilesLightByItemIDs(missingFileItemIDs); fErr == nil {
+			for i := range episodes {
+				if hasSelected[i] {
+					continue
+				}
+				if fl := batchFiles[episodes[i].ID]; len(fl) > 0 {
+					selectedFiles[i] = pickEpisodeFile(fl, episodes[i].WatchState)
+					hasSelected[i] = true
+				}
+			}
+		}
+	}
+
+	var subFileIDs []string
+	for i := range episodes {
+		if hasSelected[i] && len(episodes[i].Subtitles) == 0 {
+			subFileIDs = append(subFileIDs, selectedFiles[i].ID)
+		}
+	}
+	var subsByFile map[string][]model.MediaSubtitle
+	if len(subFileIDs) > 0 {
+		subsByFile, _ = s.store.ListMediaSubtitlesByFileIDs(subFileIDs)
+	}
+
 	queueItems := make([]model.VelaPlayQueueItem, 0, len(episodes))
 	for i := range episodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if len(queueItems) >= maxQueueItems {
-			break
+		if !hasSelected[i] {
+			continue
 		}
 		ep := episodes[i]
-		files := ep.Files
-		if len(files) == 0 {
-			loadedFiles, fErr := s.store.ListMediaFilesByItem(ep.ID)
-			if fErr != nil || len(loadedFiles) == 0 {
-				continue
-			}
-			files = loadedFiles
-		}
-		selected := files[0]
-		if ep.WatchState != nil && strings.TrimSpace(ep.WatchState.FileID) != "" {
-			for _, f := range files {
-				if f.ID == ep.WatchState.FileID {
-					selected = f
-					break
-				}
-			}
-		}
+		selected := selectedFiles[i]
 		subs := ep.Subtitles
-		if len(subs) == 0 {
-			if loadedSubs, sErr := s.store.ListMediaSubtitles(selected.ID); sErr == nil {
-				subs = loadedSubs
-			}
+		if len(subs) == 0 && subsByFile != nil {
+			subs = subsByFile[selected.ID]
 		}
 
 		streamToken := s.SignStreamToken(selected.ID, profileID)
@@ -1233,6 +1367,18 @@ func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, bas
 		ProfileID:     profileID,
 		Items:         queueItems,
 	}, nil
+}
+
+func pickEpisodeFile(files []model.MediaFile, ws *model.MediaWatchState) model.MediaFile {
+	selected := files[0]
+	if ws != nil && strings.TrimSpace(ws.FileID) != "" {
+		for _, f := range files {
+			if f.ID == ws.FileID {
+				return f
+			}
+		}
+	}
+	return selected
 }
 
 func formatPlaybackDisplayTitle(item *model.MediaItem) string {
@@ -1445,6 +1591,16 @@ func findNextEpisodeAfter(episodes []model.MediaItem, currentID string, seasonNu
 	return nil
 }
 
+func (s *Service) lookupMediaFileLight(fileID string) (*model.MediaFile, error) {
+	if snap, err := s.getCatalogSnapshot(); err == nil && snap != nil {
+		if sf, ok := snap.filesByID[fileID]; ok {
+			mf := snap.toModelFile(sf)
+			return &mf, nil
+		}
+	}
+	return s.store.GetMediaFileLight(fileID)
+}
+
 // ServeDirectStream streams a media file directly with HTTP Range (206 Partial Content),
 // zero write deadline, and active stream reference counting.
 func (s *Service) ServeDirectStream(w http.ResponseWriter, r *http.Request, fileID string) {
@@ -1458,7 +1614,7 @@ func (s *Service) ServeDirectStream(w http.ResponseWriter, r *http.Request, file
 		return
 	}
 
-	mf, err := s.store.GetMediaFile(fileID)
+	mf, err := s.lookupMediaFileLight(fileID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(w, r)
@@ -1583,7 +1739,7 @@ func (s *Service) ServeRemuxStream(w http.ResponseWriter, r *http.Request, fileI
 		return
 	}
 
-	mf, err := s.store.GetMediaFile(fileID)
+	mf, err := s.lookupMediaFileLight(fileID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(w, r)
@@ -1636,7 +1792,7 @@ func (s *Service) ServeHLSPlaylist(w http.ResponseWriter, r *http.Request, fileI
 		return
 	}
 
-	mf, err := s.store.GetMediaFile(fileID)
+	mf, err := s.lookupMediaFileLight(fileID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(w, r)
@@ -1767,6 +1923,8 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 		return
 	}
 
+	ifNoneMatch := r.Header.Get("If-None-Match")
+
 	switch sub.Source {
 	case "embedded":
 		fmtNorm := strings.TrimSpace(sub.Format)
@@ -1778,7 +1936,7 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 			http.Error(w, transcode.ErrTranscodeUnavailable.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		mf, fErr := s.store.GetMediaFile(sub.FileID)
+		mf, fErr := s.lookupMediaFileLight(sub.FileID)
 		if fErr != nil {
 			if errors.Is(fErr, sql.ErrNoRows) {
 				http.NotFound(w, r)
@@ -1796,7 +1954,7 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 			http.Error(w, "Forbidden media path", http.StatusForbidden)
 			return
 		}
-		rawVTT, extErr := s.transcode.ExtractEmbeddedSubtitleVTT(r.Context(), mf.Path, sub.StreamIndex)
+		baseVTT, extErr := s.extractEmbeddedSubtitleCached(r.Context(), mf, sub.StreamIndex)
 		if extErr != nil {
 			switch {
 			case errors.Is(extErr, transcode.ErrTranscodeUnavailable):
@@ -1810,13 +1968,24 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 			}
 			return
 		}
-		vtt, convErr := ConvertToWebVTT(rawVTT, "vtt", offsetMS)
-		if convErr != nil {
-			http.Error(w, convErr.Error(), http.StatusUnsupportedMediaType)
+		vtt := baseVTT
+		if offsetMS != 0 {
+			var convErr error
+			vtt, convErr = ConvertToWebVTT(baseVTT, "vtt", offsetMS)
+			if convErr != nil {
+				http.Error(w, convErr.Error(), http.StatusUnsupportedMediaType)
+				return
+			}
+		}
+		keyHash := subtitleCacheKeyHash("emb", mf.Path, mf.Size, mf.Mtime, sub.StreamIndex)
+		etag := computeSubtitleETag(keyHash, offsetMS, len(vtt))
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if etagHeaderMatches(ifNoneMatch, etag) {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Header().Set("Content-Length", strconv.Itoa(len(vtt)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -1848,7 +2017,7 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 			return
 		}
 
-		f, err := os.Open(sub.Path)
+		fi, err := os.Stat(sub.Path)
 		if err != nil {
 			if os.IsNotExist(err) {
 				http.NotFound(w, r)
@@ -1857,32 +2026,64 @@ func (s *Service) ServeSubtitleVTT(w http.ResponseWriter, r *http.Request, subID
 			http.Error(w, "Failed to open subtitle", http.StatusInternalServerError)
 			return
 		}
-		defer func() { _ = f.Close() }()
-
-		fi, err := f.Stat()
-		if err != nil || !fi.Mode().IsRegular() {
+		if !fi.Mode().IsRegular() {
 			http.NotFound(w, r)
 			return
 		}
-
-		raw, err := io.ReadAll(io.LimitReader(f, maxSubtitleReadBytes+1))
-		if err != nil {
-			http.Error(w, "Failed to read subtitle", http.StatusInternalServerError)
-			return
-		}
-		if len(raw) > maxSubtitleReadBytes {
+		if fi.Size() > maxSubtitleReadBytes {
 			http.Error(w, "Subtitle file too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 
-		vtt, err := ConvertToWebVTT(raw, format, offsetMS)
+		keyHash := subtitleCacheKeyHash("ext", sub.Path, fi.Size(), fi.ModTime().Unix(), -1)
+		loadExternal := func(_ context.Context) ([]byte, error) {
+			f, oErr := os.Open(sub.Path)
+			if oErr != nil {
+				return nil, oErr
+			}
+			defer func() { _ = f.Close() }()
+			raw, rErr := io.ReadAll(io.LimitReader(f, maxSubtitleReadBytes+1))
+			if rErr != nil {
+				return nil, rErr
+			}
+			if len(raw) > maxSubtitleReadBytes {
+				return nil, errors.New("subtitle file too large")
+			}
+			return ConvertToWebVTT(raw, format, 0)
+		}
+
+		var baseVTT []byte
+		if s.subCache != nil {
+			baseVTT, err = s.subCache.getOrLoad(r.Context(), keyHash, loadExternal)
+		} else {
+			baseVTT, err = loadExternal(r.Context())
+		}
 		if err != nil {
+			if os.IsNotExist(err) {
+				http.NotFound(w, r)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
 			return
 		}
 
+		vtt := baseVTT
+		if offsetMS != 0 {
+			vtt, err = ConvertToWebVTT(baseVTT, "vtt", offsetMS)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnsupportedMediaType)
+				return
+			}
+		}
+
+		etag := computeSubtitleETag(keyHash, offsetMS, len(vtt))
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if etagHeaderMatches(ifNoneMatch, etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
 		w.Header().Set("Content-Length", strconv.Itoa(len(vtt)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -2006,14 +2207,48 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 		}
 	}
 
-	refs, err := s.store.GetMediaArtworkRefs(itemID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			http.NotFound(w, r)
+	// Resolve artwork refs & primary source file from immutable CatalogSnapshot (0 SQLite queries).
+	var (
+		refs *store.MediaArtworkRefs
+		snap *catalogSnapshot
+	)
+	if cs, sErr := s.getCatalogSnapshot(); sErr == nil && cs != nil {
+		snap = cs
+		if it, ok := cs.itemsByID[itemID]; ok {
+			rObj := &store.MediaArtworkRefs{
+				ItemType:     it.raw.ItemType,
+				PosterPath:   it.raw.PosterPath,
+				BackdropPath: it.raw.BackdropPath,
+				LogoPath:     it.raw.LogoPath,
+				StillPath:    it.raw.StillPath,
+			}
+			if it.raw.ParentID != "" {
+				if p, ok := cs.itemsByID[it.raw.ParentID]; ok {
+					rObj.ParentPoster = p.raw.PosterPath
+					rObj.ParentBackdrop = p.raw.BackdropPath
+				}
+			}
+			if it.raw.SeriesID != "" {
+				if ser, ok := cs.itemsByID[it.raw.SeriesID]; ok {
+					rObj.SeriesPoster = ser.raw.PosterPath
+					rObj.SeriesBackdrop = ser.raw.BackdropPath
+				}
+			}
+			refs = rObj
+		}
+	}
+	if refs == nil {
+		var err error
+		refs, err = s.store.GetMediaArtworkRefs(itemID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				w.Header().Set("Cache-Control", "public, max-age=60")
+				http.NotFound(w, r)
+				return
+			}
+			http.Error(w, "Failed to look up media item", http.StatusInternalServerError)
 			return
 		}
-		http.Error(w, "Failed to look up media item", http.StatusInternalServerError)
-		return
 	}
 
 	plan := buildArtworkResolutionPlan(refs, kind)
@@ -2042,9 +2277,38 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 	}
 
 	tryVideoThumb := func() bool {
-		src, fErr := s.store.GetMediaArtworkSourceFile(itemID, refs.ItemType)
-		if fErr != nil || src == nil || strings.TrimSpace(src.Path) == "" {
-			return false
+		var src *store.MediaArtworkSourceFile
+		if snap != nil {
+			switch refs.ItemType {
+			case "movie", "episode", "video":
+				if fl := snap.filesByItem[itemID]; len(fl) > 0 {
+					src = &store.MediaArtworkSourceFile{
+						Path:       fl[0].Path,
+						Size:       fl[0].Size,
+						Mtime:      fl[0].Mtime,
+						DurationMS: fl[0].DurationMS,
+					}
+				}
+			case "series":
+				for _, ep := range snap.episodesBySeries[itemID] {
+					if fl := snap.filesByItem[ep.raw.ID]; len(fl) > 0 {
+						src = &store.MediaArtworkSourceFile{
+							Path:       fl[0].Path,
+							Size:       fl[0].Size,
+							Mtime:      fl[0].Mtime,
+							DurationMS: fl[0].DurationMS,
+						}
+						break
+					}
+				}
+			}
+		}
+		if src == nil {
+			var fErr error
+			src, fErr = s.store.GetMediaArtworkSourceFile(itemID, refs.ItemType)
+			if fErr != nil || src == nil || strings.TrimSpace(src.Path) == "" {
+				return false
+			}
 		}
 		var extractor VideoThumbnailExtractor
 		if s.transcode != nil {
@@ -2072,12 +2336,13 @@ func (s *Service) ServeArtwork(w http.ResponseWriter, r *http.Request, itemID, k
 		}
 	}
 	if !resolved {
+		w.Header().Set("Cache-Control", "public, max-age=60")
 		http.NotFound(w, r)
 		return
 	}
 
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
 	if notModified || etagHeaderMatches(ifNoneMatch, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -2305,6 +2570,16 @@ func (s *Service) RecordProgress(profileID, itemID, fileID string, positionMS, d
 	prev, hasBuffered := s.lookupBufferedProgressLocked(key)
 	s.progressMu.Unlock()
 
+	if !hasBuffered {
+		if ws, wErr := s.getWatchSnapshot(); wErr == nil && ws != nil {
+			if pm := ws.byProfile[profileID]; pm != nil {
+				if st, ok := pm[itemID]; ok {
+					prev = st
+					hasBuffered = true
+				}
+			}
+		}
+	}
 	if !hasBuffered {
 		if stored, err := s.store.GetMediaWatchState(profileID, itemID); err == nil && stored != nil {
 			prev = *stored
@@ -2578,6 +2853,11 @@ func (s *Service) ListEvictionCandidates(protectFavorites bool) ([]storage.Media
 		return nil, nil
 	}
 	_ = s.FlushPendingProgress()
+	if snap, err := s.getCatalogSnapshot(); err == nil && snap != nil {
+		if ws, wErr := s.getWatchSnapshot(); wErr == nil && ws != nil {
+			return snap.listEvictionCandidates(ws), nil
+		}
+	}
 	rows, err := s.store.ListAllEvictionCandidates()
 	if err != nil {
 		return nil, err

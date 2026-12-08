@@ -476,6 +476,8 @@ func atomicCopy(source, target string, needHash bool) (int64, [32]byte, error) {
 		if copyErr == nil {
 			h.Sum(srcHash[:0])
 		}
+	} else if tryReflink(tmp, src) {
+		written = expectedSize
 	} else {
 		written, copyErr = io.Copy(tmp, src)
 	}

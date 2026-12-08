@@ -108,6 +108,8 @@ type Client struct {
 
 	detailCacheMu sync.RWMutex
 	detailCache   map[string]cachedDetail
+	detailNegExp  map[string]time.Time
+	reqSem        chan struct{}
 }
 
 // NewClient constructs a new Douban Client with optional functional options.
@@ -117,6 +119,7 @@ func NewClient(cfgMgr *config.Manager, opts ...Option) *Client {
 		webBase:   defaultWebBase,
 		rssBase:   defaultRSSBase,
 		frodoBase: defaultFrodoBase,
+		reqSem:    make(chan struct{}, 4),
 		httpClient: &http.Client{
 			Timeout:   20 * time.Second,
 			Transport: newDefaultTransport(),
@@ -161,6 +164,7 @@ func (c *Client) WithBaseURLs(webBase, frodoBase string) *Client {
 
 	c.detailCacheMu.Lock()
 	c.detailCache = nil
+	c.detailNegExp = nil
 	c.detailCacheMu.Unlock()
 	return c
 }
@@ -890,6 +894,20 @@ func (c *Client) GetDetail(ctx context.Context, doubanID string) (*model.DoubanI
 	if cached, ok := c.getCachedDetail(doubanID); ok {
 		return cached, nil
 	}
+	if c.isDetailNegCached(doubanID) {
+		return nil, fmt.Errorf("douban detail %s recently failed (negative cached)", doubanID)
+	}
+	if c.reqSem != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		select {
+		case c.reqSem <- struct{}{}:
+			defer func() { <-c.reqSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 
 	// 1. Try Frodo API movie endpoint; short-circuit tv retry on cancellation, network, 403, or 429.
 	item, frodoErr := c.fetchFrodoDetail(ctx, "movie", doubanID)
@@ -919,7 +937,43 @@ func (c *Client) GetDetail(ctx context.Context, doubanID string) (*model.DoubanI
 		return webItem, nil
 	}
 
+	if ctx == nil || ctx.Err() == nil {
+		c.setDetailNegCache(doubanID, 10*time.Minute)
+	}
 	return nil, fmt.Errorf("douban detail %s failed (frodo: %v; web: %v)", doubanID, frodoErr, webErr)
+}
+
+func (c *Client) isDetailNegCached(doubanID string) bool {
+	c.detailCacheMu.RLock()
+	exp, ok := c.detailNegExp[doubanID]
+	c.detailCacheMu.RUnlock()
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		c.detailCacheMu.Lock()
+		delete(c.detailNegExp, doubanID)
+		c.detailCacheMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (c *Client) setDetailNegCache(doubanID string, ttl time.Duration) {
+	c.detailCacheMu.Lock()
+	defer c.detailCacheMu.Unlock()
+	if c.detailNegExp == nil {
+		c.detailNegExp = make(map[string]time.Time)
+	}
+	if len(c.detailNegExp) > 1024 {
+		now := time.Now()
+		for k, exp := range c.detailNegExp {
+			if now.After(exp) {
+				delete(c.detailNegExp, k)
+			}
+		}
+	}
+	c.detailNegExp[doubanID] = time.Now().Add(ttl)
 }
 
 func (c *Client) fetchFrodoDetail(ctx context.Context, kind, doubanID string) (*model.DoubanItem, error) {

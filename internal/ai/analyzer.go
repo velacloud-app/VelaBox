@@ -26,13 +26,14 @@ import (
 )
 
 const (
-	aiCacheTTL            = time.Hour
-	seriesCacheTTL        = time.Hour
+	aiCacheTTL            = 24 * time.Hour
+	seriesCacheTTL        = 24 * time.Hour
 	seriesCacheMaxEntries = 512
 	maxCandidateContext   = 15
 	defaultRetryBackoff   = 50 * time.Millisecond
 	openAIRetry429Floor   = 500 * time.Millisecond
 	openAIMaxRetryAfter   = 10 * time.Second
+	openAIMaxConcurrency  = 4
 	shortSystemRoleStub   = "You are VelaBox's media assistant. Follow the user JSON instructions strictly."
 )
 
@@ -362,6 +363,7 @@ type Analyzer struct {
 	seriesCacheMu sync.RWMutex
 	seriesCache   map[string]seriesCacheEntry
 	openAISF      singleflightGroup[*validatedAIOutput]
+	llmSem        chan struct{}
 }
 
 // NewAnalyzer creates an Analyzer backed by config manager and SQLite store.
@@ -372,6 +374,7 @@ func NewAnalyzer(cfgMgr *config.Manager, st *store.Store, opts ...Option) *Analy
 		retryBackoff:         defaultRetryBackoff,
 		noJSONResponseFormat: make(map[string]bool),
 		seriesCache:          make(map[string]seriesCacheEntry),
+		llmSem:               make(chan struct{}, openAIMaxConcurrency),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -1190,10 +1193,14 @@ Never guess a TMDB ID. Never output paths with ".." or leading "/".`
 			respFormat = &openAIRespFormat{Type: "json_object"}
 		}
 
+		maxTok := 2048
+		if isReasoningModel(modelName) {
+			maxTok = 4096
+		}
 		reqBody := openAIChatRequest{
 			Model:          modelName,
 			Temperature:    0,
-			MaxTokens:      4096,
+			MaxTokens:      maxTok,
 			ResponseFormat: respFormat,
 			Messages: []openAIChatMessage{
 				{Role: "system", Content: shortSystemRoleStub},
@@ -1203,6 +1210,15 @@ Never guess a TMDB ID. Never output paths with ".." or leading "/".`
 		bodyBytes, err := json.Marshal(reqBody)
 		if err != nil {
 			return nil, err
+		}
+
+		if a.llmSem != nil {
+			select {
+			case a.llmSem <- struct{}{}:
+				defer func() { <-a.llmSem }()
+			case <-callCtx.Done():
+				return nil, callCtx.Err()
+			}
 		}
 
 		endpoint := NormalizeAPIURL(cfg.APIURL) + "/chat/completions"

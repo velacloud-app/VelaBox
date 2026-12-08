@@ -137,8 +137,8 @@ func (s *Server) handleVelaPlayWatchStatus(w http.ResponseWriter, r *http.Reques
 					if matchedItem.ItemType == "series" {
 						if matchedItem.EpisodeCount > 0 {
 							avail := matchedItem.EpisodeCount
-							if detail, dErr := s.deps.Media.GetDetail(r.Context(), matchedItem.ID, mediaProfileFromQuery(r), extractBaseURL(r)); dErr == nil && detail != nil && len(detail.Episodes) > 0 {
-								if season > 0 {
+							if season > 0 {
+								if detail, dErr := s.deps.Media.GetDetail(r.Context(), matchedItem.ID, mediaProfileFromQuery(r), extractBaseURL(r)); dErr == nil && detail != nil && len(detail.Episodes) > 0 {
 									seasonAvail := 0
 									for _, ep := range detail.Episodes {
 										if ep.SeasonNumber == season {
@@ -148,8 +148,6 @@ func (s *Server) handleVelaPlayWatchStatus(w http.ResponseWriter, r *http.Reques
 									if seasonAvail > 0 {
 										avail = seasonAvail
 									}
-								} else {
-									avail = len(detail.Episodes)
 								}
 							}
 							resp.AvailableEpisodes = &avail

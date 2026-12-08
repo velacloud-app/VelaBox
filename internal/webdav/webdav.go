@@ -18,9 +18,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
+
+var davBufWriterPool = sync.Pool{
+	New: func() any {
+		return bufio.NewWriterSize(io.Discard, streamBufSize)
+	},
+}
 
 const (
 	davAllowHeader      = "OPTIONS, GET, HEAD, PROPFIND"
@@ -96,6 +103,11 @@ type Handler struct {
 	logger         *slog.Logger
 	activeStreams  atomic.Int64
 	startedAt      time.Time
+
+	policyMu        sync.RWMutex
+	policyKey       string
+	policyCached    symlinkPolicy
+	policyExpiresAt time.Time
 }
 
 // NewHandler creates a read-only WebDAV http.Handler mounted at prefix (default "/webdav").
@@ -398,10 +410,38 @@ func (h *Handler) buildSymlinkPolicy(roots []Root) symlinkPolicy {
 	for _, rt := range roots {
 		allowedRaw = append(allowedRaw, rt.Dir)
 	}
-	return symlinkPolicy{
+
+	var kb strings.Builder
+	for _, s := range allowedRaw {
+		kb.WriteString(s)
+		kb.WriteByte('|')
+	}
+	kb.WriteByte('#')
+	for _, s := range deniedRaw {
+		kb.WriteString(s)
+		kb.WriteByte('|')
+	}
+	key := kb.String()
+	now := time.Now()
+
+	h.policyMu.RLock()
+	if h.policyKey == key && now.Before(h.policyExpiresAt) {
+		p := h.policyCached
+		h.policyMu.RUnlock()
+		return p
+	}
+	h.policyMu.RUnlock()
+
+	p := symlinkPolicy{
 		allowed: normalizeSymlinkRoots(allowedRaw),
 		denied:  normalizeSymlinkRoots(deniedRaw),
 	}
+	h.policyMu.Lock()
+	h.policyKey = key
+	h.policyCached = p
+	h.policyExpiresAt = now.Add(5 * time.Second)
+	h.policyMu.Unlock()
+	return p
 }
 
 func (p symlinkPolicy) isDenied(realPath string) bool {
@@ -612,12 +652,34 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request, roots [
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(http.StatusMultiStatus)
 
-	bw := bufio.NewWriterSize(w, streamBufSize)
+	bw := davBufWriterPool.Get().(*bufio.Writer)
+	bw.Reset(w)
+	defer func() {
+		bw.Reset(io.Discard)
+		davBufWriterPool.Put(bw)
+	}()
 	_, _ = bw.WriteString(`<?xml version="1.0" encoding="utf-8"?>`)
 	_, _ = bw.WriteString(`<D:multistatus xmlns:D="DAV:">`)
 
 	if res.virtualRoot {
-		rootMod := h.virtualRootModTime(roots)
+		// Stat each root directory once and reuse FileInfo for both rootMod and child emission.
+		type statedRoot struct {
+			rt   Root
+			info os.FileInfo
+		}
+		stated := make([]statedRoot, 0, len(roots))
+		var rootMod time.Time
+		for _, rt := range roots {
+			if info, err := os.Stat(rt.Dir); err == nil && info.IsDir() {
+				stated = append(stated, statedRoot{rt: rt, info: info})
+				if mt := info.ModTime().UTC(); mt.After(rootMod) {
+					rootMod = mt
+				}
+			}
+		}
+		if rootMod.IsZero() {
+			rootMod = h.startedAt
+		}
 		displayName := "webdav"
 		if len(h.prefixSegments) > 0 {
 			displayName = h.prefixSegments[len(h.prefixSegments)-1]
@@ -630,20 +692,16 @@ func (h *Handler) handlePropfind(w http.ResponseWriter, r *http.Request, roots [
 			etag:         virtualRootETag(roots, rootMod),
 		})
 		if depth == 1 {
-			for _, rt := range roots {
+			for _, sr := range stated {
 				if r.Context().Err() != nil {
 					break
 				}
-				info, err := os.Stat(rt.Dir)
-				if err != nil || !info.IsDir() {
-					continue
-				}
 				if err := writePropfindResponse(bw, davEntry{
-					href:         h.buildHref([]string{rt.Name}, true),
-					displayName:  rt.Name,
+					href:         h.buildHref([]string{sr.rt.Name}, true),
+					displayName:  sr.rt.Name,
 					isCollection: true,
-					modTime:      info.ModTime().UTC(),
-					etag:         fileETag(info),
+					modTime:      sr.info.ModTime().UTC(),
+					etag:         fileETag(sr.info),
 				}); err != nil {
 					break
 				}
@@ -839,7 +897,12 @@ func (h *Handler) serveDirectoryHTML(w http.ResponseWriter, r *http.Request, roo
 		return
 	}
 
-	bw := bufio.NewWriterSize(w, streamBufSize)
+	bw := davBufWriterPool.Get().(*bufio.Writer)
+	bw.Reset(w)
+	defer func() {
+		bw.Reset(io.Discard)
+		davBufWriterPool.Put(bw)
+	}()
 	_, _ = bw.WriteString("<!doctype html><html><head><meta charset=\"utf-8\"><title>Index of ")
 	_, _ = bw.WriteString(html.EscapeString(title))
 	_, _ = bw.WriteString("</title></head><body><h1>Index of ")

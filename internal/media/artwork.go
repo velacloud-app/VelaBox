@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -346,6 +347,10 @@ type ArtworkManager struct {
 	localStatCache     map[string]localStatEntry
 	localStatTTL       time.Duration
 	localSmallMemBytes int64
+
+	memLRU    *artworkMemLRU
+	remoteSem chan struct{}
+	resizeSem chan struct{}
 }
 
 const (
@@ -366,6 +371,13 @@ type localStatEntry struct {
 
 // NewArtworkManager constructs an ArtworkManager backed by cfgMgr and an optional custom http.Client.
 func NewArtworkManager(cfgMgr *config.Manager, httpClient *http.Client) *ArtworkManager {
+	resizeConc := runtime.NumCPU() / 2
+	if resizeConc < 2 {
+		resizeConc = 2
+	}
+	if resizeConc > 4 {
+		resizeConc = 4
+	}
 	return &ArtworkManager{
 		cfgMgr:            cfgMgr,
 		customClient:      httpClient,
@@ -373,6 +385,9 @@ func NewArtworkManager(cfgMgr *config.Manager, httpClient *http.Client) *Artwork
 		autoPruneCooldown: defaultAutoPruneCooldown,
 		thumbFailTTL:      defaultThumbFailTTL,
 		localStatTTL:      defaultLocalStatCacheTTL,
+		memLRU:            newArtworkMemLRU(defaultArtworkMemLRUBytes),
+		remoteSem:         make(chan struct{}, 8),
+		resizeSem:         make(chan struct{}, resizeConc),
 	}
 }
 
@@ -394,6 +409,7 @@ func (m *ArtworkManager) ClearLocalStatCache() {
 	m.localStatCache = nil
 	m.localSmallMemBytes = 0
 	m.localStatMu.Unlock()
+	m.memLRU.Clear()
 }
 
 // InvalidateLocalStatCache evicts a single local artwork path from the stat/small-poster cache.
@@ -726,6 +742,17 @@ func (m *ArtworkManager) ResolveRefWithETag(ctx context.Context, ref, size, ifNo
 		return m.FetchRemoteURLConditional(ctx, r, size, ifNoneMatch)
 	}
 
+	// Check in-memory local stat cache BEFORE calling os.Lstat so sleeping NAS
+	// drives are never woken up on hot artwork hits. Also, any multi-segment path
+	// cannot match a bare single-segment TMDB path (/abc123.jpg) and can go straight
+	// to local resolution without an extra Lstat syscall.
+	cleanRef := filepath.Clean(r)
+	if _, ok := m.lookupLocalStatCache(cleanRef); ok {
+		return m.readLocalSizedConditional(ctx, r, size, ifNoneMatch)
+	}
+	if strings.Count(r, "/") > 1 || strings.ContainsRune(r, '\\') {
+		return m.readLocalSizedConditional(ctx, r, size, ifNoneMatch)
+	}
 	if _, lErr := os.Lstat(r); lErr == nil {
 		return m.readLocalSizedConditional(ctx, r, size, ifNoneMatch)
 	}
@@ -864,6 +891,13 @@ func (m *ArtworkManager) readLocalSizedConditional(ctx context.Context, localPat
 			// os.Lstat/os.Stat on potentially sleeping NAS mechanical array drives.
 			if cached.size >= m.thumbMinSourceBytes() && !strings.EqualFold(cached.ext, ".webp") {
 				basePath, keyHash := m.thumbCacheBasePath(clean, cached.size, cached.mtime, cleanSize)
+				memKey := "thb:" + keyHash
+				if d, ct, tag, hit := m.memLRU.Get(memKey); hit && len(d) > 0 {
+					if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+						return nil, "", tag, true, nil
+					}
+					return d, ct, tag, false, nil
+				}
 				if thumbPath, thumbExt, tfi, found := m.findCachedThumbFile(basePath, cached.ext); found {
 					touchCacheFileIfStale(thumbPath, tfi.ModTime())
 					tag := computeCachedThumbETag(keyHash, tfi.Size())
@@ -871,7 +905,10 @@ func (m *ArtworkManager) readLocalSizedConditional(ctx context.Context, localPat
 						return nil, "", tag, true, nil
 					}
 					if d, rErr := os.ReadFile(thumbPath); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
-						return d, detectArtworkContentType(thumbExt, d), computeCachedThumbETag(keyHash, int64(len(d))), false, nil
+						ct := detectArtworkContentType(thumbExt, d)
+						tag = computeCachedThumbETag(keyHash, int64(len(d)))
+						m.memLRU.Put(memKey, d, ct, tag)
+						return d, ct, tag, false, nil
 					}
 				}
 			} else {
@@ -948,6 +985,13 @@ func (m *ArtworkManager) fetchTMDBConditional(ctx context.Context, tmdbPath, siz
 	}
 
 	cacheFile, ext, keyHash := m.cachePathForWithHash(cleanSize, cleanPath)
+	memKey := "tmdb:" + keyHash
+	if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+			return nil, "", tag, true, nil
+		}
+		return d, ct, tag, false, nil
+	}
 	if fi, sErr := os.Stat(cacheFile); sErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= maxArtworkBytes {
 		touchCacheFileIfStale(cacheFile, fi.ModTime())
 		tag := computeCachedTMDBETag(keyHash, fi.Size())
@@ -955,20 +999,29 @@ func (m *ArtworkManager) fetchTMDBConditional(ctx context.Context, tmdbPath, siz
 			return nil, "", tag, true, nil
 		}
 		if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
-			return d, detectArtworkContentType(ext, d), computeCachedTMDBETag(keyHash, int64(len(d))), false, nil
+			ct := detectArtworkContentType(ext, d)
+			tag = computeCachedTMDBETag(keyHash, int64(len(d)))
+			m.memLRU.Put(memKey, d, ct, tag)
+			return d, ct, tag, false, nil
 		}
 	}
 
 	sfKey := cleanSize + ":" + cleanPath
 	res, err := m.sf.Do(ctx, sfKey, func(workCtx context.Context) (artworkResult, error) {
+		if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+			return artworkResult{data: d, contentType: ct, etag: tag}, nil
+		}
 		// Double-check cache after winning singleflight in case another caller just finished.
 		if fi, sErr := os.Stat(cacheFile); sErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= maxArtworkBytes {
 			touchCacheFileIfStale(cacheFile, fi.ModTime())
 			if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				ct := detectArtworkContentType(ext, d)
+				tag := computeCachedTMDBETag(keyHash, int64(len(d)))
+				m.memLRU.Put(memKey, d, ct, tag)
 				return artworkResult{
 					data:        d,
-					contentType: detectArtworkContentType(ext, d),
-					etag:        computeCachedTMDBETag(keyHash, int64(len(d))),
+					contentType: ct,
+					etag:        tag,
 				}, nil
 			}
 		}
@@ -984,10 +1037,12 @@ func (m *ArtworkManager) fetchTMDBConditional(ctx context.Context, tmdbPath, siz
 				m.scheduleAutoPrune(capBytes)
 			}
 		}
+		tag := computeCachedTMDBETag(keyHash, int64(len(d)))
+		m.memLRU.Put(memKey, d, ct, tag)
 		return artworkResult{
 			data:        d,
 			contentType: ct,
-			etag:        computeCachedTMDBETag(keyHash, int64(len(d))),
+			etag:        tag,
 		}, nil
 	})
 	if err != nil {
@@ -1031,11 +1086,19 @@ func (m *ArtworkManager) FetchRemoteURLConditional(ctx context.Context, rawURL, 
 		urlExt = ""
 	}
 
+	remMemKey := "rem:" + hashHex + ":" + cleanSize
+	if d, ct, tag, ok := m.memLRU.Get(remMemKey); ok && len(d) > 0 {
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+			return nil, "", tag, true, nil
+		}
+		return d, ct, tag, false, nil
+	}
+
 	if cacheFile, ext, cfi, ok := m.findCachedRemoteFile(hashHex, urlExt); ok {
 		touchCacheFileIfStale(cacheFile, cfi.ModTime())
 		rawTag := computeCachedRemoteETag(hashHex, cfi.Size())
 		if targetWidth > 0 && cfi.Size() >= m.thumbMinSourceBytes() && !strings.EqualFold(ext, ".webp") {
-			return m.serveCachedThumbnailConditional(
+			d, ct, tag, nm, tErr := m.serveCachedThumbnailConditional(
 				ctx,
 				cacheFile,
 				ext,
@@ -1047,12 +1110,19 @@ func (m *ArtworkManager) FetchRemoteURLConditional(ctx context.Context, rawURL, 
 				targetWidth,
 				ifNoneMatch,
 			)
+			if tErr == nil && !nm && len(d) > 0 {
+				m.memLRU.Put(remMemKey, d, ct, tag)
+			}
+			return d, ct, tag, nm, tErr
 		}
 		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, rawTag) {
 			return nil, "", rawTag, true, nil
 		}
 		if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
-			return d, detectArtworkContentType(ext, d), computeCachedRemoteETag(hashHex, int64(len(d))), false, nil
+			ct := detectArtworkContentType(ext, d)
+			tag := computeCachedRemoteETag(hashHex, int64(len(d)))
+			m.memLRU.Put(remMemKey, d, ct, tag)
+			return d, ct, tag, false, nil
 		}
 	}
 
@@ -1091,24 +1161,20 @@ func (m *ArtworkManager) FetchRemoteURLConditional(ctx context.Context, rawURL, 
 		return nil, "", "", false, err
 	}
 
-	if targetWidth > 0 && int64(len(res.data)) >= m.thumbMinSourceBytes() {
-		if cacheFile, ext, cfi, ok := m.findCachedRemoteFile(hashHex, urlExt); ok && !strings.EqualFold(ext, ".webp") {
-			return m.serveCachedThumbnailConditional(
-				ctx,
-				cacheFile,
-				ext,
-				"remote:"+hashHex,
-				cfi.Size(),
-				0,
-				res.etag,
-				cleanSize,
-				targetWidth,
-				ifNoneMatch,
-			)
-		}
-		if resizedData, resizedCT, _, resized := resizeArtworkImage(res.data, targetWidth); resized && len(resizedData) > 0 {
-			_, thumbHash := m.thumbCacheBasePath("remote:"+hashHex, int64(len(res.data)), 0, cleanSize)
+	// Resize directly from in-memory res.data (eliminates redundant disk re-read after download).
+	if targetWidth > 0 && int64(len(res.data)) >= m.thumbMinSourceBytes() && !strings.EqualFold(canonicalArtworkExt(res.contentType, res.data, urlExt), ".webp") {
+		basePath, thumbHash := m.thumbCacheBasePath("remote:"+hashHex, int64(len(res.data)), 0, cleanSize)
+		if resizedData, resizedCT, resizedExt, resized := m.resizeArtworkBounded(ctx, res.data, targetWidth); resized && len(resizedData) > 0 && len(resizedData) <= maxArtworkBytes {
+			thumbPath := basePath + resizedExt
+			if wErr := writeFileAtomically(thumbPath, resizedData); wErr == nil {
+				newTotal := m.cacheBytes.Add(int64(len(resizedData)))
+				if capBytes := m.configuredMaxBytes(); capBytes > 0 && (!m.cacheBytesReady.Load() || newTotal > capBytes) {
+					m.scheduleAutoPrune(capBytes)
+				}
+			}
 			thumbTag := computeCachedThumbETag(thumbHash, int64(len(resizedData)))
+			m.memLRU.Put("thb:"+thumbHash, resizedData, resizedCT, thumbTag)
+			m.memLRU.Put(remMemKey, resizedData, resizedCT, thumbTag)
 			if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, thumbTag) {
 				return nil, "", thumbTag, true, nil
 			}
@@ -1116,6 +1182,7 @@ func (m *ArtworkManager) FetchRemoteURLConditional(ctx context.Context, rawURL, 
 		}
 	}
 
+	m.memLRU.Put(remMemKey, res.data, res.contentType, res.etag)
 	if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, res.etag) {
 		return nil, "", res.etag, true, nil
 	}
@@ -1249,6 +1316,20 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 	ifNoneMatch string,
 	extract VideoThumbnailExtractor,
 ) (data []byte, contentType string, etag string, notModified bool, err error) {
+	return m.ResolveVideoThumbnailWithSizeAndETag(ctx, videoPath, fileSize, fileMtime, durationMS, defaultVideoThumbMaxDim, ifNoneMatch, extract)
+}
+
+// ResolveVideoThumbnailWithSizeAndETag resolves a video-frame thumbnail with an explicit maxDim
+// (defaulting to 960 when <= 0), checking RAM LRU and disk cache before stat'ing the video file
+// on NAS drives when fileSize & fileMtime are already known from the CatalogSnapshot.
+func (m *ArtworkManager) ResolveVideoThumbnailWithSizeAndETag(
+	ctx context.Context,
+	videoPath string,
+	fileSize, fileMtime, durationMS int64,
+	maxDim int,
+	ifNoneMatch string,
+	extract VideoThumbnailExtractor,
+) (data []byte, contentType string, etag string, notModified bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1259,7 +1340,38 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 	if hasPathTraversalSegment(p) {
 		return nil, "", "", false, fmt.Errorf("unsafe video thumbnail path: %q", videoPath)
 	}
+	if maxDim <= 0 || maxDim > defaultVideoThumbMaxDim {
+		maxDim = defaultVideoThumbMaxDim
+	}
 	clean := filepath.Clean(p)
+
+	// Zero-HDD-wakeup fast path: when fileSize & fileMtime are supplied from the snapshot
+	// and the cache file already exists (written only after prior path validation), serve
+	// directly from RAM LRU or local cache disk without Lstat/Stat on spinning NAS HDDs.
+	if fileSize > 0 && fileMtime != 0 {
+		cacheFile, keyHash := m.videoThumbCachePath(clean, fileSize, fileMtime)
+		memKey := "vid:" + keyHash
+		if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+			if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+				return nil, "", tag, true, nil
+			}
+			return d, ct, tag, false, nil
+		}
+		if cfi, cErr := os.Stat(cacheFile); cErr == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
+			touchCacheFileIfStale(cacheFile, cfi.ModTime())
+			tag := computeCachedVideoThumbETag(keyHash, cfi.Size())
+			if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+				return nil, "", tag, true, nil
+			}
+			if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				ct := detectArtworkContentType(".jpg", d)
+				tag = computeCachedVideoThumbETag(keyHash, int64(len(d)))
+				m.memLRU.Put(memKey, d, ct, tag)
+				return d, ct, tag, false, nil
+			}
+		}
+	}
+
 	if _, lErr := os.Lstat(clean); lErr != nil {
 		return nil, "", "", false, lErr
 	}
@@ -1281,6 +1393,13 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 	}
 
 	cacheFile, keyHash := m.videoThumbCachePath(clean, fileSize, fileMtime)
+	memKey := "vid:" + keyHash
+	if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+		if ifNoneMatch != "" && etagHeaderMatches(ifNoneMatch, tag) {
+			return nil, "", tag, true, nil
+		}
+		return d, ct, tag, false, nil
+	}
 	if cfi, cErr := os.Stat(cacheFile); cErr == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
 		touchCacheFileIfStale(cacheFile, cfi.ModTime())
 		tag := computeCachedVideoThumbETag(keyHash, cfi.Size())
@@ -1288,7 +1407,10 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 			return nil, "", tag, true, nil
 		}
 		if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
-			return d, detectArtworkContentType(".jpg", d), computeCachedVideoThumbETag(keyHash, int64(len(d))), false, nil
+			ct := detectArtworkContentType(".jpg", d)
+			tag = computeCachedVideoThumbETag(keyHash, int64(len(d)))
+			m.memLRU.Put(memKey, d, ct, tag)
+			return d, ct, tag, false, nil
 		}
 	}
 
@@ -1302,18 +1424,24 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 	seekSec := chooseThumbnailSeekSec(durationMS)
 	sfKey := "video:" + keyHash
 	res, err := m.sf.Do(ctx, sfKey, func(workCtx context.Context) (artworkResult, error) {
+		if d, ct, tag, ok := m.memLRU.Get(memKey); ok && len(d) > 0 {
+			return artworkResult{data: d, contentType: ct, etag: tag}, nil
+		}
 		if cfi, cErr := os.Stat(cacheFile); cErr == nil && cfi.Mode().IsRegular() && cfi.Size() > 0 && cfi.Size() <= maxArtworkBytes {
 			touchCacheFileIfStale(cacheFile, cfi.ModTime())
 			if d, rErr := os.ReadFile(cacheFile); rErr == nil && len(d) > 0 && len(d) <= maxArtworkBytes {
+				ct := detectArtworkContentType(".jpg", d)
+				tag := computeCachedVideoThumbETag(keyHash, int64(len(d)))
+				m.memLRU.Put(memKey, d, ct, tag)
 				return artworkResult{
 					data:        d,
-					contentType: detectArtworkContentType(".jpg", d),
-					etag:        computeCachedVideoThumbETag(keyHash, int64(len(d))),
+					contentType: ct,
+					etag:        tag,
 				}, nil
 			}
 		}
 
-		d, eErr := extract(workCtx, clean, seekSec, defaultVideoThumbMaxDim)
+		d, eErr := extract(workCtx, clean, seekSec, maxDim)
 		if eErr != nil {
 			if shouldNegativeCacheThumbError(eErr) {
 				m.recordVideoThumbFailure(keyHash)
@@ -1332,10 +1460,13 @@ func (m *ArtworkManager) ResolveVideoThumbnailWithETag(
 				m.scheduleAutoPrune(capBytes)
 			}
 		}
+		ct := detectArtworkContentType(".jpg", d)
+		tag := computeCachedVideoThumbETag(keyHash, int64(len(d)))
+		m.memLRU.Put(memKey, d, ct, tag)
 		return artworkResult{
 			data:        d,
-			contentType: detectArtworkContentType(".jpg", d),
-			etag:        computeCachedVideoThumbETag(keyHash, int64(len(d))),
+			contentType: ct,
+			etag:        tag,
 		}, nil
 	})
 	if err != nil {
@@ -1503,6 +1634,14 @@ func (m *ArtworkManager) cachePathForWithHash(size, tmdbPath string) (string, st
 }
 
 func (m *ArtworkManager) downloadImage(ctx context.Context, targetURL, ext string) ([]byte, string, error) {
+	if m != nil && m.remoteSem != nil {
+		select {
+		case m.remoteSem <- struct{}{}:
+			defer func() { <-m.remoteSem }()
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, "", err
