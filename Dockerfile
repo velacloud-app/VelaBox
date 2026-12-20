@@ -4,6 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+ARG VERSION=
 
 WORKDIR /src
 
@@ -13,13 +14,21 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/velabox ./cmd/velabox
+RUN set -eu; \
+    LDFLAGS="-s -w"; \
+    if [ -n "${VERSION}" ]; then LDFLAGS="${LDFLAGS} -X main.version=${VERSION}"; fi; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="${LDFLAGS}" -o /out/velabox ./cmd/velabox
 
 FROM alpine:3.21
 
+LABEL org.opencontainers.image.title="VelaBox" \
+      org.opencontainers.image.description="Lightweight Go single-binary NAS media automation service with embedded offline Web UI" \
+      org.opencontainers.image.source="https://github.com/velacloud-app/VelaBox" \
+      org.opencontainers.image.licenses="MIT"
+
 RUN apk add --no-cache ca-certificates tzdata su-exec wget ffmpeg \
-    && mkdir -p /config /downloads /media
+    && mkdir -p /config /data
 
 COPY --from=builder /out/velabox /usr/local/bin/velabox
 
@@ -53,7 +62,7 @@ ENV TZ=Asia/Shanghai \
 
 EXPOSE 3000
 
-VOLUME ["/config", "/downloads", "/media"]
+VOLUME ["/config", "/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD wget -qO- http://127.0.0.1:3000/healthz >/dev/null 2>&1 || exit 1

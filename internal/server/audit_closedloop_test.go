@@ -505,17 +505,43 @@ func TestMTeamTestPostWithUnsavedOverrides(t *testing.T) {
 	srv := New(cfgMgr, Dependencies{MTeam: mt})
 	h := srv.Handler()
 
-	// 1. POST with masked "***" api_key + new domain + cleared proxy "".
-	rec1 := doReq(t, h, http.MethodPost, "/api/v1/mteam/test", map[string]any{
+	// 1a. POST with masked "***" api_key + changed domain/proxy MUST be rejected with 400 (prevents secret exfiltration).
+	rec1Reject := doReq(t, h, http.MethodPost, "/api/v1/mteam/test", map[string]any{
 		"domain":  "https://zp.m-team.io",
 		"api_key": "***",
 		"proxy":   "",
 	}, nil)
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("POST mteam/test status=%d body=%s", rec1.Code, rec1.Body.String())
+	if rec1Reject.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting masked api_key on changed target, got status=%d body=%s", rec1Reject.Code, rec1Reject.Body.String())
 	}
-	if mt.overrideCalls != 1 || mt.lastDomain != "https://zp.m-team.io" || mt.lastAPIKey != "saved-secret-key" || mt.lastProxy != "" {
-		t.Fatalf("unexpected override args: calls=%d domain=%q key=%q proxy=%q", mt.overrideCalls, mt.lastDomain, mt.lastAPIKey, mt.lastProxy)
+	if mt.overrideCalls != 0 {
+		t.Fatalf("expected rejected test NOT to invoke TestWithOverride, got calls=%d", mt.overrideCalls)
+	}
+
+	// 1b. POST with masked "***" api_key on UNCHANGED domain & proxy resolves saved secret.
+	rec1Same := doReq(t, h, http.MethodPost, "/api/v1/mteam/test", map[string]any{
+		"domain":  "https://kp.m-team.cc/",
+		"api_key": "***",
+		"proxy":   "http://127.0.0.1:7890",
+	}, nil)
+	if rec1Same.Code != http.StatusOK {
+		t.Fatalf("POST mteam/test unchanged target status=%d body=%s", rec1Same.Code, rec1Same.Body.String())
+	}
+	if mt.overrideCalls != 1 || mt.lastDomain != "https://kp.m-team.cc/" || mt.lastAPIKey != "saved-secret-key" || mt.lastProxy != "http://127.0.0.1:7890" {
+		t.Fatalf("unexpected override args on unchanged target: calls=%d domain=%q key=%q proxy=%q", mt.overrideCalls, mt.lastDomain, mt.lastAPIKey, mt.lastProxy)
+	}
+
+	// 1c. POST with fresh plaintext api_key + new domain + cleared proxy "" succeeds.
+	rec1Fresh := doReq(t, h, http.MethodPost, "/api/v1/mteam/test", map[string]any{
+		"domain":  "https://zp.m-team.io",
+		"api_key": "fresh-override-key",
+		"proxy":   "",
+	}, nil)
+	if rec1Fresh.Code != http.StatusOK {
+		t.Fatalf("POST mteam/test fresh key status=%d body=%s", rec1Fresh.Code, rec1Fresh.Body.String())
+	}
+	if mt.overrideCalls != 2 || mt.lastDomain != "https://zp.m-team.io" || mt.lastAPIKey != "fresh-override-key" || mt.lastProxy != "" {
+		t.Fatalf("unexpected override args with fresh key: calls=%d domain=%q key=%q proxy=%q", mt.overrideCalls, mt.lastDomain, mt.lastAPIKey, mt.lastProxy)
 	}
 
 	// 2. POST with explicit new api_key and omitted proxy (inherits saved proxy).
@@ -525,7 +551,7 @@ func TestMTeamTestPostWithUnsavedOverrides(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("POST mteam/test 2 status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
-	if mt.overrideCalls != 2 || mt.lastDomain != "https://kp.m-team.cc" || mt.lastAPIKey != "brand-new-key" || mt.lastProxy != "http://127.0.0.1:7890" {
+	if mt.overrideCalls != 3 || mt.lastDomain != "https://kp.m-team.cc" || mt.lastAPIKey != "brand-new-key" || mt.lastProxy != "http://127.0.0.1:7890" {
 		t.Fatalf("unexpected override args 2: calls=%d domain=%q key=%q proxy=%q", mt.overrideCalls, mt.lastDomain, mt.lastAPIKey, mt.lastProxy)
 	}
 
@@ -547,7 +573,7 @@ func TestMTeamTestPostWithUnsavedOverrides(t *testing.T) {
 
 	// 4. POST with empty body falls back to saved TestConnection().
 	rec5 := doReq(t, h, http.MethodPost, "/api/v1/mteam/test", nil, nil)
-	if rec5.Code != http.StatusOK || mt.overrideCalls != 4 || !strings.Contains(rec5.Body.String(), "saved ok") {
+	if rec5.Code != http.StatusOK || mt.overrideCalls != 5 || !strings.Contains(rec5.Body.String(), "saved ok") {
 		t.Fatalf("expected empty POST to call TestConnection, status=%d calls=%d body=%s", rec5.Code, mt.overrideCalls, rec5.Body.String())
 	}
 }

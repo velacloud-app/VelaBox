@@ -154,10 +154,14 @@ func TestConfigModifyAtomicConcurrentAndRollback(t *testing.T) {
 }
 
 func TestConfigEnvOnlySecretsNotPersistedUnlessOverridden(t *testing.T) {
+	t.Setenv("VELABOX_API_KEY", "env-server-secret")
 	t.Setenv("MTEAM_API_KEY", "env-mteam-secret")
 	t.Setenv("EMBY_API_KEY", "env-emby-secret")
 	t.Setenv("AI_API_KEY", "env-ai-secret")
 	t.Setenv("TMDB_API_KEY", "env-tmdb-secret")
+	t.Setenv("DOUBAN_FRODO_API_KEY", "env-frodo-key")
+	t.Setenv("DOUBAN_FRODO_API_SECRET", "env-frodo-secret")
+	t.Setenv("DOUBAN_FRODO_REFERER", "https://example.invalid/env-frodo")
 
 	cfgPath := filepath.Join(t.TempDir(), "velabox.yaml")
 	mgr, err := NewManager(cfgPath)
@@ -167,11 +171,27 @@ func TestConfigEnvOnlySecretsNotPersistedUnlessOverridden(t *testing.T) {
 
 	// Runtime config has all env secrets.
 	rt := mgr.Get()
-	if rt.MTeam.APIKey != "env-mteam-secret" ||
+	if rt.Server.APIKey != "env-server-secret" ||
+		mgr.APIKey() != "env-server-secret" ||
+		rt.MTeam.APIKey != "env-mteam-secret" ||
 		rt.Emby.APIKey != "env-emby-secret" ||
 		rt.AI.APIKey != "env-ai-secret" ||
-		rt.TMDB.APIKey != "env-tmdb-secret" {
+		rt.TMDB.APIKey != "env-tmdb-secret" ||
+		rt.Douban.FrodoAPIKey != "env-frodo-key" ||
+		rt.Douban.FrodoAPISecret != "env-frodo-secret" ||
+		rt.Douban.FrodoReferer != "https://example.invalid/env-frodo" {
 		t.Fatalf("runtime config missing env secrets: %+v", rt)
+	}
+
+	envSecrets := []string{
+		"env-server-secret",
+		"env-mteam-secret",
+		"env-emby-secret",
+		"env-ai-secret",
+		"env-tmdb-secret",
+		"env-frodo-key",
+		"env-frodo-secret",
+		"https://example.invalid/env-frodo",
 	}
 
 	// Initial disk file must NOT contain env-only secrets.
@@ -179,7 +199,7 @@ func TestConfigEnvOnlySecretsNotPersistedUnlessOverridden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read disk yaml: %v", err)
 	}
-	for _, secret := range []string{"env-mteam-secret", "env-emby-secret", "env-ai-secret", "env-tmdb-secret"} {
+	for _, secret := range envSecrets {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("initial yaml leaked env secret %q", secret)
 		}
@@ -196,18 +216,24 @@ func TestConfigEnvOnlySecretsNotPersistedUnlessOverridden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read disk yaml after unrelated modify: %v", err)
 	}
-	for _, secret := range []string{"env-mteam-secret", "env-emby-secret", "env-ai-secret", "env-tmdb-secret"} {
+	for _, secret := range envSecrets {
 		if strings.Contains(string(raw2), secret) {
 			t.Fatalf("unrelated modify leaked env secret %q to disk", secret)
 		}
 	}
-	if mgr.Get().MTeam.APIKey != "env-mteam-secret" || mgr.Get().MTeam.LargePackMinGB != 75 {
-		t.Fatalf("runtime state mismatch after unrelated modify: %+v", mgr.Get().MTeam)
+	if mgr.Get().MTeam.APIKey != "env-mteam-secret" ||
+		mgr.Get().Server.APIKey != "env-server-secret" ||
+		mgr.Get().Douban.FrodoAPIKey != "env-frodo-key" ||
+		mgr.Get().Douban.FrodoAPISecret != "env-frodo-secret" ||
+		mgr.Get().Douban.FrodoReferer != "https://example.invalid/env-frodo" ||
+		mgr.Get().MTeam.LargePackMinGB != 75 {
+		t.Fatalf("runtime state mismatch after unrelated modify: server=%+v mteam=%+v douban=%+v", mgr.Get().Server, mgr.Get().MTeam, mgr.Get().Douban)
 	}
 
-	// Explicitly overriding MTeam.APIKey persists that override while keeping other env-only secrets off disk.
+	// Explicitly overriding MTeam.APIKey and Server.APIKey persists those overrides while keeping other env-only secrets off disk.
 	if _, err := mgr.Modify(func(c *Config) error {
 		c.MTeam.APIKey = "user-explicit-mteam-key"
+		c.Server.APIKey = "user-explicit-server-key"
 		return nil
 	}); err != nil {
 		t.Fatalf("modify explicit secret: %v", err)
@@ -220,13 +246,19 @@ func TestConfigEnvOnlySecretsNotPersistedUnlessOverridden(t *testing.T) {
 	if err := yaml.Unmarshal(raw3, &diskCfg); err != nil {
 		t.Fatalf("unmarshal disk yaml: %v", err)
 	}
-	if diskCfg.MTeam.APIKey != "user-explicit-mteam-key" {
-		t.Fatalf("expected explicit override on disk, got %q", diskCfg.MTeam.APIKey)
+	if diskCfg.MTeam.APIKey != "user-explicit-mteam-key" || diskCfg.Server.APIKey != "user-explicit-server-key" {
+		t.Fatalf("expected explicit overrides on disk, got mteam=%q server=%q", diskCfg.MTeam.APIKey, diskCfg.Server.APIKey)
 	}
-	if diskCfg.Emby.APIKey != "" || diskCfg.AI.APIKey != "" || diskCfg.TMDB.APIKey != "" {
-		t.Fatalf("other env-only secrets leaked to disk: emby=%q ai=%q tmdb=%q", diskCfg.Emby.APIKey, diskCfg.AI.APIKey, diskCfg.TMDB.APIKey)
+	if diskCfg.Emby.APIKey != "" || diskCfg.AI.APIKey != "" || diskCfg.TMDB.APIKey != "" ||
+		diskCfg.Douban.FrodoAPIKey != "" || diskCfg.Douban.FrodoAPISecret != "" || diskCfg.Douban.FrodoReferer != "" {
+		t.Fatalf("other env-only secrets leaked to disk: emby=%q ai=%q tmdb=%q frodoKey=%q frodoSecret=%q frodoReferer=%q",
+			diskCfg.Emby.APIKey, diskCfg.AI.APIKey, diskCfg.TMDB.APIKey,
+			diskCfg.Douban.FrodoAPIKey, diskCfg.Douban.FrodoAPISecret, diskCfg.Douban.FrodoReferer)
 	}
-	if mgr.Get().Emby.APIKey != "env-emby-secret" || mgr.Get().MTeam.APIKey != "user-explicit-mteam-key" {
+	if mgr.Get().Emby.APIKey != "env-emby-secret" ||
+		mgr.Get().MTeam.APIKey != "user-explicit-mteam-key" ||
+		mgr.Get().Server.APIKey != "user-explicit-server-key" ||
+		mgr.Get().Douban.FrodoAPIKey != "env-frodo-key" {
 		t.Fatalf("runtime secrets mismatch after explicit override")
 	}
 }

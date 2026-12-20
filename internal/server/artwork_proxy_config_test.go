@@ -104,19 +104,51 @@ func TestConfigProxyValidationFanartMaskingAndConnectivityEndpoints(t *testing.T
 		t.Fatalf("new fields not persisted: img=%q dl=%v", saved.TMDB.ImageDomain, saved.Media.DownloadArtwork)
 	}
 
-	// 4. POST /api/v1/tmdb/test unmasks *** and forwards unsaved overrides
-	tmdbTestBody, _ := json.Marshal(map[string]string{
+	// 4a. POST /api/v1/tmdb/test refuses sending masked "***" saved key to a different domain/proxy (400)
+	tmdbExfilBody, _ := json.Marshal(map[string]string{
 		"domain":       "api.custom.tmdb",
 		"image_domain": "https://mirror.local",
 		"api_key":      "***",
 		"proxy":        "socks5://10.0.0.2:1080",
 	})
-	tRec := httptest.NewRecorder()
-	h.ServeHTTP(tRec, httptest.NewRequest(http.MethodPost, "/api/v1/tmdb/test", bytes.NewReader(tmdbTestBody)))
-	if tRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/tmdb/test status=%d body=%s", tRec.Code, tRec.Body.String())
+	tExfilRec := httptest.NewRecorder()
+	h.ServeHTTP(tExfilRec, httptest.NewRequest(http.MethodPost, "/api/v1/tmdb/test", bytes.NewReader(tmdbExfilBody)))
+	if tExfilRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/v1/tmdb/test expected 400 on masked key + changed target, got status=%d body=%s", tExfilRec.Code, tExfilRec.Body.String())
 	}
-	if tmdbStub.gotAPIKey != "saved-tmdb-secret" || tmdbStub.gotProxy != "socks5://10.0.0.2:1080" || tmdbStub.gotImageDomain != "https://mirror.local" {
+	if tmdbStub.gotAPIKey != "" {
+		t.Fatalf("TMDBTester must not be invoked on rejected exfiltration request, got %+v", tmdbStub)
+	}
+
+	// 4b. POST /api/v1/tmdb/test unmasks *** when domain and proxy match saved config
+	tmdbSameTargetBody, _ := json.Marshal(map[string]string{
+		"domain":       "api.tmdb.org",
+		"image_domain": "https://mirror.local",
+		"api_key":      "***",
+		"proxy":        "socks5://192.168.1.2:1080",
+	})
+	tSameRec := httptest.NewRecorder()
+	h.ServeHTTP(tSameRec, httptest.NewRequest(http.MethodPost, "/api/v1/tmdb/test", bytes.NewReader(tmdbSameTargetBody)))
+	if tSameRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tmdb/test same target status=%d body=%s", tSameRec.Code, tSameRec.Body.String())
+	}
+	if tmdbStub.gotAPIKey != "saved-tmdb-secret" || tmdbStub.gotProxy != "socks5://192.168.1.2:1080" || tmdbStub.gotImageDomain != "https://mirror.local" {
+		t.Fatalf("unexpected tmdb test args on same target: %+v", tmdbStub)
+	}
+
+	// 4c. POST /api/v1/tmdb/test forwards unsaved overrides when a fresh plaintext api_key is provided
+	tmdbFreshBody, _ := json.Marshal(map[string]string{
+		"domain":       "api.custom.tmdb",
+		"image_domain": "https://mirror.local",
+		"api_key":      "fresh-tmdb-key",
+		"proxy":        "socks5://10.0.0.2:1080",
+	})
+	tRec := httptest.NewRecorder()
+	h.ServeHTTP(tRec, httptest.NewRequest(http.MethodPost, "/api/v1/tmdb/test", bytes.NewReader(tmdbFreshBody)))
+	if tRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/tmdb/test fresh key status=%d body=%s", tRec.Code, tRec.Body.String())
+	}
+	if tmdbStub.gotAPIKey != "fresh-tmdb-key" || tmdbStub.gotProxy != "socks5://10.0.0.2:1080" || tmdbStub.gotImageDomain != "https://mirror.local" {
 		t.Fatalf("unexpected tmdb test args: %+v", tmdbStub)
 	}
 

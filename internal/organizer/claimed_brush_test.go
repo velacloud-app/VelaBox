@@ -15,9 +15,9 @@ import (
 
 func TestSyncCompletedDownloads_ClaimedBrushTorrentInIgnoredPath(t *testing.T) {
 	tmp := t.TempDir()
-	brushRoot := filepath.Join(tmp, "download", "MT")
-	claimedDir := filepath.Join(brushRoot, "PT刷流", "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV")
-	externalIgnoredDir := filepath.Join(brushRoot, "PT刷流", "External.Movie.2024")
+	brushRoot := filepath.Join(tmp, "downloads", "brush")
+	claimedDir := filepath.Join(brushRoot, "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV")
+	externalIgnoredDir := filepath.Join(brushRoot, "External.Movie.2024")
 	mediaRoot := filepath.Join(tmp, "mnt")
 	existingShowDir := filepath.Join(mediaRoot, "动漫", "诛仙 (2022)")
 
@@ -90,10 +90,10 @@ func TestSyncCompletedDownloads_ClaimedBrushTorrentInIgnoredPath(t *testing.T) {
 	}
 
 	now := time.Now()
-	const claimedHash = "6aaa6f84bac02cc5cbc949713c0ed38a9cabec1b"
+	const claimedHash = "1111111111111111111111111111111111111111"
 	const externalHash = "9999999999999999999999999999999999999999"
 
-	// 1. Subscription-claimed brush torrent living under IgnoredPaths (/download/MT/PT刷流).
+	// 1. Subscription-claimed brush torrent living under IgnoredPaths (/downloads/brush).
 	if err := st.UpsertDownloadTask(&model.DownloadTask{
 		Hash:        claimedHash,
 		Name:        "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
@@ -104,7 +104,7 @@ func TestSyncCompletedDownloads_ClaimedBrushTorrentInIgnoredPath(t *testing.T) {
 		TMDBID:      "206484",
 		Season:      4,
 		Episodes:    "S04E17",
-		SavePath:    filepath.Join(brushRoot, "PT刷流"),
+		SavePath:    brushRoot,
 		ContentPath: claimedDir,
 		Progress:    1.0,
 		State:       "stalledUP",
@@ -124,7 +124,7 @@ func TestSyncCompletedDownloads_ClaimedBrushTorrentInIgnoredPath(t *testing.T) {
 		TMDBID:         "206484",
 		Season:         4,
 		Episodes:       "S04E17",
-		TorrentID:      "1300162",
+		TorrentID:      "900001",
 		TorrentTitle:   "Jade Dynasty S04E17 2026 2160p WEB-DL H265 AAC-CMCTV",
 		TorrentHash:    claimedHash,
 		Status:         "completed",
@@ -141,7 +141,7 @@ func TestSyncCompletedDownloads_ClaimedBrushTorrentInIgnoredPath(t *testing.T) {
 		Name:        "External.Movie.2024",
 		Source:      "external",
 		MediaType:   model.MediaTypeMovie,
-		SavePath:    filepath.Join(brushRoot, "PT刷流"),
+		SavePath:    brushRoot,
 		ContentPath: externalIgnoredDir,
 		Progress:    1.0,
 		State:       "stalledUP",

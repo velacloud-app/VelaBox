@@ -770,7 +770,7 @@ func (s *Service) SyncCompletedDownloads(ctx context.Context, dryRun bool) (*mod
 				continue
 			}
 			// Explicit subscription/manual tasks may claim pre-downloaded brush torrents whose files
-			// live under an ignored path (e.g. /download/MT); still enforce filename keyword filters
+			// live under an ignored path (e.g. /downloads/brush); still enforce filename keyword filters
 			// (sample/trailer/ncop/nced) while exempting directory-level ignored_paths.
 			if isExplicitTask {
 				if ignoreMatch.matchFilename(srcFile) {

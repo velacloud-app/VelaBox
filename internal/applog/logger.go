@@ -146,10 +146,10 @@ var (
 	reSegmentFile    = regexp.MustCompile(`^velabox-(\d+)\.jsonl$`)
 	reStdLogPrefix   = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+`)
 	reBracketTag     = regexp.MustCompile(`^\[([A-Za-z0-9_-]+)\]\s*(.*)$`)
-	reQuerySecret    = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|token|pass|password|cookie|secret)=)[^&\s"'<>]+`)
+	reQuerySecret    = regexp.MustCompile(`(?i)([?&](?:api_key|apikey|x-api-key|x_api_key|token|pass|password|passkey|cookie|secret|sign|auth)=)[^&\s"'<>]+`)
 	reProxyCreds     = regexp.MustCompile(`(?i)((?:http|https|socks5h?|socks)://[^/\s:@]+:)([^/\s@]+)(@)`)
 	reBearerSecret   = regexp.MustCompile(`(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	reKeyValueSecret = regexp.MustCompile(`(?i)\b(api_key|apikey|password|cookie|token)\s*=\s*([^\s,;"'&]+)`)
+	reKeyValueSecret = regexp.MustCompile(`(?i)\b(api_key|apikey|x-api-key|x_api_key|password|passkey|cookie|token|secret|sign)(["']?\s*[=:]\s*["']?)([^\s,;"'&]+)`)
 )
 
 // SetDefault sets the process-wide default applog Store.
@@ -1154,17 +1154,19 @@ func sanitizeLogMessage(raw string) string {
 	if s == "" {
 		return ""
 	}
-	// Fast-path byte checks skip all 4 regex engines on 99% of normal log messages.
-	if strings.IndexByte(s, '=') >= 0 {
-		if strings.IndexByte(s, '?') >= 0 || strings.IndexByte(s, '&') >= 0 {
-			s = reQuerySecret.ReplaceAllString(s, "${1}***")
-		}
-		s = reKeyValueSecret.ReplaceAllString(s, "${1}=***")
-	}
-	if strings.Contains(s, "://") && strings.IndexByte(s, '@') >= 0 {
+	// Fast-path byte checks skip all 4 regex engines on normal log messages.
+	hasEq := strings.IndexByte(s, '=') >= 0
+	hasColon := strings.IndexByte(s, ':') >= 0
+	if hasColon && strings.Contains(s, "://") && strings.IndexByte(s, '@') >= 0 {
 		s = reProxyCreds.ReplaceAllString(s, "${1}***${3}")
 	}
-	if strings.Contains(s, "Bearer") || strings.Contains(s, "bearer") {
+	if hasEq && (strings.IndexByte(s, '?') >= 0 || strings.IndexByte(s, '&') >= 0) {
+		s = reQuerySecret.ReplaceAllString(s, "${1}***")
+	}
+	if hasEq || hasColon {
+		s = reKeyValueSecret.ReplaceAllString(s, "${1}${2}***")
+	}
+	if containsASCIIFold(s, "bearer") {
 		s = reBearerSecret.ReplaceAllString(s, "${1}***")
 	}
 	if len(s) > maxMessageRunes {
@@ -1174,4 +1176,37 @@ func sanitizeLogMessage(raw string) string {
 		}
 	}
 	return s
+}
+
+func containsASCIIFold(s, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }

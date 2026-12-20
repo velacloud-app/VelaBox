@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 安全漏洞私密报告 / Report a Security Vulnerability
+    url: https://github.com/velacloud-app/VelaBox/security/advisories/new
+    about: 请勿公开提交安全漏洞！通过 GitHub Security Advisories 私密报告，或发送邮件至 support@velacloud.app。
+  - name: 📖 使用文档与配置参考 / Documentation & Config Guide
+    url: https://github.com/velacloud-app/VelaBox/blob/main/README.md
+    about: 在提问前可先查阅部署指南、同盘硬链接配置、环境变量与 REST API 文档。

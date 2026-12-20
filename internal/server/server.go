@@ -14,8 +14,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -259,6 +261,10 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
+	if s.cfgMgr != nil && s.cfgMgr.APIKey() == "" && !isLoopbackListenHost(host) {
+		slog.Warn("security notice: VelaBox is listening on non-loopback address without server.api_key; configure server.api_key before exposing beyond a trusted LAN", "addr", addr)
+	}
+
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	defer reqCancel()
 
@@ -423,7 +429,7 @@ func (s *Server) buildHandler() http.Handler {
 		writeError(w, http.StatusNotFound, "api endpoint not found")
 	})
 
-	return s.recoverMiddleware(s.slowRequestMiddleware(s.authMiddleware(s.gzipMiddleware(mux))))
+	return s.recoverMiddleware(s.securityHeadersMiddleware(s.slowRequestMiddleware(s.authMiddleware(s.csrfSameOriginMiddleware(s.gzipMiddleware(mux))))))
 }
 
 type statusTrackResponseWriter struct {
@@ -767,6 +773,51 @@ func addVaryHeader(h http.Header, val string) {
 	h.Add("Vary", val)
 }
 
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) csrfSameOriginMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if (path == "/api" || strings.HasPrefix(path, "/api/")) && isMutatingMethod(r.Method) {
+			if err := validateSameOrigin(r); err != nil {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			isBrowser := strings.TrimSpace(r.Header.Get("Origin")) != "" ||
+				strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")) != ""
+			hasBody := r.ContentLength > 0 || len(r.TransferEncoding) > 0 ||
+				(r.ContentLength < 0 && r.Body != nil && r.Body != http.NoBody)
+			if isBrowser && hasBody {
+				if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+					mediaType, _, err := mime.ParseMediaType(ct)
+					if err != nil || !strings.EqualFold(mediaType, "application/json") {
+						writeError(w, http.StatusUnsupportedMediaType, "unsupported media type: browser API mutations require Content-Type: application/json")
+						return
+					}
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -908,17 +959,34 @@ func (s *Server) InvalidateDashboardCache() {
 
 // --- Health & Embedded UI ---
 
+func (s *Server) isNonLoopbackUnauthenticated() bool {
+	if s == nil || s.cfgMgr == nil {
+		return false
+	}
+	if s.cfgMgr.APIKey() != "" {
+		return false
+	}
+	host := strings.TrimSpace(s.getConfigRO().Server.Host)
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return !isLoopbackListenHost(host)
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	updateAvailable := false
 	if s.deps.Updater != nil {
 		updateAvailable = s.deps.Updater.HasUpdateAvailable()
 	}
+	authRequired := s.cfgMgr != nil && s.cfgMgr.APIKey() != ""
 	writeOK(w, map[string]any{
-		"status":           "ok",
-		"version":          s.deps.Version,
-		"uptime_sec":       int64(time.Since(s.startedAt).Seconds()),
-		"time":             time.Now().Format(time.RFC3339),
-		"update_available": updateAvailable,
+		"status":                       "ok",
+		"version":                      s.deps.Version,
+		"uptime_sec":                   int64(time.Since(s.startedAt).Seconds()),
+		"time":                         time.Now().Format(time.RFC3339),
+		"update_available":             updateAvailable,
+		"auth_required":                authRequired,
+		"non_loopback_unauthenticated": s.isNonLoopbackUnauthenticated(),
 	})
 }
 
@@ -1690,6 +1758,19 @@ func validateExecutableBinaryPath(field, raw, expectedBase string) (string, erro
 	}
 }
 
+var sensitiveURLQueryParams = map[string]struct{}{
+	"sign":     {},
+	"passkey":  {},
+	"apikey":   {},
+	"api_key":  {},
+	"token":    {},
+	"secret":   {},
+	"pass":     {},
+	"password": {},
+	"auth":     {},
+	"key":      {},
+}
+
 func maskSecret(v string) string {
 	if v == "" {
 		return ""
@@ -1697,15 +1778,129 @@ func maskSecret(v string) string {
 	return secretMask
 }
 
+func formatURLWithMaskedPassword(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.User == nil {
+		return u.String()
+	}
+	if _, hasPass := u.User.Password(); !hasPass {
+		return u.String()
+	}
+	escapedUser := url.User(u.User.Username()).String()
+	cp := *u
+	cp.User = nil
+	withoutUser := cp.String()
+	if u.Scheme != "" {
+		prefix := u.Scheme + "://"
+		if strings.HasPrefix(withoutUser, prefix) {
+			return prefix + escapedUser + ":" + secretMask + "@" + withoutUser[len(prefix):]
+		}
+	}
+	if strings.HasPrefix(withoutUser, "//") {
+		return "//" + escapedUser + ":" + secretMask + "@" + withoutUser[2:]
+	}
+	cp.User = url.UserPassword(u.User.Username(), secretMask)
+	return cp.String()
+}
+
+// maskProxySecret redacts any password in proxy URL userinfo (user:pass@ -> user:***@)
+// while preserving scheme, host, port, and username.
+func maskProxySecret(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if strings.Contains(trimmed, "@") {
+			return secretMask
+		}
+		return trimmed
+	}
+	if u.User == nil {
+		return trimmed
+	}
+	if _, hasPass := u.User.Password(); !hasPass {
+		return trimmed
+	}
+	return formatURLWithMaskedPassword(u)
+}
+
+// maskURLQuerySecrets redacts credentials in URL userinfo (user:pass@ -> user:***@)
+// and sensitive query parameters (sign, passkey, apikey, api_key, token, secret, pass,
+// password, auth, key -> ***) while preserving host, path, parameter order, and safe params.
+func maskURLQuerySecrets(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if strings.ContainsAny(trimmed, "?@") {
+			return secretMask
+		}
+		return trimmed
+	}
+	cp := *u
+	hasUserPass := false
+	if u.User != nil {
+		if _, hasPass := u.User.Password(); hasPass {
+			hasUserPass = true
+		}
+	}
+	queryChanged := false
+	if u.RawQuery != "" {
+		parts := strings.Split(u.RawQuery, "&")
+		for i, part := range parts {
+			if part == "" {
+				continue
+			}
+			k, v, hasEq := strings.Cut(part, "=")
+			if !hasEq || v == "" {
+				continue
+			}
+			decodedKey, uErr := url.QueryUnescape(k)
+			if uErr != nil {
+				decodedKey = k
+			}
+			if _, sensitive := sensitiveURLQueryParams[strings.ToLower(strings.TrimSpace(decodedKey))]; sensitive {
+				parts[i] = k + "=" + secretMask
+				queryChanged = true
+			}
+		}
+		if queryChanged {
+			cp.RawQuery = strings.Join(parts, "&")
+		}
+	}
+	if !hasUserPass && !queryChanged {
+		return trimmed
+	}
+	if hasUserPass {
+		return formatURLWithMaskedPassword(&cp)
+	}
+	return cp.String()
+}
+
 func maskConfigSecrets(cfg config.Config) config.Config {
 	cfg.Server.APIKey = maskSecret(cfg.Server.APIKey)
 	cfg.MTeam.APIKey = maskSecret(cfg.MTeam.APIKey)
+	cfg.MTeam.RSSURL = maskURLQuerySecrets(cfg.MTeam.RSSURL)
+	cfg.MTeam.Proxy = maskProxySecret(cfg.MTeam.Proxy)
 	cfg.QBittorrent.Password = maskSecret(cfg.QBittorrent.Password)
 	cfg.Douban.Cookie = maskSecret(cfg.Douban.Cookie)
+	cfg.Douban.FrodoAPIKey = maskSecret(cfg.Douban.FrodoAPIKey)
+	cfg.Douban.FrodoAPISecret = maskSecret(cfg.Douban.FrodoAPISecret)
+	cfg.Douban.Proxy = maskProxySecret(cfg.Douban.Proxy)
 	cfg.Emby.APIKey = maskSecret(cfg.Emby.APIKey)
 	cfg.AI.APIKey = maskSecret(cfg.AI.APIKey)
+	cfg.AI.Proxy = maskProxySecret(cfg.AI.Proxy)
 	cfg.TMDB.APIKey = maskSecret(cfg.TMDB.APIKey)
+	cfg.TMDB.Proxy = maskProxySecret(cfg.TMDB.Proxy)
+	cfg.Bangumi.Proxy = maskProxySecret(cfg.Bangumi.Proxy)
 	cfg.Fanart.APIKey = maskSecret(cfg.Fanart.APIKey)
+	cfg.Fanart.Proxy = maskProxySecret(cfg.Fanart.Proxy)
 	cfg.Media.WebDAVPassword = maskSecret(cfg.Media.WebDAVPassword)
 	return cfg
 }
@@ -1716,16 +1911,177 @@ func restoreSecret(next *string, existing string) {
 	}
 }
 
+func restoreMaskedProxy(next *string, existing string) {
+	if next == nil {
+		return
+	}
+	trimmedNext := strings.TrimSpace(*next)
+	if trimmedNext == secretMask {
+		*next = existing
+		return
+	}
+	trimmedExisting := strings.TrimSpace(existing)
+	if trimmedExisting != "" && trimmedNext == maskProxySecret(trimmedExisting) {
+		*next = existing
+	}
+}
+
+func restoreMaskedURLSecrets(next *string, existing string) {
+	if next == nil {
+		return
+	}
+	trimmedNext := strings.TrimSpace(*next)
+	if trimmedNext == secretMask {
+		*next = existing
+		return
+	}
+	trimmedExisting := strings.TrimSpace(existing)
+	if trimmedExisting != "" && trimmedNext == maskURLQuerySecrets(trimmedExisting) {
+		*next = existing
+	}
+}
+
 func restoreMaskedSecrets(next *config.Config, existing config.Config) {
 	restoreSecret(&next.Server.APIKey, existing.Server.APIKey)
 	restoreSecret(&next.MTeam.APIKey, existing.MTeam.APIKey)
+	restoreMaskedURLSecrets(&next.MTeam.RSSURL, existing.MTeam.RSSURL)
+	restoreMaskedProxy(&next.MTeam.Proxy, existing.MTeam.Proxy)
 	restoreSecret(&next.QBittorrent.Password, existing.QBittorrent.Password)
 	restoreSecret(&next.Douban.Cookie, existing.Douban.Cookie)
+	restoreSecret(&next.Douban.FrodoAPIKey, existing.Douban.FrodoAPIKey)
+	restoreSecret(&next.Douban.FrodoAPISecret, existing.Douban.FrodoAPISecret)
+	restoreMaskedProxy(&next.Douban.Proxy, existing.Douban.Proxy)
 	restoreSecret(&next.Emby.APIKey, existing.Emby.APIKey)
 	restoreSecret(&next.AI.APIKey, existing.AI.APIKey)
+	restoreMaskedProxy(&next.AI.Proxy, existing.AI.Proxy)
 	restoreSecret(&next.TMDB.APIKey, existing.TMDB.APIKey)
+	restoreMaskedProxy(&next.TMDB.Proxy, existing.TMDB.Proxy)
+	restoreMaskedProxy(&next.Bangumi.Proxy, existing.Bangumi.Proxy)
 	restoreSecret(&next.Fanart.APIKey, existing.Fanart.APIKey)
+	restoreMaskedProxy(&next.Fanart.Proxy, existing.Fanart.Proxy)
 	restoreSecret(&next.Media.WebDAVPassword, existing.Media.WebDAVPassword)
+}
+
+func maskBrushTaskSecrets(task model.BrushTask) model.BrushTask {
+	task.RSSURL = maskURLQuerySecrets(task.RSSURL)
+	return task
+}
+
+const testTargetChangedErrMsg = "变更测试地址或代理时，请重新填写明文 API Key（安全策略禁止将已保存密钥发往新目标地址）"
+
+func isForbiddenMetadataHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	if h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return true
+		}
+	}
+	return false
+}
+
+func validateTestTargetURL(field, raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	parseTarget := s
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			return fmt.Errorf("invalid %s %q: %w", field, raw, err)
+		}
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("invalid %s scheme %q: only http and https are allowed", field, u.Scheme)
+		}
+	} else {
+		if idx := strings.IndexByte(s, ':'); idx >= 0 && !strings.HasPrefix(s, "[") {
+			rest := s[idx+1:]
+			if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
+				rest = rest[:cut]
+			}
+			if rest == "" {
+				return fmt.Errorf("invalid %s %q: unsupported scheme or empty port", field, raw)
+			}
+			for i := 0; i < len(rest); i++ {
+				if rest[i] < '0' || rest[i] > '9' {
+					return fmt.Errorf("invalid %s %q: only http and https schemes are allowed", field, raw)
+				}
+			}
+		}
+		parseTarget = "https://" + s
+	}
+	u, err := url.Parse(parseTarget)
+	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("invalid %s %q", field, raw)
+	}
+	if isForbiddenMetadataHost(u.Hostname()) {
+		return fmt.Errorf("invalid %s: link-local or cloud metadata address %q is not allowed", field, u.Hostname())
+	}
+	return nil
+}
+
+func validateTestProxyURL(field, raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	u, err := netutil.ParseProxyURL(s)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", field, err)
+	}
+	if u != nil && isForbiddenMetadataHost(u.Hostname()) {
+		return fmt.Errorf("invalid %s: link-local or cloud metadata address %q is not allowed", field, u.Hostname())
+	}
+	return nil
+}
+
+func normalizeTargetForCompare(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return strings.ToLower(s)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := canonicalHostPort(scheme, u.Host)
+	path := strings.TrimRight(u.Path, "/")
+	return scheme + "://" + host + strings.ToLower(path)
+}
+
+func sameNormalizedTarget(a, b string) bool {
+	return normalizeTargetForCompare(a) == normalizeTargetForCompare(b)
+}
+
+func sameNormalizedProxy(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == tb {
+		return true
+	}
+	if ta == "" || tb == "" {
+		return false
+	}
+	ua, errA := netutil.ParseProxyURL(ta)
+	ub, errB := netutil.ParseProxyURL(tb)
+	if errA != nil || errB != nil || ua == nil || ub == nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		canonicalHostPort(strings.ToLower(ua.Scheme), ua.Host) == canonicalHostPort(strings.ToLower(ub.Scheme), ub.Host) &&
+		ua.User.String() == ub.User.String() &&
+		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/")
 }
 
 // --- M-Team ---
@@ -1753,30 +2109,58 @@ func (s *Server) handleMTeamTest(w http.ResponseWriter, r *http.Request) {
 		if req.Domain != nil || req.APIKey != nil || req.Proxy != nil {
 			saved := s.getConfigRO().MTeam
 			savedDomain := strings.TrimSpace(saved.Domain)
+			savedProxy := strings.TrimSpace(saved.Proxy)
+			savedKey := strings.TrimSpace(saved.APIKey)
+
 			domain := savedDomain
 			if req.Domain != nil && strings.TrimSpace(*req.Domain) != "" {
 				domain = strings.TrimSpace(*req.Domain)
 			}
-			apiKey := strings.TrimSpace(saved.APIKey)
-			if req.APIKey != nil {
+			proxy := savedProxy
+			if req.Proxy != nil {
+				proxy = strings.TrimSpace(*req.Proxy)
+				restoreMaskedProxy(&proxy, savedProxy)
+			}
+
+			if vErr := validateTestTargetURL("mteam.domain", domain); vErr != nil {
+				writeError(w, http.StatusBadRequest, vErr.Error())
+				return
+			}
+			if vErr := validateTestProxyURL("mteam.proxy", proxy); vErr != nil {
+				writeError(w, http.StatusBadRequest, vErr.Error())
+				return
+			}
+
+			domainChanged := !sameNormalizedTarget(domain, savedDomain)
+			proxyChanged := !sameNormalizedProxy(proxy, savedProxy)
+			targetChanged := domainChanged || proxyChanged
+
+			apiKey := savedKey
+			if req.APIKey == nil {
+				if targetChanged && savedKey != "" {
+					writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+					return
+				}
+			} else {
 				rawKey := strings.TrimSpace(*req.APIKey)
 				switch rawKey {
 				case secretMask:
-					apiKey = strings.TrimSpace(saved.APIKey)
+					if targetChanged && savedKey != "" {
+						writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+						return
+					}
+					apiKey = savedKey
 				case "":
-					if req.Domain == nil || strings.EqualFold(strings.TrimRight(domain, "/"), strings.TrimRight(savedDomain, "/")) {
-						apiKey = strings.TrimSpace(saved.APIKey)
-					} else {
+					if targetChanged {
 						apiKey = ""
+					} else {
+						apiKey = savedKey
 					}
 				default:
 					apiKey = rawKey
 				}
 			}
-			proxy := strings.TrimSpace(saved.Proxy)
-			if req.Proxy != nil {
-				proxy = strings.TrimSpace(*req.Proxy)
-			}
+
 			if tester, okTester := s.deps.MTeam.(MTeamCustomTester); okTester {
 				ok, detail, err = tester.TestWithOverride(r.Context(), domain, apiKey, proxy)
 			} else {
@@ -1826,25 +2210,65 @@ func (s *Server) handleTMDBTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved := s.getConfigRO().TMDB
-	domain := strings.TrimSpace(saved.Domain)
-	if req.Domain != nil {
+	savedDomain := strings.TrimSpace(saved.Domain)
+	savedProxy := strings.TrimSpace(saved.Proxy)
+	savedKey := strings.TrimSpace(saved.APIKey)
+
+	domain := savedDomain
+	if req.Domain != nil && strings.TrimSpace(*req.Domain) != "" {
 		domain = strings.TrimSpace(*req.Domain)
 	}
 	imageDomain := strings.TrimSpace(saved.ImageDomain)
 	if req.ImageDomain != nil {
 		imageDomain = strings.TrimSpace(*req.ImageDomain)
 	}
-	apiKey := strings.TrimSpace(saved.APIKey)
-	if req.APIKey != nil {
+	proxy := savedProxy
+	if req.Proxy != nil {
+		proxy = strings.TrimSpace(*req.Proxy)
+		restoreMaskedProxy(&proxy, savedProxy)
+	}
+
+	if vErr := validateTestTargetURL("tmdb.domain", domain); vErr != nil {
+		writeError(w, http.StatusBadRequest, vErr.Error())
+		return
+	}
+	if vErr := validateTestTargetURL("tmdb.image_domain", imageDomain); vErr != nil {
+		writeError(w, http.StatusBadRequest, vErr.Error())
+		return
+	}
+	if vErr := validateTestProxyURL("tmdb.proxy", proxy); vErr != nil {
+		writeError(w, http.StatusBadRequest, vErr.Error())
+		return
+	}
+
+	domainChanged := !sameNormalizedTarget(domain, savedDomain)
+	proxyChanged := !sameNormalizedProxy(proxy, savedProxy)
+	targetChanged := domainChanged || proxyChanged
+
+	apiKey := savedKey
+	if req.APIKey == nil {
+		if targetChanged && savedKey != "" {
+			writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+			return
+		}
+	} else {
 		rawKey := strings.TrimSpace(*req.APIKey)
-		if rawKey != secretMask {
+		switch rawKey {
+		case secretMask, "":
+			if targetChanged && savedKey != "" {
+				writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+				return
+			}
+			if rawKey == "" {
+				apiKey = ""
+			} else {
+				apiKey = savedKey
+			}
+		default:
 			apiKey = rawKey
 		}
 	}
-	proxy := strings.TrimSpace(saved.Proxy)
-	if req.Proxy != nil {
-		proxy = strings.TrimSpace(*req.Proxy)
-	}
+
 	ok, detail, err := s.deps.TMDBTester.TestConnection(r.Context(), domain, imageDomain, apiKey, proxy)
 	if err != nil {
 		msg := strings.TrimSpace(detail)
@@ -1875,24 +2299,78 @@ func (s *Server) handleFanartTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.getConfigRO()
-	baseURL := strings.TrimSpace(cfg.Fanart.BaseURL)
-	if req.BaseURL != nil {
+	savedBaseURL := strings.TrimSpace(cfg.Fanart.BaseURL)
+	savedFanartProxy := strings.TrimSpace(cfg.Fanart.Proxy)
+	savedTMDBProxy := strings.TrimSpace(cfg.TMDB.Proxy)
+	savedKey := strings.TrimSpace(cfg.Fanart.APIKey)
+
+	effectiveSavedProxy := savedFanartProxy
+	if effectiveSavedProxy == "" {
+		effectiveSavedProxy = savedTMDBProxy
+	}
+
+	baseURL := savedBaseURL
+	if req.BaseURL != nil && strings.TrimSpace(*req.BaseURL) != "" {
 		baseURL = strings.TrimSpace(*req.BaseURL)
 	}
-	apiKey := strings.TrimSpace(cfg.Fanart.APIKey)
-	if req.APIKey != nil {
+
+	proxy := effectiveSavedProxy
+	usedSavedTMDBFallback := false
+	if req.Proxy != nil {
+		rawProxy := strings.TrimSpace(*req.Proxy)
+		if rawProxy == "" {
+			proxy = savedTMDBProxy
+			usedSavedTMDBFallback = true
+		} else {
+			proxy = rawProxy
+			restoreMaskedProxy(&proxy, savedFanartProxy)
+			if proxy == rawProxy && savedTMDBProxy != "" {
+				restoreMaskedProxy(&proxy, savedTMDBProxy)
+			}
+		}
+	}
+
+	if vErr := validateTestTargetURL("fanart.base_url", baseURL); vErr != nil {
+		writeError(w, http.StatusBadRequest, vErr.Error())
+		return
+	}
+	if vErr := validateTestProxyURL("fanart.proxy", proxy); vErr != nil {
+		writeError(w, http.StatusBadRequest, vErr.Error())
+		return
+	}
+
+	baseURLChanged := !sameNormalizedTarget(baseURL, savedBaseURL)
+	proxyChanged := !sameNormalizedProxy(proxy, effectiveSavedProxy)
+	if proxyChanged && usedSavedTMDBFallback && savedTMDBProxy != "" && sameNormalizedProxy(proxy, savedTMDBProxy) {
+		// Clearing fanart proxy falls back to the already-saved TMDB proxy (never a caller-supplied host).
+		proxyChanged = false
+	}
+	targetChanged := baseURLChanged || proxyChanged
+
+	apiKey := savedKey
+	if req.APIKey == nil {
+		if targetChanged && savedKey != "" {
+			writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+			return
+		}
+	} else {
 		rawKey := strings.TrimSpace(*req.APIKey)
-		if rawKey != secretMask {
+		switch rawKey {
+		case secretMask, "":
+			if targetChanged && savedKey != "" {
+				writeError(w, http.StatusBadRequest, testTargetChangedErrMsg)
+				return
+			}
+			if rawKey == "" {
+				apiKey = ""
+			} else {
+				apiKey = savedKey
+			}
+		default:
 			apiKey = rawKey
 		}
 	}
-	proxy := strings.TrimSpace(cfg.Fanart.Proxy)
-	if req.Proxy != nil {
-		proxy = strings.TrimSpace(*req.Proxy)
-	}
-	if proxy == "" {
-		proxy = strings.TrimSpace(cfg.TMDB.Proxy)
-	}
+
 	ok, detail, err := s.deps.FanartTester.TestConnection(r.Context(), baseURL, apiKey, proxy)
 	if err != nil {
 		msg := strings.TrimSpace(detail)
@@ -2190,10 +2668,11 @@ func (s *Server) handleBrushListTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("list brush tasks failed: %v", err))
 		return
 	}
-	if tasks == nil {
-		tasks = []model.BrushTask{}
+	masked := make([]model.BrushTask, len(tasks))
+	for i, t := range tasks {
+		masked[i] = maskBrushTaskSecrets(t)
 	}
-	writeOK(w, tasks)
+	writeOK(w, masked)
 }
 
 func (s *Server) handleBrushGetTask(w http.ResponseWriter, r *http.Request) {
@@ -2207,11 +2686,11 @@ func (s *Server) handleBrushGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task, err := s.deps.Brush.GetTask(id)
-	if err != nil {
+	if err != nil || task == nil {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("brush task %d not found: %v", id, err))
 		return
 	}
-	writeOK(w, task)
+	writeOK(w, maskBrushTaskSecrets(*task))
 }
 
 func validateRegexPair(includeRegex, excludeRegex string) error {
@@ -2284,7 +2763,7 @@ func (s *Server) handleBrushSaveTask(w http.ResponseWriter, r *http.Request) {
 	task.ID = id
 	s.invalidateBrushCache()
 	s.invalidateDashboardCache()
-	writeOK(w, task)
+	writeOK(w, maskBrushTaskSecrets(task))
 }
 
 func (s *Server) handleBrushUpdateTask(w http.ResponseWriter, r *http.Request) {
@@ -2307,6 +2786,7 @@ func (s *Server) handleBrushUpdateTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid brush task payload: %v", err))
 		return
 	}
+	restoreMaskedURLSecrets(&task.RSSURL, existing.RSSURL)
 	task.ID = id
 	// Preserve existing stats fields regardless of payload.
 	task.DownloadCount = existing.DownloadCount
@@ -2323,7 +2803,7 @@ func (s *Server) handleBrushUpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateBrushCache()
 	s.invalidateDashboardCache()
-	writeOK(w, task)
+	writeOK(w, maskBrushTaskSecrets(task))
 }
 
 func (s *Server) handleBrushStats(w http.ResponseWriter, r *http.Request) {

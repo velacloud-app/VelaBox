@@ -229,19 +229,52 @@ func TestServerMTeamAdapter_TestWithOverrideEndToEnd(t *testing.T) {
 	}
 	defer app.close()
 
-	payload := fmt.Sprintf(`{"domain":%q,"api_key":"***","proxy":""}`, overrideSrv.URL)
+	// 1. Hardened secret-exfiltration boundary: changing domain/proxy with masked "***" must be rejected with 400.
+	blockedPayload := fmt.Sprintf(`{"domain":%q,"api_key":"***","proxy":""}`, overrideSrv.URL)
+	recBlocked := httptest.NewRecorder()
+	reqBlocked := httptest.NewRequest(http.MethodPost, "/api/v1/mteam/test", strings.NewReader(blockedPayload))
+	reqBlocked.Header.Set("Content-Type", "application/json")
+	app.httpServer.Handler().ServeHTTP(recBlocked, reqBlocked)
+	if recBlocked.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting saved key exfiltration to changed domain/proxy, got %d %s", recBlocked.Code, recBlocked.Body.String())
+	}
+	if gotKey.Load() != nil {
+		t.Fatalf("expected zero upstream requests on blocked exfiltration attempt, got key=%v", gotKey.Load())
+	}
+
+	// 2. Providing a fresh plaintext API key against the unsaved override domain/proxy succeeds end-to-end.
+	overridePayload := fmt.Sprintf(`{"domain":%q,"api_key":"override-fresh-key","proxy":""}`, overrideSrv.URL)
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/mteam/test", strings.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/mteam/test", strings.NewReader(overridePayload))
 	req.Header.Set("Content-Type", "application/json")
 	app.httpServer.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/v1/mteam/test failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/v1/mteam/test with plaintext override failed: %d %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "override-tester") {
 		t.Fatalf("expected override username in response, got: %s", rec.Body.String())
 	}
+	if k, _ := gotKey.Load().(string); k != "override-fresh-key" {
+		t.Fatalf("expected plaintext override api_key forwarded, got %q", k)
+	}
+
+	// 3. With unchanged saved domain and proxy, masked "***" resolves the saved key cleanly.
+	if _, err := app.cfgMgr.Modify(func(c *config.Config) error {
+		c.MTeam.Domain = overrideSrv.URL
+		c.MTeam.Proxy = ""
+		return nil
+	}); err != nil {
+		t.Fatalf("align saved config: %v", err)
+	}
+	recSaved := httptest.NewRecorder()
+	reqSaved := httptest.NewRequest(http.MethodPost, "/api/v1/mteam/test", strings.NewReader(blockedPayload))
+	reqSaved.Header.Set("Content-Type", "application/json")
+	app.httpServer.Handler().ServeHTTP(recSaved, reqSaved)
+	if recSaved.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/mteam/test with unchanged target failed: %d %s", recSaved.Code, recSaved.Body.String())
+	}
 	if k, _ := gotKey.Load().(string); k != "saved-real-api-key" {
-		t.Fatalf("expected masked '***' api_key resolved from saved config, got %q", k)
+		t.Fatalf("expected masked '***' api_key resolved on unchanged target, got %q", k)
 	}
 }
 

@@ -1,0 +1,110 @@
+name: Bug Report / 缺陷报告
+description: 报告 VelaBox 的程序异常、接口问题或页面故障 / Report a bug or unexpected behavior in VelaBox
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交缺陷报告！提交前请先确认您使用的是最新版本，且**不要在日志或配置中粘贴真实 API Key、Cookie、密码、私有域名或个人 NAS IP**。
+        Thank you for reporting a bug! Please make sure to scrub all secrets, cookies, passwords, and private IPs before submitting.
+
+  - type: input
+    id: version
+    attributes:
+      label: VelaBox 版本 / Version
+      description: 可在 Web 控制台侧边栏、GET /healthz 或运行 `./velabox -version` 查看。
+      placeholder: "例如：v1.6.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 部署方式 / Deployment Method
+      options:
+        - Docker Compose
+        - Docker CLI
+        - Linux 静态二进制 (Static Binary)
+        - macOS 二进制 / 源码编译
+        - 其他 (Other)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: 平台架构 / Platform & Architecture
+      options:
+        - linux/amd64
+        - linux/arm64
+        - darwin/arm64
+        - darwin/amd64
+        - 其他 (Other)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及模块 / Affected Module
+      options:
+        - VelaCinema 内置影院 / 播放 / 字幕
+        - 只读 WebDAV (/webdav/)
+        - M-Team 搜索 / 大包 RSS / 智能刷流
+        - qBittorrent 同步与下载管理
+        - 豆瓣同步 / TMDB / Bangumi / Fanart / 追更订阅
+        - AI 识别与媒体整理 (Organizer)
+        - 96% 磁盘空间守卫 (Storage Guard)
+        - Emby 可选兼容 / AI 全库体检
+        - 在线更新 (Auto-Update) / 统一日志中心
+        - VelaPlay 生态联动
+        - 离线 Web 控制台 (UI)
+        - 其他 (Other)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Description
+      description: 简明扼要地描述遇到的异常现象。
+      placeholder: "例如：在点击 XXX 后返回 500 错误..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 前往页面「...」
+        2. 点击「...」
+        3. 观察到报错...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为与实际行为 / Expected vs. Actual Behavior
+      placeholder: "预期：...\n实际：..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或配置片段 / Sanitized Logs or Config Snippet
+      description: 可从「日志中心」导出相关片段，务必先将 API Key、密码、Cookie 和真实地址替换为 ***。
+      render: text
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Pre-submission Checklist
+      options:
+        - label: 我已脱敏日志和配置中的全部 API Key、密码、Cookie 与真实 IP/域名
+          required: true
+        - label: 我已确认这不是安全漏洞（安全漏洞请通过 GitHub Security Advisories 私密报告）
+          required: true

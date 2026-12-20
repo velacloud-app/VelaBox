@@ -26,7 +26,7 @@ import (
 
 const (
 	defaultBaseURL        = "https://api.bgm.tv"
-	defaultUserAgent      = "VelaBox/1.4 (https://github.com/velacloud/velabox)"
+	defaultUserAgent      = "VelaBox (https://github.com/velacloud-app/VelaBox)"
 	defaultTimeoutSeconds = 15
 
 	searchPositiveTTL   = 24 * time.Hour

@@ -98,6 +98,9 @@ type DoubanConfig struct {
 	Days            int      `yaml:"days" json:"days"`
 	IntervalMinutes int      `yaml:"interval_minutes" json:"interval_minutes"`
 	Cookie          string   `yaml:"cookie" json:"cookie"`
+	FrodoAPIKey     string   `yaml:"frodo_api_key,omitempty" json:"frodo_api_key,omitempty"`
+	FrodoAPISecret  string   `yaml:"frodo_api_secret,omitempty" json:"frodo_api_secret,omitempty"`
+	FrodoReferer    string   `yaml:"frodo_referer,omitempty" json:"frodo_referer,omitempty"`
 	AutoSubscribe   bool     `yaml:"auto_subscribe" json:"auto_subscribe"`
 	AutoSearch      bool     `yaml:"auto_search" json:"auto_search"`
 	Proxy           string   `yaml:"proxy" json:"proxy"`
@@ -289,11 +292,15 @@ type envSecretState struct {
 }
 
 type envSecretTracker struct {
-	mteamAPIKey  envSecretState
-	embyAPIKey   envSecretState
-	aiAPIKey     envSecretState
-	tmdbAPIKey   envSecretState
-	fanartAPIKey envSecretState
+	serverAPIKey         envSecretState
+	mteamAPIKey          envSecretState
+	embyAPIKey           envSecretState
+	aiAPIKey             envSecretState
+	tmdbAPIKey           envSecretState
+	fanartAPIKey         envSecretState
+	doubanFrodoAPIKey    envSecretState
+	doubanFrodoAPISecret envSecretState
+	doubanFrodoReferer   envSecretState
 }
 
 // Manager provides thread-safe config loading, reading, and persistence.
@@ -520,6 +527,10 @@ func applyEnvOverrides(cfg *Config) envSecretTracker {
 	} else if v := os.Getenv("NASTOOL_DATA_DIR"); v != "" {
 		cfg.Server.DataDir = v
 	}
+	if v := os.Getenv("VELABOX_API_KEY"); v != "" {
+		tracked.serverAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Server.APIKey}
+		cfg.Server.APIKey = v
+	}
 	if v := os.Getenv("MTEAM_API_KEY"); v != "" {
 		tracked.mteamAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.MTeam.APIKey}
 		cfg.MTeam.APIKey = v
@@ -540,6 +551,18 @@ func applyEnvOverrides(cfg *Config) envSecretTracker {
 		tracked.fanartAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Fanart.APIKey}
 		cfg.Fanart.APIKey = v
 	}
+	if v := os.Getenv("DOUBAN_FRODO_API_KEY"); v != "" {
+		tracked.doubanFrodoAPIKey = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Douban.FrodoAPIKey}
+		cfg.Douban.FrodoAPIKey = v
+	}
+	if v := os.Getenv("DOUBAN_FRODO_API_SECRET"); v != "" {
+		tracked.doubanFrodoAPISecret = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Douban.FrodoAPISecret}
+		cfg.Douban.FrodoAPISecret = v
+	}
+	if v := os.Getenv("DOUBAN_FRODO_REFERER"); v != "" {
+		tracked.doubanFrodoReferer = envSecretState{fromEnv: true, envVal: v, diskVal: cfg.Douban.FrodoReferer}
+		cfg.Douban.FrodoReferer = v
+	}
 	return tracked
 }
 
@@ -555,11 +578,15 @@ func stripEnvSecretsForDisk(cfg Config, tracked envSecretTracker) Config {
 	// Shallow struct copy is safe: only top-level string fields are overwritten
 	// and yaml.Marshal reads slice fields strictly read-only.
 	toDisk := cfg
+	toDisk.Server.APIKey, _ = prepareSecretForDisk(cfg.Server.APIKey, tracked.serverAPIKey)
 	toDisk.MTeam.APIKey, _ = prepareSecretForDisk(cfg.MTeam.APIKey, tracked.mteamAPIKey)
 	toDisk.Emby.APIKey, _ = prepareSecretForDisk(cfg.Emby.APIKey, tracked.embyAPIKey)
 	toDisk.AI.APIKey, _ = prepareSecretForDisk(cfg.AI.APIKey, tracked.aiAPIKey)
 	toDisk.TMDB.APIKey, _ = prepareSecretForDisk(cfg.TMDB.APIKey, tracked.tmdbAPIKey)
 	toDisk.Fanart.APIKey, _ = prepareSecretForDisk(cfg.Fanart.APIKey, tracked.fanartAPIKey)
+	toDisk.Douban.FrodoAPIKey, _ = prepareSecretForDisk(cfg.Douban.FrodoAPIKey, tracked.doubanFrodoAPIKey)
+	toDisk.Douban.FrodoAPISecret, _ = prepareSecretForDisk(cfg.Douban.FrodoAPISecret, tracked.doubanFrodoAPISecret)
+	toDisk.Douban.FrodoReferer, _ = prepareSecretForDisk(cfg.Douban.FrodoReferer, tracked.doubanFrodoReferer)
 	return toDisk
 }
 
@@ -806,11 +833,15 @@ func (m *Manager) commitLocked(next *Config) error {
 	// change and saveLocked (yaml.Marshal) only reads slice fields before publication.
 	toDisk := *next
 	nextEnv := m.envSecrets
+	toDisk.Server.APIKey, nextEnv.serverAPIKey = prepareSecretForDisk(next.Server.APIKey, nextEnv.serverAPIKey)
 	toDisk.MTeam.APIKey, nextEnv.mteamAPIKey = prepareSecretForDisk(next.MTeam.APIKey, nextEnv.mteamAPIKey)
 	toDisk.Emby.APIKey, nextEnv.embyAPIKey = prepareSecretForDisk(next.Emby.APIKey, nextEnv.embyAPIKey)
 	toDisk.AI.APIKey, nextEnv.aiAPIKey = prepareSecretForDisk(next.AI.APIKey, nextEnv.aiAPIKey)
 	toDisk.TMDB.APIKey, nextEnv.tmdbAPIKey = prepareSecretForDisk(next.TMDB.APIKey, nextEnv.tmdbAPIKey)
 	toDisk.Fanart.APIKey, nextEnv.fanartAPIKey = prepareSecretForDisk(next.Fanart.APIKey, nextEnv.fanartAPIKey)
+	toDisk.Douban.FrodoAPIKey, nextEnv.doubanFrodoAPIKey = prepareSecretForDisk(next.Douban.FrodoAPIKey, nextEnv.doubanFrodoAPIKey)
+	toDisk.Douban.FrodoAPISecret, nextEnv.doubanFrodoAPISecret = prepareSecretForDisk(next.Douban.FrodoAPISecret, nextEnv.doubanFrodoAPISecret)
+	toDisk.Douban.FrodoReferer, nextEnv.doubanFrodoReferer = prepareSecretForDisk(next.Douban.FrodoReferer, nextEnv.doubanFrodoReferer)
 
 	if err := m.saveLocked(&toDisk); err != nil {
 		return err

@@ -38,28 +38,28 @@ func TestEffectiveMinFileBytes(t *testing.T) {
 	const mb = int64(1024 * 1024)
 
 	// Subscribed anime episode (e.g. 全职法师 58MB) caps 150MB threshold down to 10MB.
-	if got := effectiveMinFileBytes(150*mb, "/download/Nastools/全职法师.S01E01.mp4", model.MediaTypeAnime, true); got != 10*mb {
+	if got := effectiveMinFileBytes(150*mb, "/downloads/media/全职法师.S01E01.mp4", model.MediaTypeAnime, true); got != 10*mb {
 		t.Fatalf("subscribed anime effectiveMinFileBytes = %d, want %d", got, 10*mb)
 	}
 	// General episodic file in SyncDirectories caps 150MB down to 20MB.
-	if got := effectiveMinFileBytes(150*mb, "/download/Nastools/全职法师.S01E01.mp4", "", false); got != 20*mb {
+	if got := effectiveMinFileBytes(150*mb, "/downloads/media/全职法师.S01E01.mp4", "", false); got != 20*mb {
 		t.Fatalf("episodic effectiveMinFileBytes = %d, want %d", got, 20*mb)
 	}
 	// Movie retains full 150MB threshold so 100MB extras/trailers stay filtered out.
-	if got := effectiveMinFileBytes(150*mb, "/download/Nastools/Dune.2021.1080p.mkv", model.MediaTypeMovie, true); got != 150*mb {
+	if got := effectiveMinFileBytes(150*mb, "/downloads/media/Dune.2021.1080p.mkv", model.MediaTypeMovie, true); got != 150*mb {
 		t.Fatalf("movie effectiveMinFileBytes = %d, want %d", got, 150*mb)
 	}
 	// Smaller user-configured threshold (e.g. 5MB) is preserved.
-	if got := effectiveMinFileBytes(5*mb, "/download/Nastools/全职法师.S01E01.mp4", model.MediaTypeAnime, true); got != 5*mb {
+	if got := effectiveMinFileBytes(5*mb, "/downloads/media/全职法师.S01E01.mp4", model.MediaTypeAnime, true); got != 5*mb {
 		t.Fatalf("small threshold effectiveMinFileBytes = %d, want %d", got, 5*mb)
 	}
 	// Numeric episode filename inside Chinese or English season dir drops to 20MB when taskMediaType != movie.
 	numericSeasonCases := []string{
-		"/download/Nastools/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/113.MP4",
-		"/download/Nastools/持械入宋：第一季.720p.WEB-DL.H.265.AAC/1.mp4",
-		"/download/Nastools/Show/Season 1/01.MP4",
-		"/download/Nastools/Show.S01/001.mp4",
-		"/download/Nastools/Show.S01-S10/47.MP4",
+		"/downloads/media/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/113.MP4",
+		"/downloads/media/持械入宋：第一季.720p.WEB-DL.H.265.AAC/1.mp4",
+		"/downloads/media/Show/Season 1/01.MP4",
+		"/downloads/media/Show.S01/001.mp4",
+		"/downloads/media/Show.S01-S10/47.MP4",
 	}
 	for _, p := range numericSeasonCases {
 		if got := effectiveMinFileBytes(150*mb, p, "", false); got != 20*mb {
@@ -72,11 +72,11 @@ func TestEffectiveMinFileBytes(t *testing.T) {
 		path      string
 		mediaType model.MediaType
 	}{
-		{"/download/Nastools/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/113.MP4", model.MediaTypeMovie},
-		{"/download/Nastools/Show/Season 1/2024.mp4", ""},
-		{"/download/Nastools/Show/Season 1/0.mp4", ""},
-		{"/download/Nastools/Dune.2021/1.mp4", ""},
-		{"/download/Nastools/1.mp4", ""},
+		{"/downloads/media/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/113.MP4", model.MediaTypeMovie},
+		{"/downloads/media/Show/Season 1/2024.mp4", ""},
+		{"/downloads/media/Show/Season 1/0.mp4", ""},
+		{"/downloads/media/Dune.2021/1.mp4", ""},
+		{"/downloads/media/1.mp4", ""},
 		{"1.mp4", ""},
 	}
 	for _, tc := range nonEpisodicSingleCases {
@@ -88,12 +88,12 @@ func TestEffectiveMinFileBytes(t *testing.T) {
 
 func TestIsEpisodicPackFile(t *testing.T) {
 	wantTrue := []string{
-		"/download/Nastools/持械入宋：第一季.720p.WEB-DL.H.265.AAC/1.mp4",
-		"/download/Nastools/持械入宋：第四季.720p.WEB-DL.H.265.AAC/第01集.mp4",
-		"/download/Nastools/持械入宋：第九季.1080p.WEB-DL.H265.AAC/持械入宋：第九季.E001.1080p.WEB-DL.H265.AAC-HHWEB.mp4",
-		"/download/Nastools/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/01.MP4",
-		"/download/Nastools/持械入宋/88.mp4",
-		"/download/Nastools/持械入宋/Season 1/01.mp4",
+		"/downloads/media/持械入宋：第一季.720p.WEB-DL.H.265.AAC/1.mp4",
+		"/downloads/media/持械入宋：第四季.720p.WEB-DL.H.265.AAC/第01集.mp4",
+		"/downloads/media/持械入宋：第九季.1080p.WEB-DL.H265.AAC/持械入宋：第九季.E001.1080p.WEB-DL.H265.AAC-HHWEB.mp4",
+		"/downloads/media/持械入宋：第十一季.1080p.WEB-DL.H265.AAC/01.MP4",
+		"/downloads/media/持械入宋/88.mp4",
+		"/downloads/media/持械入宋/Season 1/01.mp4",
 	}
 	for _, p := range wantTrue {
 		if !isEpisodicPackFile(p) {
@@ -102,14 +102,14 @@ func TestIsEpisodicPackFile(t *testing.T) {
 	}
 
 	wantFalse := []string{
-		"/download/Nastools/Dune.2021/Dune.2021.1080p.mkv",
-		"/download/Nastools/Dune.2021/Extras/01.mp4",
-		"/download/Nastools/Dune.2021/BDMV/STREAM/00001.m2ts",
-		"/download/Nastools/Dune.2021/BDMV/STREAM/0001.m2ts",
-		"/download/Nastools/01.mp4",
+		"/downloads/media/Dune.2021/Dune.2021.1080p.mkv",
+		"/downloads/media/Dune.2021/Extras/01.mp4",
+		"/downloads/media/Dune.2021/BDMV/STREAM/00001.m2ts",
+		"/downloads/media/Dune.2021/BDMV/STREAM/0001.m2ts",
+		"/downloads/media/01.mp4",
 		"/download/01.mp4",
 		"/download/Python课程/01.mp4",
-		"/download/Nastools/持械入宋/2024.mp4",
+		"/downloads/media/持械入宋/2024.mp4",
 	}
 	for _, p := range wantFalse {
 		if isEpisodicPackFile(p) {
@@ -166,7 +166,7 @@ func TestApplyDownloadTaskHints_MislabeledMovieDoesNotOverrideTV(t *testing.T) {
 
 func TestSyncCompletedDownloads_ShortAnimeEpisodesOrganizedWithDefault150MBMinSize(t *testing.T) {
 	tmp := t.TempDir()
-	dlDir := filepath.Join(tmp, "download", "Nastools", "全职法师.Quan.Zhi.Fa.Shi.S01.2016.1080p.WEB-DL.H265.AAC-ADWeb")
+	dlDir := filepath.Join(tmp, "downloads", "media", "全职法师.Quan.Zhi.Fa.Shi.S01.2016.1080p.WEB-DL.H265.AAC-ADWeb")
 	mediaRoot := filepath.Join(tmp, "mnt")
 	animeDir := filepath.Join(mediaRoot, "动漫")
 	if err := os.MkdirAll(dlDir, 0o755); err != nil {
@@ -215,7 +215,7 @@ func TestSyncCompletedDownloads_ShortAnimeEpisodesOrganizedWithDefault150MBMinSi
 
 	now := time.Now()
 	dt := &model.DownloadTask{
-		Hash:        "b4acdbcda9a839953afbcd27519701385b22a900",
+		Hash:        "2222222222222222222222222222222222222222",
 		Name:        "全职法师.Quan.Zhi.Fa.Shi.S01.2016.1080p.WEB-DL.H265.AAC-ADWeb",
 		Source:      "subscribe",
 		MediaType:   model.MediaTypeAnime,
@@ -223,7 +223,7 @@ func TestSyncCompletedDownloads_ShortAnimeEpisodesOrganizedWithDefault150MBMinSi
 		Year:        "2016",
 		Season:      1,
 		Episodes:    "S01 全季",
-		SavePath:    filepath.Join(tmp, "download", "Nastools"),
+		SavePath:    filepath.Join(tmp, "downloads", "media"),
 		ContentPath: dlDir,
 		Size:        58 * 1024 * 1024,
 		Progress:    1.0,
@@ -260,7 +260,7 @@ func TestSyncCompletedDownloads_ShortAnimeEpisodesOrganizedWithDefault150MBMinSi
 	}
 
 	// Verify tiny 2 MiB clip records an explicit descriptive skip reason instead of silent drop.
-	tinyDir := filepath.Join(tmp, "download", "Nastools", "TinySample")
+	tinyDir := filepath.Join(tmp, "downloads", "media", "TinySample")
 	_ = os.MkdirAll(tinyDir, 0o755)
 	tinyFile := filepath.Join(tinyDir, "FullMovie.2024.mkv")
 	tf, _ := os.Create(tinyFile)
@@ -273,7 +273,7 @@ func TestSyncCompletedDownloads_ShortAnimeEpisodesOrganizedWithDefault150MBMinSi
 		Source:      "manual",
 		MediaType:   model.MediaTypeMovie,
 		Title:       "TinySample",
-		SavePath:    filepath.Join(tmp, "download", "Nastools"),
+		SavePath:    filepath.Join(tmp, "downloads", "media"),
 		ContentPath: tinyDir,
 		Size:        2 * 1024 * 1024,
 		Progress:    1.0,
@@ -302,7 +302,7 @@ func TestSyncCompletedDownloads_ShortDramaMultiSeasonMislabeledAsMovie(t *testin
 		mb = int64(1024 * 1024)
 	)
 	tmp := t.TempDir()
-	saveRoot := filepath.Join(tmp, "download", "Nastools")
+	saveRoot := filepath.Join(tmp, "downloads", "media")
 	packRoot := filepath.Join(saveRoot, "持械入宋.全集")
 	mediaRoot := filepath.Join(tmp, "mnt")
 	for _, sub := range []string{"国产剧", "外语电影"} {
@@ -493,7 +493,7 @@ func TestSyncDirectories_ShortDramaPackLazyCache(t *testing.T) {
 		mb = int64(1024 * 1024)
 	)
 	tmp := t.TempDir()
-	srcRoot := filepath.Join(tmp, "download", "Nastools")
+	srcRoot := filepath.Join(tmp, "downloads", "media")
 	mediaRoot := filepath.Join(tmp, "mnt")
 	for _, sub := range []string{"国产剧", "外语电影"} {
 		if err := os.MkdirAll(filepath.Join(mediaRoot, sub), 0o755); err != nil {

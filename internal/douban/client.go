@@ -32,9 +32,6 @@ const (
 	defaultRSSBase   = "https://www.douban.com"
 	defaultFrodoBase = "https://frodo.douban.com"
 
-	frodoAPIKey    = "054022eaeae0b00e0fc068c0c0a2102a"
-	frodoAPISecret = "bf7dddc7c9cfe6f7"
-	frodoReferer   = "https://servicewechat.com/wx2f9b06c1de1ccfca/91/page-frame.html"
 	frodoUserAgent = "MicroMessenger/"
 	webUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -44,6 +41,8 @@ const (
 	detailCacheMaxEntries = 1000
 	detailCacheEvictBatch = detailCacheMaxEntries / 10
 )
+
+var errFrodoUnconfigured = errors.New("douban frodo api credentials not configured")
 
 // Option configures a Douban Client.
 type Option func(*Client)
@@ -72,6 +71,15 @@ func WithBaseURLs(webBase, frodoBase string) Option {
 	}
 }
 
+// WithFrodoCredentials sets explicit Douban Frodo API credentials (useful for testing or custom injection).
+func WithFrodoCredentials(apiKey, apiSecret, referer string) Option {
+	return func(c *Client) {
+		c.frodoAPIKey = strings.TrimSpace(apiKey)
+		c.frodoAPISecret = strings.TrimSpace(apiSecret)
+		c.frodoReferer = strings.TrimSpace(referer)
+	}
+}
+
 type cachedDetail struct {
 	item      model.DoubanItem
 	expiresAt time.Time
@@ -96,15 +104,18 @@ func newDefaultTransport() *http.Transport {
 
 // Client interacts with Douban RSS feeds, web collection pages, and Frodo API.
 type Client struct {
-	mu          sync.RWMutex
-	cfgMgr      *config.Manager
-	httpClient  *http.Client
-	customHTTP  bool
-	proxyKey    string
-	proxyClient *http.Client
-	webBase     string
-	rssBase     string
-	frodoBase   string
+	mu             sync.RWMutex
+	cfgMgr         *config.Manager
+	httpClient     *http.Client
+	customHTTP     bool
+	proxyKey       string
+	proxyClient    *http.Client
+	webBase        string
+	rssBase        string
+	frodoBase      string
+	frodoAPIKey    string
+	frodoAPISecret string
+	frodoReferer   string
 
 	detailCacheMu sync.RWMutex
 	detailCache   map[string]cachedDetail
@@ -860,9 +871,32 @@ func evictOldestDetails(cache map[string]cachedDetail, count int) {
 	}
 }
 
+func (c *Client) frodoCredentials(cfg *config.DoubanConfig) (apiKey, apiSecret, referer string) {
+	c.mu.RLock()
+	apiKey = c.frodoAPIKey
+	apiSecret = c.frodoAPISecret
+	referer = c.frodoReferer
+	c.mu.RUnlock()
+	if cfg != nil {
+		if apiKey == "" {
+			apiKey = strings.TrimSpace(cfg.FrodoAPIKey)
+		}
+		if apiSecret == "" {
+			apiSecret = strings.TrimSpace(cfg.FrodoAPISecret)
+		}
+		if referer == "" {
+			referer = strings.TrimSpace(cfg.FrodoReferer)
+		}
+	}
+	return apiKey, apiSecret, referer
+}
+
 func shouldSkipFrodoTVRetry(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, errFrodoUnconfigured) {
+		return true
 	}
 	if (ctx != nil && ctx.Err() != nil) ||
 		errors.Is(err, context.Canceled) ||
@@ -1531,9 +1565,13 @@ func parseWebSuggest(body []byte) ([]model.DoubanItem, error) {
 
 func (c *Client) doFrodoGet(ctx context.Context, urlPath string, extra url.Values) ([]byte, error) {
 	cfg := c.getConfig()
+	apiKey, apiSecret, referer := c.frodoCredentials(cfg)
+	if apiKey == "" || apiSecret == "" {
+		return nil, errFrodoUnconfigured
+	}
 	_, _, frodoBase := c.bases()
 	ts := time.Now().Format("20060102")
-	sig := signFrodo("GET", urlPath, ts)
+	sig := signFrodo("GET", urlPath, ts, apiSecret)
 
 	q := url.Values{}
 	for k, vals := range extra {
@@ -1541,7 +1579,7 @@ func (c *Client) doFrodoGet(ctx context.Context, urlPath string, extra url.Value
 			q.Add(k, v)
 		}
 	}
-	q.Set("apiKey", frodoAPIKey)
+	q.Set("apiKey", apiKey)
 	q.Set("os_rom", "android")
 	q.Set("_ts", ts)
 	q.Set("_sig", sig)
@@ -1552,7 +1590,9 @@ func (c *Client) doFrodoGet(ctx context.Context, urlPath string, extra url.Value
 		return nil, err
 	}
 	req.Header.Set("User-Agent", frodoUserAgent)
-	req.Header.Set("Referer", frodoReferer)
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.getHTTPClientForProxy(strings.TrimSpace(cfg.Proxy)).Do(req)
@@ -1602,10 +1642,10 @@ func (c *Client) doWebGet(ctx context.Context, reqURL string, withCookie bool) (
 	return body, nil
 }
 
-func signFrodo(method, urlPath, ts string) string {
+func signFrodo(method, urlPath, ts, apiSecret string) string {
 	escapedPath := strings.ReplaceAll(url.QueryEscape(urlPath), "+", "%20")
 	raw := strings.Join([]string{strings.ToUpper(method), escapedPath, ts}, "&")
-	mac := hmac.New(sha1.New, []byte(frodoAPISecret))
+	mac := hmac.New(sha1.New, []byte(apiSecret))
 	_, _ = mac.Write([]byte(raw))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }

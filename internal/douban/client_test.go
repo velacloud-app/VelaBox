@@ -273,12 +273,18 @@ func TestFetchUserCollection(t *testing.T) {
 	}
 }
 
+const (
+	testFrodoAPIKey    = "test-frodo-key"
+	testFrodoAPISecret = "test-frodo-secret"
+	testFrodoReferer   = "https://example.invalid/frodo"
+)
+
 func TestGetDetail_FrodoMovieTVAnime(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Referer") != frodoReferer {
+		if r.Header.Get("Referer") != testFrodoReferer {
 			t.Errorf("unexpected Frodo Referer: %q", r.Header.Get("Referer"))
 		}
-		if r.URL.Query().Get("apiKey") == "" || r.URL.Query().Get("_sig") == "" {
+		if r.URL.Query().Get("apiKey") != testFrodoAPIKey || r.URL.Query().Get("_sig") == "" {
 			t.Errorf("missing Frodo apiKey or _sig query params: %s", r.URL.RawQuery)
 		}
 
@@ -348,7 +354,7 @@ func TestGetDetail_FrodoMovieTVAnime(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 	ctx := context.Background()
 
 	// 1. Movie
@@ -438,7 +444,7 @@ func TestGetDetail_HTMLFallback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 	ctx := context.Background()
 
 	mov, err := client.GetDetail(ctx, "35593344")
@@ -515,7 +521,7 @@ func TestSearch(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 		items, err := client.Search(context.Background(), "三体")
 		if err != nil {
 			t.Fatalf("Search failed: %v", err)
@@ -549,7 +555,7 @@ func TestSearch(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 		items, err := client.Search(context.Background(), "奥本海默")
 		if err != nil {
 			t.Fatalf("Search fallback failed: %v", err)
@@ -581,7 +587,7 @@ func TestSearch(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+		client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 		items, err := client.Search(context.Background(), "肖申克")
 		if err != nil {
 			t.Fatalf("nested Search failed: %v", err)
@@ -598,7 +604,7 @@ func TestGetDetail_AllSourcesFail(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 	if _, err := client.GetDetail(context.Background(), "99999999"); err == nil {
 		t.Fatal("expected error when both Frodo and HTML detail fail")
 	}
@@ -718,7 +724,7 @@ func TestSearch_FrodoEmptyFallsBackToWebSuggest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 	items, err := client.Search(context.Background(), "沙丘2")
 	if err != nil {
 		t.Fatalf("Search failed: %v", err)
@@ -768,7 +774,7 @@ func TestGetDetailCachingIndependentCopiesAndFrodoShortCircuit(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL), WithFrodoCredentials(testFrodoAPIKey, testFrodoAPISecret, testFrodoReferer))
 	ctx := context.Background()
 
 	// 1. First call populates cache; mutating caller fields must NOT corrupt cached entry.
@@ -1029,5 +1035,107 @@ func TestProxySOCKS5AndLoopbackBypass(t *testing.T) {
 	}
 	if hc := client.getHTTPClient(); hc != baseClient {
 		t.Fatalf("expected fallback to base client for unsupported proxy scheme")
+	}
+}
+
+func TestFrodoUnconfiguredFallsBackToWebAndSuggest(t *testing.T) {
+	var frodoCalls, webDetailCalls, suggestCalls atomic.Int32
+	movieHTML := `<!DOCTYPE html><html><body>
+		<div id="content">
+			<h1><span property="v:itemreviewed">奥本海默 Oppenheimer</span><span class="year">(2023)</span></h1>
+			<div id="mainpic"><img src="https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2895517545.jpg" /></div>
+			<div id="info">
+				<span class="pl">类型:</span> <span property="v:genre">剧情</span><br/>
+				<span class="pl">IMDb:</span> tt15398776<br/>
+			</div>
+			<strong class="ll rating_num" property="v:average">8.8</strong>
+			<span property="v:summary">原子弹之父传记。</span>
+		</div>
+	</body></html>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v2/"):
+			frodoCalls.Add(1)
+			t.Errorf("unexpected Frodo network call when credentials are unconfigured: %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.URL.Path == "/subject/35593344/":
+			webDetailCalls.Add(1)
+			_, _ = w.Write([]byte(movieHTML))
+		case r.URL.Path == "/j/subject_suggest":
+			suggestCalls.Add(1)
+			_, _ = w.Write([]byte(`[
+				{"id":"35593344","title":"奥本海默","sub_title":"Oppenheimer","year":"2023","type":"movie","img":"https://img1.doubanio.com/p1.jpg","episode":""}
+			]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// No WithFrodoCredentials and no config Frodo fields -> skips Frodo without network calls.
+	client := NewClient(nil, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	ctx := context.Background()
+
+	det, err := client.GetDetail(ctx, "35593344")
+	if err != nil {
+		t.Fatalf("GetDetail fallback failed: %v", err)
+	}
+	if det == nil || det.Title != "奥本海默" || det.OriginalTitle != "Oppenheimer" || det.IMDbID != "tt15398776" {
+		t.Fatalf("unexpected GetDetail fallback result: %+v", det)
+	}
+
+	items, err := client.Search(ctx, "奥本海默")
+	if err != nil {
+		t.Fatalf("Search fallback failed: %v", err)
+	}
+	if len(items) != 1 || items[0].DoubanID != "35593344" || items[0].Title != "奥本海默" {
+		t.Fatalf("unexpected Search fallback result: %+v", items)
+	}
+
+	if frodoCalls.Load() != 0 {
+		t.Fatalf("expected 0 Frodo calls when unconfigured, got %d", frodoCalls.Load())
+	}
+	if webDetailCalls.Load() != 1 || suggestCalls.Load() != 1 {
+		t.Fatalf("expected 1 web detail and 1 suggest call, got web=%d suggest=%d", webDetailCalls.Load(), suggestCalls.Load())
+	}
+}
+
+func TestFrodoCredentialsFromConfig(t *testing.T) {
+	var gotKey, gotSig, gotReferer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/movie/35593344" {
+			gotKey = r.URL.Query().Get("apiKey")
+			gotSig = r.URL.Query().Get("_sig")
+			gotReferer = r.Header.Get("Referer")
+			_, _ = w.Write([]byte(`{"id":"35593344","title":"奥本海默","year":"2023","type":"movie"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	cfgMgr, err := config.NewManager(filepath.Join(t.TempDir(), "config.yaml"))
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+	cfg := cfgMgr.Get()
+	cfg.Douban.FrodoAPIKey = "cfg-frodo-key"
+	cfg.Douban.FrodoAPISecret = "cfg-frodo-secret"
+	cfg.Douban.FrodoReferer = "https://example.invalid/cfg-frodo"
+	if err := cfgMgr.Update(cfg); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+
+	client := NewClient(cfgMgr, WithHTTPClient(srv.Client()), WithBaseURLs(srv.URL, srv.URL))
+	det, err := client.GetDetail(context.Background(), "35593344")
+	if err != nil {
+		t.Fatalf("GetDetail with config Frodo credentials failed: %v", err)
+	}
+	if det == nil || det.Title != "奥本海默" {
+		t.Fatalf("unexpected detail: %+v", det)
+	}
+	if gotKey != "cfg-frodo-key" || gotSig == "" || gotReferer != "https://example.invalid/cfg-frodo" {
+		t.Fatalf("unexpected Frodo request credentials: key=%q sig=%q referer=%q", gotKey, gotSig, gotReferer)
 	}
 }

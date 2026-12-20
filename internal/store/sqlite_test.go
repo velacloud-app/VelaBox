@@ -2457,7 +2457,7 @@ func TestStoreBrushToSubscribePromotion(t *testing.T) {
 	}
 	defer st.Close()
 
-	const hash = "6aaa6f84bac02cc5cbc949713c0ed38a9cabec1b"
+	const hash = "1111111111111111111111111111111111111111"
 
 	// 1. Seed a completed brush torrent that was even previously marked organized=1 ("skipped: brush torrent").
 	if err := st.UpsertDownloadTask(&model.DownloadTask{
@@ -2466,8 +2466,8 @@ func TestStoreBrushToSubscribePromotion(t *testing.T) {
 		Source:        "brush",
 		MediaType:     model.MediaTypeOther,
 		Tags:          "PT馒头, nt_brush_1_90",
-		SavePath:      "/download/MT/PT刷流",
-		ContentPath:   "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+		SavePath:      "/downloads/brush",
+		ContentPath:   "/downloads/brush/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
 		Progress:      1.0,
 		State:         "stalledUP",
 		Organized:     true,
@@ -2501,8 +2501,8 @@ func TestStoreBrushToSubscribePromotion(t *testing.T) {
 			Season:      4,
 			Episodes:    "S04E17",
 			Tags:        "PT馒头, nt_brush_1_90, VELABOX, TV",
-			SavePath:    "/download/MT/PT刷流",
-			ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+			SavePath:    "/downloads/brush",
+			ContentPath: "/downloads/brush/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
 			Progress:    1.0,
 			State:       "stalledUP",
 			Organized:   false,
@@ -2545,8 +2545,8 @@ func TestStoreBrushToSubscribePromotion(t *testing.T) {
 			Source:      "brush",
 			MediaType:   model.MediaTypeOther,
 			Tags:        "PT馒头, nt_brush_1_90, VELABOX, TV",
-			SavePath:    "/download/MT/PT刷流",
-			ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+			SavePath:    "/downloads/brush",
+			ContentPath: "/downloads/brush/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
 			Progress:    1.0,
 			State:       "stalledUP",
 			Ratio:       0.5,

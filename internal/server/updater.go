@@ -212,15 +212,15 @@ func canonicalHostPort(scheme, hostport string) string {
 	return h + ":" + p
 }
 
-func validateUpdateSameOrigin(r *http.Request) error {
+func validateSameOrigin(r *http.Request) error {
 	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
 		if sfs != "same-origin" && sfs != "none" {
-			return fmt.Errorf("forbidden: cross-origin update request blocked (Sec-Fetch-Site: %s)", sfs)
+			return fmt.Errorf("forbidden: cross-origin request blocked (Sec-Fetch-Site: %s)", sfs)
 		}
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 		if strings.EqualFold(origin, "null") {
-			return errors.New("forbidden: null Origin header is not permitted for update mutations")
+			return errors.New("forbidden: null Origin header is not permitted for mutating requests")
 		}
 		u, err := url.Parse(origin)
 		if err != nil || u.Host == "" {
@@ -238,10 +238,14 @@ func validateUpdateSameOrigin(r *http.Request) error {
 			return errors.New("forbidden: missing Host header for Origin validation")
 		}
 		if canonicalHostPort(scheme, u.Host) != canonicalHostPort(scheme, reqHost) {
-			return fmt.Errorf("forbidden: cross-origin update request from %q rejected (expected host %q)", origin, reqHost)
+			return fmt.Errorf("forbidden: cross-origin request from %q rejected (expected host %q)", origin, reqHost)
 		}
 	}
 	return nil
+}
+
+func validateUpdateSameOrigin(r *http.Request) error {
+	return validateSameOrigin(r)
 }
 
 func (s *Server) handleSystemUpdateStatus(w http.ResponseWriter, r *http.Request) {

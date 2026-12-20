@@ -295,7 +295,11 @@ func TestHydrateItem_MultiSourceFallbackClearLogoAndSidecarDownload(t *testing.T
 	tmdbClient.SetStore(st)
 	bgmClient := bangumi.NewClient(cfgMgr, st).WithBaseURL(extSrv.URL).WithHTTPClient(extSrv.Client())
 	fanartClient := fanart.NewClient(cfgMgr, st).WithBaseURL(extSrv.URL).WithHTTPClient(extSrv.Client())
-	doubanClient := douban.NewClient(cfgMgr, douban.WithBaseURLs(extSrv.URL, extSrv.URL), douban.WithHTTPClient(extSrv.Client()))
+	doubanClient := douban.NewClient(cfgMgr,
+		douban.WithBaseURLs(extSrv.URL, extSrv.URL),
+		douban.WithHTTPClient(extSrv.Client()),
+		douban.WithFrodoCredentials("test-frodo-key", "test-frodo-secret", "https://example.invalid/frodo"),
+	)
 
 	svc := NewService(cfgMgr, st, tmdbClient, nil)
 	svc.SetBangumiClient(bgmClient)

@@ -136,7 +136,7 @@ func TestPosterCacheHostToProxyRouting(t *testing.T) {
 		}
 		wg.Wait()
 
-		// Verify 2 redirects succeed, 4 redirects fail.
+		// Verify 2 redirects within an allowed host succeed, 4 redirects fail.
 		pngBytes := testMinimalPNGBytes()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -161,11 +161,16 @@ func TestPosterCacheHostToProxyRouting(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		data, ct, err := pc.fetchHTTPImage(context.Background(), srv.URL+"/ok-r1")
+		redirectMgr, _ := newTestPosterConfigManager(t, func(cfg *config.Config) {
+			cfg.TMDB.ImageDomain = srv.URL
+		})
+		redirectPC := newPosterCache(redirectMgr)
+
+		data, ct, err := redirectPC.fetchHTTPImage(context.Background(), srv.URL+"/ok-r1")
 		if err != nil || len(data) == 0 || ct != "image/png" {
 			t.Fatalf("2 redirects should succeed, got len=%d ct=%q err=%v", len(data), ct, err)
 		}
-		if _, _, err := pc.fetchHTTPImage(context.Background(), srv.URL+"/loop1"); err == nil || !strings.Contains(err.Error(), "too many redirects") {
+		if _, _, err := redirectPC.fetchHTTPImage(context.Background(), srv.URL+"/loop1"); err == nil || !strings.Contains(err.Error(), "too many redirects") {
 			t.Fatalf("expected too many redirects error on 4th hop, got %v", err)
 		}
 	})
@@ -374,24 +379,89 @@ func TestNormalizeExternalPosterURLAndAllowlistHosts(t *testing.T) {
 			"",
 			"javascript:alert(1)",
 			"ftp://image.tmdb.org/t/p/w342/a.jpg",
+			"https://user:pass@image.tmdb.org/t/p/w342/a.jpg",
 			"https://evilbgm.tv/pic/cover/1.jpg",
 			"https://assets.fanart.tv.evil.com/a.png",
 			"https://evil.doubanio.com.attacker.org/a.jpg",
 			"https://example.com/poster.jpg",
 			"http://192.168.1.5:8080/t/p/w500/migrated.jpg",
+			"http://127.0.0.1:8080/t/p/w500/local.jpg",
+			"http://[::1]:8080/t/p/w500/local6.jpg",
+			"http://169.254.169.254/t/p/latest/meta-data",
 		}
 		for _, u := range disallowedPublic {
 			if isAllowedPublicPosterURL(u) {
 				t.Errorf("isAllowedPublicPosterURL(%q) = true, want false", u)
 			}
+			if isAllowedStoredPosterURL(u) {
+				t.Errorf("isAllowedStoredPosterURL(%q) = true, want false", u)
+			}
 		}
 
-		// Stored poster URL still permits migrated self-hosted /t/p/ mirror paths.
-		if !isAllowedStoredPosterURL("http://192.168.1.5:8080/t/p/w500/migrated.jpg") {
-			t.Errorf("expected migrated /t/p/ URL to be allowed by isAllowedStoredPosterURL")
+		// Custom self-hosted mirror URLs require explicit TMDB.ImageDomain match (host + port).
+		mirrorCfg := &config.Config{TMDB: config.TMDBConfig{ImageDomain: "http://192.168.1.5:8080/t/p"}}
+		if !isAllowedStoredPosterURLForConfig("http://192.168.1.5:8080/t/p/w500/migrated.jpg", mirrorCfg) {
+			t.Errorf("expected configured TMDB.ImageDomain mirror URL to be allowed by isAllowedStoredPosterURLForConfig")
 		}
-		if isAllowedStoredPosterURL("https://example.com/other/poster.jpg") {
-			t.Errorf("unexpected non-/t/p/ host allowed by isAllowedStoredPosterURL")
+		if isAllowedStoredPosterURLForConfig("http://192.168.1.5:9090/t/p/w500/migrated.jpg", mirrorCfg) {
+			t.Errorf("unexpected different-port URL allowed for configured TMDB.ImageDomain")
+		}
+		if isAllowedStoredPosterURLForConfig("http://127.0.0.1:8080/t/p/w500/local.jpg", mirrorCfg) {
+			t.Errorf("unexpected loopback URL allowed when TMDB.ImageDomain points elsewhere")
+		}
+		// Link-local metadata IPs are unconditionally blocked even if configured.
+		linkLocalCfg := &config.Config{TMDB: config.TMDBConfig{ImageDomain: "http://169.254.169.254"}}
+		if isAllowedStoredPosterURLForConfig("http://169.254.169.254/t/p/w500/a.jpg", linkLocalCfg) {
+			t.Errorf("link-local metadata IP must never be allowed")
 		}
 	})
+}
+
+func TestPosterRedirectSSRFBlocked(t *testing.T) {
+	pngBytes := testMinimalPNGBytes()
+	var internalHits atomic.Int32
+	internalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		internalHits.Add(1)
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(pngBytes)
+	}))
+	defer internalSrv.Close()
+
+	allowedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-loopback":
+			http.Redirect(w, r, internalSrv.URL+"/secret.png", http.StatusFound)
+		case "/to-metadata":
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/to-evil":
+			http.Redirect(w, r, "https://evil.example.com/poster.png", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer allowedSrv.Close()
+
+	mgr, _ := newTestPosterConfigManager(t, func(cfg *config.Config) {
+		cfg.TMDB.ImageDomain = allowedSrv.URL
+	})
+	pc := newPosterCache(mgr)
+	adapter := &serverSubscribeAdapter{
+		cfgMgr:  mgr,
+		posters: pc,
+	}
+
+	for _, path := range []string{"/to-loopback", "/to-metadata", "/to-evil"} {
+		t.Run(path, func(t *testing.T) {
+			_, _, _, err := adapter.ProxyAllowedPoster(context.Background(), allowedSrv.URL+path)
+			if err == nil {
+				t.Fatalf("expected redirect SSRF for %s to be rejected", path)
+			}
+			if !strings.Contains(err.Error(), "not allowed") {
+				t.Fatalf("expected redirect allowlist rejection for %s, got: %v", path, err)
+			}
+		})
+	}
+	if internalHits.Load() != 0 {
+		t.Fatalf("disallowed loopback redirect target should receive 0 requests, got %d", internalHits.Load())
+	}
 }

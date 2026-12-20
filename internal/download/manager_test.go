@@ -1954,7 +1954,7 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 	cfg.QBittorrent.DownloadPlan.Brush.Tags = "PT馒头"
 	cfg.QBittorrent.DownloadPlan.Anime.Tags = "VELABOX,ANIME"
 	cfg.QBittorrent.DownloadPlan.Anime.Category = "动漫"
-	cfg.QBittorrent.DownloadPlan.Anime.SavePath = "/download/Nastools"
+	cfg.QBittorrent.DownloadPlan.Anime.SavePath = "/downloads/media"
 	if err := cfgMgr.Update(cfg); err != nil {
 		t.Fatalf("update cfg: %v", err)
 	}
@@ -1973,8 +1973,8 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 		Name:        "[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV",
 		Category:    "",
 		Tags:        "nt_brush_1_90, PT馒头",
-		SavePath:    "/download/MT/PT刷流",
-		ContentPath: "/download/MT/PT刷流/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
+		SavePath:    "/downloads/brush",
+		ContentPath: "/downloads/brush/[诛仙].Jade.Dynasty.S04.2026.2160p.WEB-DL.H265.AAC-CMCTV/[诛仙].Jade.Dynasty.S04E17.2026.2160p.WEB-DL.H265.AAC-CMCTV.mkv",
 		Size:        635072768,
 		Progress:    1.0,
 		State:       "stalledUP",
@@ -2017,7 +2017,7 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 	if task.Hash != wantHash || task.Source != "subscribe" || !task.Protected || task.Progress != 1.0 {
 		t.Fatalf("unexpected claimed task: %+v", task)
 	}
-	if task.SavePath != "/download/MT/PT刷流" {
+	if task.SavePath != "/downloads/brush" {
 		t.Fatalf("expected original SavePath preserved for seeding, got %q", task.SavePath)
 	}
 	if !hasTag(task.Tags, "VELABOX") || !hasTag(task.Tags, "ANIME") {
@@ -2053,8 +2053,8 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 			Hash:        raceHash,
 			Name:        "Race.Ep1.mkv",
 			Tags:        "PT馒头",
-			SavePath:    "/download/MT/PT刷流",
-			ContentPath: "/download/MT/PT刷流/Race.Ep1.mkv",
+			SavePath:    "/downloads/brush",
+			ContentPath: "/downloads/brush/Race.Ep1.mkv",
 			Size:        2048,
 			Progress:    1.0,
 			State:       "stalledUP",
@@ -2086,7 +2086,7 @@ func TestSubmitClaimsExistingBrushTorrent(t *testing.T) {
 		Hash:     fracHash,
 		Name:     "Frac.Pack",
 		Tags:     "PT馒头",
-		SavePath: "/download/MT/PT刷流",
+		SavePath: "/downloads/brush",
 		Size:     4096,
 		Progress: 1.0, // qB reports 1.0 when non-skipped subset completes
 		State:    "pausedUP",

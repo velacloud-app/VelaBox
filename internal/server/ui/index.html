@@ -2204,6 +2204,43 @@
       border: 1px solid var(--rp-line);
     }
 
+    /* Non-Loopback Unauthenticated Security Notice Banner */
+    .rp-sec-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border-radius: var(--rp-r-lg);
+      background: color-mix(in srgb, var(--rp-notice) 12%, var(--rp-surface));
+      border: 1px solid color-mix(in srgb, var(--rp-notice) 38%, transparent);
+      color: var(--rp-text);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .rp-sec-banner-body {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex: 1;
+      min-width: 240px;
+    }
+    .rp-sec-banner-icon {
+      width: 17px;
+      height: 17px;
+      flex-shrink: 0;
+      color: var(--rp-notice);
+    }
+    .rp-sec-banner code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--rp-notice) 16%, transparent);
+    }
+
     /* VelaCinema Scan Progress Banner */
     .vc-scan-banner {
       display: flex;
@@ -3689,7 +3726,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.6.1</span>
+            <span id="version-badge">v1.6.2</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -3701,6 +3738,17 @@
     <!-- Elevated Rounded Main Sheet -->
     <main class="rp-main">
       <div class="rp-content">
+
+        <div id="security-notice-banner" class="rp-sec-banner" role="alert" style="display:none;">
+          <div class="rp-sec-banner-body">
+            <svg class="rp-sec-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <span><strong>安全提示：</strong>当前服务监听非本机地址且未设置 <code>server.api_key</code>。如需在受信任局域网之外访问，请先前往「系统配置 → 基础服务」配置 API 密钥。</span>
+          </div>
+          <div class="rp-cluster">
+            <button type="button" class="rp-btn sm notice" onclick="openSecurityServerSettings()">前往配置</button>
+            <button type="button" class="rp-btn sm quiet" onclick="dismissSecurityNoticeBanner()" title="本次会话不再提示" aria-label="关闭安全提示">忽略</button>
+          </div>
+        </div>
 
         <!-- TAB 1: 仪表盘总览 -->
         <section id="tab-dashboard" class="tab-pane active">
@@ -4976,7 +5024,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.6.1</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.6.2</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -6575,14 +6623,48 @@
       }
     }
 
+    const SECURITY_NOTICE_DISMISS_KEY = 'velabox_sec_banner_dismissed';
+
+    function isSecurityNoticeDismissed() {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          return sessionStorage.getItem(SECURITY_NOTICE_DISMISS_KEY) === '1';
+        }
+      } catch (_) {}
+      return !!state.securityNoticeDismissed;
+    }
+
+    function syncSecurityNoticeBanner(health) {
+      const el = document.getElementById('security-notice-banner');
+      if (!el) return;
+      const shouldShow = !!(health && health.non_loopback_unauthenticated === true && health.auth_required === false) && !isSecurityNoticeDismissed();
+      el.style.display = shouldShow ? 'flex' : 'none';
+    }
+
+    function dismissSecurityNoticeBanner() {
+      state.securityNoticeDismissed = true;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(SECURITY_NOTICE_DISMISS_KEY, '1');
+        }
+      } catch (_) {}
+      const el = document.getElementById('security-notice-banner');
+      if (el) el.style.display = 'none';
+    }
+
+    function openSecurityServerSettings() {
+      openConfigPanel('server');
+    }
+
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.6.1';
+        const ver = h.version || 'v1.6.2';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
         syncUpdateBadge(!!h.update_available, state.updateStatus?.latest?.version);
+        syncSecurityNoticeBanner(h);
       } catch (_) {
         document.getElementById('health-dot').classList.add('offline');
         document.getElementById('health-text').textContent = '连接异常';
@@ -11546,7 +11628,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.6.1';
+      const curVer = snap.current_version || 'v1.6.2';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -11990,6 +12072,9 @@
         syncAIGlobalDryRunUI();
         if (state.cfgPanel === 'update') loadUpdateStatus(true);
         const nextSrv = updated?.server || payload?.server || {};
+        if (String(nextSrv.api_key || '').trim() !== '') {
+          syncSecurityNoticeBanner({ non_loopback_unauthenticated: false, auth_required: true });
+        }
         const restartNeeded =
           (prevSrv.host !== undefined && String(prevSrv.host) !== String(nextSrv.host ?? prevSrv.host)) ||
           (prevSrv.port !== undefined && Number(prevSrv.port) !== Number(nextSrv.port ?? prevSrv.port)) ||

@@ -30,7 +30,7 @@ import (
 const (
 	defaultTMDBImageBase     = "https://image.tmdb.org/t/p"
 	defaultBrowserArtworkUA  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-	defaultBangumiArtworkUA  = "VelaBox/1.4"
+	defaultBangumiArtworkUA  = "VelaBox (https://github.com/velacloud-app/VelaBox)"
 	doubanArtworkReferer     = "https://movie.douban.com/"
 	maxArtworkBytes          = 16 * 1024 * 1024 // 16 MiB safety cap
 	defaultAutoPruneCooldown = 60 * time.Second

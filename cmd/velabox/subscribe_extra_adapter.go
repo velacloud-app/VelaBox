@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -70,20 +71,28 @@ func newPosterCache(cfgMgr *config.Manager) *posterCache {
 	}
 }
 
-func configuredTMDBImageHost(cfg *config.Config) string {
+func configuredTMDBImageURL(cfg *config.Config) *url.URL {
 	if cfg == nil {
-		return ""
+		return nil
 	}
 	raw := strings.TrimSpace(cfg.TMDB.ImageDomain)
 	if raw == "" {
-		return ""
+		return nil
 	}
 	base := netutil.NormalizeTMDBImageBaseURL(raw)
 	u, err := url.Parse(base)
 	if err != nil {
+		return nil
+	}
+	return u
+}
+
+func configuredTMDBImageHost(cfg *config.Config) string {
+	u := configuredTMDBImageURL(cfg)
+	if u == nil {
 		return ""
 	}
-	return strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
 }
 
 func tmdbPosterBaseURL(cfg *config.Config) string {
@@ -163,6 +172,13 @@ func (p *posterCache) clientForProxy(proxyStr string) *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 4 {
 				return errors.New("too many redirects")
+			}
+			var cfg *config.Config
+			if p != nil && p.cfgMgr != nil {
+				cfg = p.cfgMgr.ReadOnly()
+			}
+			if req == nil || req.URL == nil || !isAllowedPublicPosterURLForConfig(req.URL.String(), cfg) {
+				return errors.New("poster redirect target host is not allowed")
 			}
 			return nil
 		},
@@ -340,28 +356,81 @@ func normalizeExternalPosterURL(raw string) string {
 	return u
 }
 
+func isLinkLocalIP(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+func matchPosterDomainSuffix(host, suffix string) bool {
+	if len(host) <= len(suffix) || !strings.HasSuffix(host, suffix) {
+		return false
+	}
+	prefix := host[:len(host)-len(suffix)]
+	return prefix != "" && !strings.HasPrefix(prefix, ".") && !strings.HasSuffix(prefix, ".")
+}
+
+func effectivePosterPort(scheme, port string) string {
+	if port != "" {
+		return port
+	}
+	switch strings.ToLower(scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func isStandardPosterPort(scheme, port string) bool {
+	if port == "" {
+		return true
+	}
+	return (scheme == "http" && port == "80") || (scheme == "https" && port == "443")
+}
+
 func isAllowedPublicPosterURL(raw string) bool {
 	return isAllowedPublicPosterURLForConfig(raw, nil)
 }
 
 func isAllowedPublicPosterURLForConfig(raw string, cfg *config.Config) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
+	u, err := url.Parse(s)
+	if err != nil || u == nil || u.User != nil {
 		return false
 	}
-	if host == "image.tmdb.org" ||
-		strings.HasSuffix(host, ".doubanio.com") ||
-		host == "lain.bgm.tv" ||
-		strings.HasSuffix(host, ".bgm.tv") ||
-		host == "assets.fanart.tv" {
-		return true
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return false
 	}
-	if imgHost := configuredTMDBImageHost(cfg); imgHost != "" && host == imgHost {
-		return true
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || isLinkLocalIP(host) {
+		return false
+	}
+	if isStandardPosterPort(scheme, u.Port()) {
+		if host == "image.tmdb.org" ||
+			matchPosterDomainSuffix(host, ".doubanio.com") ||
+			host == "lain.bgm.tv" ||
+			matchPosterDomainSuffix(host, ".bgm.tv") ||
+			host == "assets.fanart.tv" {
+			return true
+		}
+	}
+	if cfgURL := configuredTMDBImageURL(cfg); cfgURL != nil {
+		cfgHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfgURL.Hostname()), "."))
+		if cfgHost != "" && !isLinkLocalIP(cfgHost) && host == cfgHost {
+			if cfgPort := cfgURL.Port(); cfgPort != "" {
+				return effectivePosterPort(scheme, u.Port()) == cfgPort
+			}
+			return isStandardPosterPort(scheme, u.Port())
+		}
 	}
 	return false
 }
@@ -371,19 +440,18 @@ func isAllowedStoredPosterURL(raw string) bool {
 }
 
 func isAllowedStoredPosterURLForConfig(raw string, cfg *config.Config) bool {
-	if isAllowedPublicPosterURLForConfig(raw, cfg) {
-		return true
-	}
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return false
-	}
-	// Allow migrated self-hosted TMDB image mirrors (e.g. http://<lan>/t/p/w500/xxx.jpg)
-	return strings.HasPrefix(u.Path, "/t/p/")
+	return isAllowedPublicPosterURLForConfig(raw, cfg)
 }
 
 func (p *posterCache) fetchHTTPImage(ctx context.Context, targetURL string) ([]byte, string, error) {
 	norm := normalizeExternalPosterURL(targetURL)
+	var cfg *config.Config
+	if p != nil && p.cfgMgr != nil {
+		cfg = p.cfgMgr.ReadOnly()
+	}
+	if !isAllowedPublicPosterURLForConfig(norm, cfg) {
+		return nil, "", errors.New("poster url host is not allowed")
+	}
 	u, err := url.Parse(norm)
 	if err != nil {
 		return nil, "", err

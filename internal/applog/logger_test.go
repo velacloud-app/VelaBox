@@ -176,3 +176,54 @@ func TestStdLogAndSlogBridges(t *testing.T) {
 		t.Fatalf("expected bracket-tagged updater error in system,updater query, got %+v", res2.Items)
 	}
 }
+
+func TestSecretScrubbingExpandedPatterns(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	st, err := NewStore(dir, Options{MaxTotalBytes: 1024 * 1024})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer st.Close()
+
+	cases := []struct {
+		name   string
+		input  string
+		leaked []string
+		kept   []string
+	}{
+		{
+			name:   "query params sign passkey x-api-key x_api_key auth",
+			input:  "GET https://tracker.example.invalid/rss?passkey=pkSecret99&sign=hmacSig88&x-api-key=hdrKey77&x_api_key=altKey66&auth=authTok55&id=42",
+			leaked: []string{"pkSecret99", "hmacSig88", "hdrKey77", "altKey66", "authTok55"},
+			kept:   []string{"passkey=***", "sign=***", "x-api-key=***", "x_api_key=***", "auth=***", "id=42"},
+		},
+		{
+			name:   "key-value equals sign passkey x-api-key x_api_key secret",
+			input:  "request failed sign=kvSig11 passkey=kvPass22 x-api-key=kvKey33 x_api_key=kvKey44 secret=kvSec55 item_id=mov_1",
+			leaked: []string{"kvSig11", "kvPass22", "kvKey33", "kvKey44", "kvSec55"},
+			kept:   []string{"sign=***", "passkey=***", "x-api-key=***", "x_api_key=***", "secret=***", "item_id=mov_1"},
+		},
+		{
+			name:   "header colon x-api-key and uppercase BEARER",
+			input:  "upstream rejected X-API-Key: colonKey999 and BEARER upperToken123456",
+			leaked: []string{"colonKey999", "upperToken123456"},
+			kept:   []string{"X-API-Key: ***", "BEARER ***"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := st.Record(LevelWarn, "system", tc.input, false)
+			for _, bad := range tc.leaked {
+				if strings.Contains(e.Message, bad) {
+					t.Errorf("secret %q leaked in %q", bad, e.Message)
+				}
+			}
+			for _, good := range tc.kept {
+				if !strings.Contains(e.Message, good) {
+					t.Errorf("expected %q in sanitized message %q", good, e.Message)
+				}
+			}
+		})
+	}
+}

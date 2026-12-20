@@ -679,8 +679,8 @@ func TestArtworkManager_RemoteURLSSRFHeadersAndLRUCache(t *testing.T) {
 	if err != nil || bct != "image/png" || !bytes.Equal(b1, fakePNG) {
 		t.Fatalf("bangumi fetch failed: err=%v ct=%q len=%d", err, bct, len(b1))
 	}
-	if gotBgmUA != "VelaBox/1.4" || gotBgmReferer != "" {
-		t.Fatalf("bangumi headers = UA:%q Referer:%q, want VelaBox/1.4 and empty Referer", gotBgmUA, gotBgmReferer)
+	if gotBgmUA != defaultBangumiArtworkUA || gotBgmReferer != "" {
+		t.Fatalf("bangumi headers = UA:%q Referer:%q, want %q and empty Referer", gotBgmUA, gotBgmReferer, defaultBangumiArtworkUA)
 	}
 	if bgmHits.Load() != 1 {
 		t.Fatalf("bangumi hits = %d, want 1", bgmHits.Load())

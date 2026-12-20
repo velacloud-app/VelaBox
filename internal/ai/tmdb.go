@@ -1883,7 +1883,7 @@ func isChineseLang(lang string) bool {
 }
 
 // InferSecondaryCategory maps TMDB genres/countries/language to Emby-friendly Chinese secondary categories
-// following config/default-category.yaml.
+// using built-in classification rules.
 func InferSecondaryCategory(mediaType model.MediaType, genreIDs []int, originCountry []string, originalLanguage string) string {
 	switch mediaType {
 	case model.MediaTypeMovie:
