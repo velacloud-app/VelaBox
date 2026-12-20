@@ -221,6 +221,10 @@ func buildCatalogSnapshot(gen uint64, raw *store.CatalogSnapshotRawData) *catalo
 			sb.WriteByte(0)
 			sb.WriteString(strings.ToLower(it.IMDBID))
 		}
+		if it.DoubanID != "" {
+			sb.WriteByte(0)
+			sb.WriteString(strings.ToLower(it.DoubanID))
+		}
 		var gSet map[string]struct{}
 		if len(it.Genres) > 0 {
 			gSet = make(map[string]struct{}, len(it.Genres))

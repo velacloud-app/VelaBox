@@ -967,6 +967,8 @@ type MediaCollection struct {
 type MediaCapabilities struct {
 	FFmpegAvailable      bool     `json:"ffmpeg_available"`
 	FFprobeAvailable     bool     `json:"ffprobe_available"`
+	EnableTranscode      bool     `json:"enable_transcode"`
+	CanDeleteMedia       bool     `json:"can_delete_media"`
 	FFmpegPath           string   `json:"ffmpeg_path,omitempty"`
 	FFprobePath          string   `json:"ffprobe_path,omitempty"`
 	HWAccels             []string `json:"hw_accels,omitempty"`
@@ -978,6 +980,27 @@ type MediaCapabilities struct {
 	ActiveTranscodes     int      `json:"active_transcodes"`
 	WatchActive          bool     `json:"watch_active"`
 	QuickSyncIntervalSec int      `json:"quick_sync_interval_sec,omitempty"`
+}
+
+type MediaDeleteOptions struct {
+	DeleteFiles bool `json:"delete_files"` // default true via API when omitted
+	Force       bool `json:"force"`        // override keep_forever / active stream check if explicitly true
+}
+
+type MediaDeleteResult struct {
+	Deleted            bool     `json:"deleted"`
+	ItemID             string   `json:"item_id,omitempty"`
+	FileID             string   `json:"file_id,omitempty"`
+	ItemType           string   `json:"item_type,omitempty"`
+	Title              string   `json:"title,omitempty"`
+	RemovedItemIDs     []string `json:"removed_item_ids"`
+	DeletedFiles       []string `json:"deleted_files,omitempty"`
+	DeletedSidecars    []string `json:"deleted_sidecars,omitempty"`
+	RemovedDirs        []string `json:"removed_dirs,omitempty"`
+	DeletedBytes       int64    `json:"deleted_bytes"`
+	ReclaimedBytes     int64    `json:"reclaimed_bytes"`
+	FilesDeletedOnDisk bool     `json:"files_deleted_on_disk"`
+	Warning            string   `json:"warning,omitempty"`
 }
 
 type MediaReconcileResult struct {
@@ -1171,6 +1194,7 @@ type VelaPlayWatchStatus struct {
 // VelaPlayDownloadRequest matches VelaPlay's velaplay-providers::VelaBoxDownloadRequest contract.
 type VelaPlayDownloadRequest struct {
 	Title             string `json:"title"`
+	MediaType         string `json:"media_type,omitempty"`
 	DoubanID          string `json:"douban_id,omitempty"`
 	TMDBID            string `json:"tmdb_id,omitempty"`
 	Season            *int   `json:"season,omitempty"`

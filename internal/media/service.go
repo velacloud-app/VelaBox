@@ -108,6 +108,7 @@ type Service struct {
 	scanRunning            atomic.Bool
 	missingGraceWindow     time.Duration
 	onScanComplete         func()
+	onMediaDeleted         func()
 	quickReconcileInterval time.Duration
 	watchDebounceQuiet     time.Duration
 	watchDebounceMax       time.Duration
@@ -237,6 +238,28 @@ func (s *Service) SetOnScanComplete(fn func()) {
 	s.scanMu.Lock()
 	s.onScanComplete = fn
 	s.scanMu.Unlock()
+}
+
+// SetOnMediaDeleted registers an optional callback invoked outside internal locks after media deletion succeeds.
+func (s *Service) SetOnMediaDeleted(fn func()) {
+	if s == nil {
+		return
+	}
+	s.scanMu.Lock()
+	s.onMediaDeleted = fn
+	s.scanMu.Unlock()
+}
+
+func (s *Service) notifyMediaDeleted() {
+	if s == nil {
+		return
+	}
+	s.scanMu.Lock()
+	fn := s.onMediaDeleted
+	s.scanMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // Start launches the background watch-progress flusher and the transcode idle reaper.
@@ -380,17 +403,36 @@ func (s *Service) IsPathActivelyStreaming(path string) bool {
 	if s == nil {
 		return false
 	}
+	if s.isDirectOrWebDAVStreaming(path) {
+		return true
+	}
+	p := normalizeStreamPath(path)
+	if p == "" {
+		return false
+	}
+	return s.transcode != nil && s.transcode.IsSourcePathActive(p)
+}
+
+func (s *Service) isDirectOrWebDAVStreaming(path string) bool {
+	if s == nil {
+		return false
+	}
 	p := normalizeStreamPath(path)
 	if p == "" {
 		return false
 	}
 	s.streamMu.RLock()
 	active := s.activeStreams[p] > 0
-	s.streamMu.RUnlock()
-	if active {
-		return true
+	if !active {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			rp := normalizeStreamPath(resolved)
+			if rp != "" && rp != p {
+				active = s.activeStreams[rp] > 0
+			}
+		}
 	}
-	return s.transcode != nil && s.transcode.IsSourcePathActive(p)
+	s.streamMu.RUnlock()
+	return active
 }
 
 // ActiveStreamCount returns the total number of concurrent active direct/WebDAV streams.
@@ -440,7 +482,9 @@ func (s *Service) enrichCapabilities(caps model.MediaCapabilities) model.MediaCa
 		}
 		if s.cfgMgr != nil {
 			cfg := s.cfgMgr.ReadOnly()
-			caps.WebDAVEnabled = cfg.Media.WebDAVEnabled
+			caps.EnableTranscode = cfg.Media.EnableTranscode
+			caps.CanDeleteMedia = cfg.Media.Enabled && s.store != nil
+			caps.WebDAVEnabled = cfg.Media.Enabled && cfg.Media.WebDAVEnabled
 			user := strings.TrimSpace(cfg.Media.WebDAVUsername)
 			pass := strings.TrimSpace(cfg.Media.WebDAVPassword)
 			apiKey := strings.TrimSpace(cfg.Server.APIKey)
@@ -455,6 +499,8 @@ func (s *Service) enrichCapabilities(caps model.MediaCapabilities) model.MediaCa
 			default:
 				caps.WebDAVAuthMode = "locked"
 			}
+		} else if s.store != nil {
+			caps.CanDeleteMedia = true
 		}
 	}
 	return caps
@@ -1232,7 +1278,29 @@ func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, bas
 
 	const maxQueueItems = 500
 	if len(episodes) > maxQueueItems {
-		episodes = episodes[:maxQueueItems]
+		curIdx := -1
+		for i := range episodes {
+			if episodes[i].ID == itemID {
+				curIdx = i
+				break
+			}
+		}
+		start := 0
+		if curIdx >= 0 {
+			start = curIdx - maxQueueItems/2
+			if start < 0 {
+				start = 0
+			}
+		}
+		end := start + maxQueueItems
+		if end > len(episodes) {
+			end = len(episodes)
+			start = end - maxQueueItems
+			if start < 0 {
+				start = 0
+			}
+		}
+		episodes = episodes[start:end]
 	}
 
 	// Pre-resolve active files from in-memory CatalogSnapshot (or single batch SQL fallback)
@@ -1358,6 +1426,10 @@ func (s *Service) BuildVelaPlayQueue(ctx context.Context, itemID, profileID, bas
 			CallbackURL:   callbackURL,
 			ArtworkURL:    artURL,
 		})
+	}
+
+	if len(queueItems) == 0 {
+		return nil, ErrNoPlayableFiles
 	}
 
 	return &model.VelaPlayQueueResponse{
@@ -1761,7 +1833,7 @@ func (s *Service) ServeRemuxStream(w http.ResponseWriter, r *http.Request, fileI
 	}
 
 	tw := &headerTrackResponseWriter{w: w}
-	if err := s.transcode.ServeRemuxStream(tw, r, mf.Path, audioIndex, startSec); err != nil && !tw.wroteHeader {
+	if err := s.transcode.ServeRemuxStreamForFile(tw, r, mf.ID, mf.Path, audioIndex, startSec); err != nil && !tw.wroteHeader {
 		switch {
 		case errors.Is(err, transcode.ErrTranscodeUnavailable), errors.Is(err, transcode.ErrManagerClosed):
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -2549,6 +2621,21 @@ func (s *Service) RecordProgress(profileID, itemID, fileID string, positionMS, d
 	if itemID == "" {
 		return nil, errors.New("item id is required")
 	}
+
+	itemExists := false
+	if snap, snapErr := s.getCatalogSnapshot(); snapErr == nil && snap != nil {
+		_, itemExists = snap.itemsByID[itemID]
+	}
+	if !itemExists {
+		exists, vErr := s.store.VerifyMediaItemExists(itemID)
+		if vErr != nil {
+			return nil, vErr
+		}
+		if !exists {
+			return nil, sql.ErrNoRows
+		}
+	}
+
 	if positionMS < 0 {
 		positionMS = 0
 	}
@@ -2720,6 +2807,36 @@ func (s *Service) overlayPendingWatchStates(profileID string, items []model.Medi
 	s.progressMu.Unlock()
 }
 
+// purgeBufferedProgress removes all pending or in-flight buffered watch states across
+// every profile for itemIDs so deleted/evicted media can never be resurrected by a flush.
+func (s *Service) purgeBufferedProgress(itemIDs ...string) {
+	if s == nil || len(itemIDs) == 0 {
+		return
+	}
+	targets := make(map[string]struct{}, len(itemIDs))
+	for _, raw := range itemIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			targets[id] = struct{}{}
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	s.progressMu.Lock()
+	for k, st := range s.pendingProgress {
+		if _, ok := targets[st.ItemID]; ok {
+			delete(s.pendingProgress, k)
+		}
+	}
+	for k, st := range s.inFlightProgress {
+		if _, ok := targets[st.ItemID]; ok {
+			delete(s.inFlightProgress, k)
+		}
+	}
+	s.progressMu.Unlock()
+	s.localHubGen.Add(1)
+}
+
 // SetWatchFlags atomically updates watched, favorited, in_watchlist, and keep_forever flags,
 // serialized against FlushPendingProgress so in-flight batches never overwrite flag mutations.
 func (s *Service) SetWatchFlags(profileID, itemID string, watched, favorited, inWatchlist, keepForever *bool) (*model.MediaWatchState, error) {
@@ -2734,6 +2851,14 @@ func (s *Service) SetWatchFlags(profileID, itemID string, watched, favorited, in
 
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
+
+	exists, err := s.store.VerifyMediaItemExists(itemID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, sql.ErrNoRows
+	}
 
 	// Flush pending progress first so stale buffered progress never clobbers explicit flag updates.
 	_ = s.flushPendingProgressLocked()
@@ -2895,7 +3020,13 @@ func (s *Service) RemoveEvictedMediaFile(path string) error {
 	if s == nil || s.store == nil {
 		return nil
 	}
+	s.flushMu.Lock()
+	_ = s.flushPendingProgressLocked()
 	removedItemID, err := s.store.DeleteMediaFileByPath(path)
+	if err == nil && removedItemID != "" {
+		s.purgeBufferedProgress(removedItemID)
+	}
+	s.flushMu.Unlock()
 	if err != nil {
 		return err
 	}

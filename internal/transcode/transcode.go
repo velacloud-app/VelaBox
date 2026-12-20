@@ -193,6 +193,12 @@ func (s *hlsSession) stopAndCleanup() {
 	}
 }
 
+type activeRemux struct {
+	cancel     context.CancelFunc
+	fileID     string
+	sourcePath string
+}
+
 // Manager handles optional FFmpeg/FFprobe capability detection, Tier-1 HLS Remux
 // sessions, concurrency enforcement, idle reaping, and temp cache pruning.
 type Manager struct {
@@ -222,7 +228,7 @@ type Manager struct {
 	byKey            map[sessionKey]*hlsSession
 	activeRemuxes    int
 	activeRemuxPaths map[string]int
-	remuxCancels     map[uint64]context.CancelFunc
+	remuxCancels     map[uint64]activeRemux
 	nextRemuxID      uint64
 	started          bool
 	closed           bool
@@ -259,7 +265,7 @@ func NewManager(cfgMgr *config.Manager) *Manager {
 		sessions:          make(map[string]*hlsSession),
 		byKey:             make(map[sessionKey]*hlsSession),
 		activeRemuxPaths:  make(map[string]int),
-		remuxCancels:      make(map[uint64]context.CancelFunc),
+		remuxCancels:      make(map[uint64]activeRemux),
 		closeCh:           make(chan struct{}),
 	}
 }
@@ -327,6 +333,123 @@ func (m *Manager) IsSourcePathActive(path string) bool {
 		}
 	}
 	return false
+}
+
+// StopSessionsForFile immediately terminates and cleans up all active HLS sessions
+// and live fragmented-MP4 remux streams bound to fileID, returning the number stopped.
+func (m *Manager) StopSessionsForFile(fileID string) int {
+	if m == nil {
+		return 0
+	}
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return 0
+	}
+
+	var (
+		stoppedHLS []*hlsSession
+		cancels    []context.CancelFunc
+	)
+
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		if s != nil && s.key.fileID == fileID {
+			delete(m.sessions, id)
+			if cur, ok := m.byKey[s.key]; ok && cur == s {
+				delete(m.byKey, s.key)
+			}
+			stoppedHLS = append(stoppedHLS, s)
+		}
+	}
+	for rid, ar := range m.remuxCancels {
+		if ar.fileID == fileID {
+			if ar.cancel != nil {
+				cancels = append(cancels, ar.cancel)
+			}
+			delete(m.remuxCancels, rid)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, cancelFn := range cancels {
+		cancelFn()
+	}
+	for _, s := range stoppedHLS {
+		if s.startupCancel != nil {
+			s.startupCancel()
+		}
+		s.stopAndCleanup()
+	}
+	return len(stoppedHLS) + len(cancels)
+}
+
+// StopSessionsForPath immediately terminates and cleans up all active HLS sessions
+// and live fragmented-MP4 remux streams reading from path, returning the number stopped.
+func (m *Manager) StopSessionsForPath(path string) int {
+	if m == nil {
+		return 0
+	}
+	target := normalizeSourcePath(path)
+	if target == "" {
+		return 0
+	}
+	resolvedTarget := ""
+	if r, err := filepath.EvalSymlinks(target); err == nil {
+		if nr := normalizeSourcePath(r); nr != "" && nr != target {
+			resolvedTarget = nr
+		}
+	}
+	matchesPath := func(candidate string) bool {
+		nc := normalizeSourcePath(candidate)
+		if nc == "" {
+			return false
+		}
+		if nc == target || (resolvedTarget != "" && nc == resolvedTarget) {
+			return true
+		}
+		if resolvedTarget != "" {
+			if r, err := filepath.EvalSymlinks(nc); err == nil && normalizeSourcePath(r) == resolvedTarget {
+				return true
+			}
+		}
+		return false
+	}
+
+	var (
+		stoppedHLS []*hlsSession
+		cancels    []context.CancelFunc
+	)
+
+	m.mu.Lock()
+	for id, s := range m.sessions {
+		if s != nil && matchesPath(s.sourcePath) {
+			delete(m.sessions, id)
+			if cur, ok := m.byKey[s.key]; ok && cur == s {
+				delete(m.byKey, s.key)
+			}
+			stoppedHLS = append(stoppedHLS, s)
+		}
+	}
+	for rid, ar := range m.remuxCancels {
+		if matchesPath(ar.sourcePath) {
+			if ar.cancel != nil {
+				cancels = append(cancels, ar.cancel)
+			}
+			delete(m.remuxCancels, rid)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, cancelFn := range cancels {
+		cancelFn()
+	}
+	for _, s := range stoppedHLS {
+		if s.startupCancel != nil {
+			s.startupCancel()
+		}
+		s.stopAndCleanup()
+	}
+	return len(stoppedHLS) + len(cancels)
 }
 
 func normalizeSourcePath(p string) string {
@@ -397,6 +520,7 @@ func (m *Manager) buildCapabilities(c cachedCaps, cfg *config.Config) model.Medi
 	return model.MediaCapabilities{
 		FFmpegAvailable:  c.ffmpegOK,
 		FFprobeAvailable: c.ffprobeOK,
+		EnableTranscode:  cfg.Media.EnableTranscode,
 		FFmpegPath:       c.ffmpegPath,
 		FFprobePath:      c.ffprobePath,
 		HWAccels:         hw,
@@ -819,6 +943,12 @@ func (m *Manager) findOldestSameFileLocked(fileID string) *hlsSession {
 // registers sourcePath in activeRemuxPaths for SpaceGuard protection, clears HTTP write
 // deadlines, and kills & reaps ffmpeg immediately upon client disconnect or Manager.Close.
 func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourcePath string, audioIndex int, startSec float64) error {
+	return m.ServeRemuxStreamForFile(w, r, "", sourcePath, audioIndex, startSec)
+}
+
+// ServeRemuxStreamForFile behaves like ServeRemuxStream while also tagging the active remux
+// stream with fileID so StopSessionsForFile can cancel it cleanly prior to media deletion.
+func (m *Manager) ServeRemuxStreamForFile(w http.ResponseWriter, r *http.Request, fileID, sourcePath string, audioIndex int, startSec float64) error {
 	if m == nil {
 		return ErrTranscodeUnavailable
 	}
@@ -831,6 +961,7 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 		return ErrTranscodeUnavailable
 	}
 
+	fileID = strings.TrimSpace(fileID)
 	sourcePath = strings.TrimSpace(sourcePath)
 	if sourcePath == "" {
 		return errors.New("sourcePath is required")
@@ -911,7 +1042,11 @@ func (m *Manager) ServeRemuxStream(w http.ResponseWriter, r *http.Request, sourc
 	if normPath != "" {
 		m.activeRemuxPaths[normPath]++
 	}
-	m.remuxCancels[remuxID] = procCancel
+	m.remuxCancels[remuxID] = activeRemux{
+		cancel:     procCancel,
+		fileID:     fileID,
+		sourcePath: normPath,
+	}
 	m.inflightWG.Add(1)
 	m.mu.Unlock()
 
@@ -1613,9 +1748,9 @@ func (m *Manager) Close() error {
 		m.mu.Lock()
 		m.closed = true
 		close(m.closeCh)
-		for _, cancelFn := range m.remuxCancels {
-			if cancelFn != nil {
-				cancelFn()
+		for _, ar := range m.remuxCancels {
+			if ar.cancel != nil {
+				ar.cancel()
 			}
 		}
 		m.mu.Unlock()
@@ -1683,9 +1818,9 @@ func (m *Manager) stopAllSessions() {
 		delete(m.sessions, id)
 	}
 	clear(m.byKey)
-	for _, cancelFn := range m.remuxCancels {
-		if cancelFn != nil {
-			cancelFn()
+	for _, ar := range m.remuxCancels {
+		if ar.cancel != nil {
+			ar.cancel()
 		}
 	}
 	m.mu.Unlock()

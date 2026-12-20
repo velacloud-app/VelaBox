@@ -116,6 +116,14 @@ func (a *serverMediaAdapter) SyncEmbyWatchHistory(ctx context.Context, embyUserI
 	return a.svc.SyncEmbyWatchHistory(ctx, embyUserID, profileID)
 }
 
+func (a *serverMediaAdapter) DeleteItem(ctx context.Context, itemID string, opts model.MediaDeleteOptions) (*model.MediaDeleteResult, error) {
+	return a.svc.DeleteItem(ctx, itemID, opts)
+}
+
+func (a *serverMediaAdapter) DeleteFile(ctx context.Context, fileID string, opts model.MediaDeleteOptions) (*model.MediaDeleteResult, error) {
+	return a.svc.DeleteFile(ctx, fileID, opts)
+}
+
 func (a *serverMediaAdapter) ListProfiles() ([]model.MediaProfile, error) {
 	return a.svc.ListProfiles()
 }
@@ -616,6 +624,9 @@ var (
 	_ server.MediaSecurityService             = (*serverMediaAdapter)(nil)
 	_ server.MediaSubtitleStreamTokenVerifier = (*serverMediaAdapter)(nil)
 	_ server.MediaVelaPlayQueueService        = (*serverMediaAdapter)(nil)
+	_ server.MediaReconcileService            = (*serverMediaAdapter)(nil)
+	_ server.MediaEmbyWatchSyncService        = (*serverMediaAdapter)(nil)
+	_ server.MediaDeleteService               = (*serverMediaAdapter)(nil)
 	_ server.StorageGuardService              = (*storage.SpaceGuard)(nil)
 	_ brush.SpaceGuardChecker                 = (*storage.SpaceGuard)(nil)
 	_ download.SpaceGuardChecker              = (*storage.SpaceGuard)(nil)

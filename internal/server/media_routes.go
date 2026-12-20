@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -60,6 +61,8 @@ func (s *Server) registerMediaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/media/libraries", s.handleMediaLibraries)
 	mux.HandleFunc("GET /api/v1/media/items", s.handleMediaListItems)
 	mux.HandleFunc("GET /api/v1/media/items/{id}", s.handleMediaGetItem)
+	mux.HandleFunc("DELETE /api/v1/media/items/{id}", s.handleMediaDeleteItem)
+	mux.HandleFunc("DELETE /api/v1/media/files/{fileID}", s.handleMediaDeleteFile)
 	mux.HandleFunc("GET /api/v1/media/items/{id}/playinfo", s.handleMediaPlayInfo)
 	mux.HandleFunc("POST /api/v1/media/items/{id}/state", s.handleMediaSetState)
 	mux.HandleFunc("POST /api/v1/media/items/{id}/markers", s.handleMediaSaveMarker)
@@ -483,6 +486,151 @@ func (s *Server) handleMediaGetItem(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, detail)
 }
 
+func parseMediaDeleteOptions(r *http.Request) (model.MediaDeleteOptions, error) {
+	opts := model.MediaDeleteOptions{
+		DeleteFiles: true,
+		Force:       false,
+	}
+	var req struct {
+		DeleteFiles *bool `json:"delete_files"`
+		Force       *bool `json:"force"`
+	}
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		return opts, fmt.Errorf("invalid media delete payload: %w", err)
+	}
+	if req.DeleteFiles != nil {
+		opts.DeleteFiles = *req.DeleteFiles
+	}
+	if req.Force != nil {
+		opts.Force = *req.Force
+	}
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("delete_files")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return opts, fmt.Errorf("invalid delete_files query parameter %q", raw)
+		}
+		opts.DeleteFiles = v
+	}
+	if raw := strings.TrimSpace(q.Get("force")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return opts, fmt.Errorf("invalid force query parameter %q", raw)
+		}
+		opts.Force = v
+	}
+	return opts, nil
+}
+
+func writeMediaDeleteError(w http.ResponseWriter, targetDesc string, err error) {
+	switch {
+	case isNotFoundError(err):
+		writeError(w, http.StatusNotFound, fmt.Sprintf("%s not found", targetDesc))
+	case errors.Is(err, media.ErrMediaItemLocked):
+		writeError(w, http.StatusLocked, err.Error())
+	case errors.Is(err, media.ErrMediaActivelyStreaming):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, media.ErrMediaPathUnsafe):
+		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, media.ErrMediaDeleteDisabled):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("delete %s failed: %v", targetDesc, err))
+	}
+}
+
+func (s *Server) handleMediaDeleteItem(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	if s.cfgMgr != nil && !s.getConfigRO().Media.Enabled {
+		writeError(w, http.StatusServiceUnavailable, media.ErrMediaDeleteDisabled.Error())
+		return
+	}
+	delSvc, ok := s.deps.Media.(MediaDeleteService)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "media deletion is not supported")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "media item id is required")
+		return
+	}
+	opts, err := parseMediaDeleteOptions(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	res, err := delSvc.DeleteItem(r.Context(), id, opts)
+	if err != nil {
+		writeMediaDeleteError(w, fmt.Sprintf("media item %q", id), err)
+		return
+	}
+	s.invalidateDashboardCache()
+	slog.Info("media item deleted",
+		"item_id", res.ItemID,
+		"item_type", res.ItemType,
+		"removed_items", len(res.RemovedItemIDs),
+		"deleted_files", len(res.DeletedFiles),
+		"deleted_sidecars", len(res.DeletedSidecars),
+		"removed_dirs", len(res.RemovedDirs),
+		"deleted_bytes", res.DeletedBytes,
+		"reclaimed_bytes", res.ReclaimedBytes,
+		"delete_files", opts.DeleteFiles,
+		"force", opts.Force,
+	)
+	writeOK(w, res)
+}
+
+func (s *Server) handleMediaDeleteFile(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Media == nil {
+		writeServiceUnavailable(w, "media")
+		return
+	}
+	if s.cfgMgr != nil && !s.getConfigRO().Media.Enabled {
+		writeError(w, http.StatusServiceUnavailable, media.ErrMediaDeleteDisabled.Error())
+		return
+	}
+	delSvc, ok := s.deps.Media.(MediaDeleteService)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "media deletion is not supported")
+		return
+	}
+	fileID := strings.TrimSpace(r.PathValue("fileID"))
+	if fileID == "" {
+		writeError(w, http.StatusBadRequest, "media file id is required")
+		return
+	}
+	opts, err := parseMediaDeleteOptions(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	res, err := delSvc.DeleteFile(r.Context(), fileID, opts)
+	if err != nil {
+		writeMediaDeleteError(w, fmt.Sprintf("media file %q", fileID), err)
+		return
+	}
+	s.invalidateDashboardCache()
+	slog.Info("media file deleted",
+		"file_id", res.FileID,
+		"item_id", res.ItemID,
+		"removed_items", len(res.RemovedItemIDs),
+		"deleted_files", len(res.DeletedFiles),
+		"deleted_sidecars", len(res.DeletedSidecars),
+		"removed_dirs", len(res.RemovedDirs),
+		"deleted_bytes", res.DeletedBytes,
+		"reclaimed_bytes", res.ReclaimedBytes,
+		"delete_files", opts.DeleteFiles,
+		"force", opts.Force,
+	)
+	writeOK(w, res)
+}
+
 func (s *Server) handleMediaPlayInfo(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Media == nil {
 		writeServiceUnavailable(w, "media")
@@ -648,6 +796,10 @@ func (s *Server) handleMediaProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := s.deps.Media.RecordProgress(profileID, itemID, strings.TrimSpace(req.FileID), req.PositionMS, req.DurationMS, event)
 	if err != nil {
+		if isNotFoundError(err) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("media item %q not found", itemID))
+			return
+		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("record watch progress failed: %v", err))
 		return
 	}
@@ -1435,6 +1587,10 @@ func (s *Server) handleMediaCallbackProgress(w http.ResponseWriter, r *http.Requ
 
 	st, err := s.deps.Media.RecordProgress(profileID, itemID, fileID, posMS, durMS, event)
 	if err != nil {
+		if isNotFoundError(err) {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("media item %q not found", itemID))
+			return
+		}
 		writeError(w, http.StatusInternalServerError, fmt.Sprintf("record callback progress failed: %v", err))
 		return
 	}

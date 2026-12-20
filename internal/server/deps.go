@@ -330,6 +330,13 @@ type MediaEmbyWatchSyncService interface {
 	SyncEmbyWatchHistory(ctx context.Context, embyUserID, profileID string) (*model.EmbyWatchSyncResult, error)
 }
 
+// MediaDeleteService is an optional MediaService extension providing production-safe
+// media item and single-version file deletion.
+type MediaDeleteService interface {
+	DeleteItem(ctx context.Context, itemID string, opts model.MediaDeleteOptions) (*model.MediaDeleteResult, error)
+	DeleteFile(ctx context.Context, fileID string, opts model.MediaDeleteOptions) (*model.MediaDeleteResult, error)
+}
+
 // StorageGuardService defines the 96% Disk Space Guard operations exposed to the HTTP API.
 type StorageGuardService interface {
 	Status(ctx context.Context) model.StorageGuardStatus

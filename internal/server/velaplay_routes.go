@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -30,29 +31,32 @@ func writeRawJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func (s *Server) handleVelaPlayHealth(w http.ResponseWriter, r *http.Request) {
-	apiKey := s.cfgMgr.APIKey()
+	apiKey := ""
+	mediaEnabled := false
+	if s.cfgMgr != nil {
+		apiKey = s.cfgMgr.APIKey()
+		mediaEnabled = s.getConfigRO().Media.Enabled
+	}
 	authed := apiKey == "" || matchesAnyAPIKey(extractAPIKeyCandidates(r, false), apiKey)
 
 	resp := map[string]any{
-		"status":        "ok",
-		"service":       "velabox",
-		"version":       s.deps.Version,
-		"uptime_sec":    int64(time.Since(s.startedAt).Seconds()),
-		"time":          time.Now().Format(time.RFC3339),
-		"auth_required": apiKey != "",
-		"authenticated": authed,
+		"status":           "ok",
+		"service":          "velabox",
+		"version":          s.deps.Version,
+		"uptime_sec":       int64(time.Since(s.startedAt).Seconds()),
+		"time":             time.Now().Format(time.RFC3339),
+		"auth_required":    apiKey != "",
+		"authenticated":    authed,
+		"media_enabled":    mediaEnabled,
+		"can_delete_media": mediaEnabled && s.deps.Media != nil,
 	}
-
-	mediaEnabled := false
-	if s.cfgMgr != nil {
-		mediaEnabled = s.getConfigRO().Media.Enabled
-	}
-	resp["media_enabled"] = mediaEnabled
 
 	if s.deps.Media != nil {
 		caps := s.deps.Media.Capabilities()
-		resp["webdav_enabled"] = caps.WebDAVEnabled
+		resp["webdav_enabled"] = mediaEnabled && caps.WebDAVEnabled
 		resp["webdav_path"] = caps.WebDAVPath
+		resp["ffmpeg_available"] = caps.FFmpegAvailable
+		resp["enable_transcode"] = caps.EnableTranscode
 		if authed {
 			resp["webdav_auth_mode"] = caps.WebDAVAuthMode
 			resp["webdav_username"] = caps.WebDAVUsername
@@ -62,11 +66,23 @@ func (s *Server) handleVelaPlayHealth(w http.ResponseWriter, r *http.Request) {
 	writeRawJSON(w, http.StatusOK, resp)
 }
 
+func normalizeVelaPlayMediaTypeHint(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "movie", "film":
+		return "movie"
+	case "tv", "series", "show", "anime":
+		return "series"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) handleVelaPlayWatchStatus(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	doubanID := strings.TrimSpace(q.Get("douban_id"))
 	tmdbID := strings.TrimSpace(q.Get("tmdb_id"))
 	title := strings.TrimSpace(q.Get("title"))
+	mediaTypeHint := normalizeVelaPlayMediaTypeHint(q.Get("media_type"))
 	var season int
 	if rawSeason := strings.TrimSpace(q.Get("season")); rawSeason != "" {
 		if v, err := strconv.Atoi(rawSeason); err == nil && v > 0 {
@@ -82,7 +98,7 @@ func (s *Server) handleVelaPlayWatchStatus(w http.ResponseWriter, r *http.Reques
 	var matchedSub *model.Subscription
 	if s.deps.Subscribe != nil {
 		if subs, err := s.deps.Subscribe.List(""); err == nil {
-			matchedSub = matchSubscriptionForVelaPlay(subs, doubanID, tmdbID, title, season)
+			matchedSub = matchSubscriptionForVelaPlay(subs, doubanID, tmdbID, title, mediaTypeHint, season)
 		}
 	}
 
@@ -121,47 +137,109 @@ func (s *Server) handleVelaPlayWatchStatus(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Enrich with local VelaCinema library availability when Media service is available.
-	if s.deps.Media != nil && (title != "" || tmdbID != "") {
-		searchKeyword := title
-		if matchedSub != nil && searchKeyword == "" {
-			searchKeyword = matchedSub.Title
+	if s.deps.Media != nil && (title != "" || tmdbID != "" || doubanID != "") {
+		profileID := mediaProfileFromQuery(r)
+		subTitle := ""
+		if matchedSub != nil {
+			subTitle = matchedSub.Title
 		}
-		if searchKeyword != "" {
-			if items, _, err := s.deps.Media.QueryItems(store.MediaItemQuery{
-				Keyword:   searchKeyword,
-				ProfileID: mediaProfileFromQuery(r),
-				Limit:     12,
-			}); err == nil {
-				if matchedItem := matchMediaItemForVelaPlay(items, tmdbID, searchKeyword, season > 0); matchedItem != nil {
-					resp.MediaItemID = matchedItem.ID
-					if matchedItem.ItemType == "series" {
-						if matchedItem.EpisodeCount > 0 {
-							avail := matchedItem.EpisodeCount
-							if season > 0 {
-								if detail, dErr := s.deps.Media.GetDetail(r.Context(), matchedItem.ID, mediaProfileFromQuery(r), extractBaseURL(r)); dErr == nil && detail != nil && len(detail.Episodes) > 0 {
-									seasonAvail := 0
-									for _, ep := range detail.Episodes {
-										if ep.SeasonNumber == season {
-											seasonAvail++
-										}
-									}
-									if seasonAvail > 0 {
-										avail = seasonAvail
-									}
+		if matchedItem := s.findVelaPlayMediaItem(profileID, title, subTitle, tmdbID, doubanID, mediaTypeHint, season > 0); matchedItem != nil {
+			resp.MediaItemID = matchedItem.ID
+			if matchedItem.ItemType == "series" {
+				if matchedItem.EpisodeCount > 0 {
+					avail := matchedItem.EpisodeCount
+					if season > 0 {
+						if detail, dErr := s.deps.Media.GetDetail(r.Context(), matchedItem.ID, profileID, extractBaseURL(r)); dErr == nil && detail != nil && len(detail.Episodes) > 0 {
+							seasonAvail := 0
+							for _, ep := range detail.Episodes {
+								if ep.SeasonNumber == season {
+									seasonAvail++
 								}
 							}
-							resp.AvailableEpisodes = &avail
+							avail = seasonAvail
 						}
-					} else if resp.AvailableEpisodes == nil {
-						one := 1
-						resp.AvailableEpisodes = &one
 					}
+					resp.AvailableEpisodes = &avail
 				}
+			} else if resp.AvailableEpisodes == nil {
+				one := 1
+				resp.AvailableEpisodes = &one
 			}
 		}
 	}
 
 	writeRawJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) findVelaPlayMediaItem(profileID, title, subTitle, tmdbID, doubanID, mediaTypeHint string, preferSeries bool) *model.MediaItem {
+	if s == nil || s.deps.Media == nil {
+		return nil
+	}
+	matchTitle := title
+	if matchTitle == "" {
+		matchTitle = subTitle
+	}
+	itemTypeFilter := mediaTypeHint // "", "movie", or "series"
+
+	tryKeyword := func(kw string) *model.MediaItem {
+		kw = strings.TrimSpace(kw)
+		if kw == "" {
+			return nil
+		}
+		items, _, err := s.deps.Media.QueryItems(store.MediaItemQuery{
+			ItemType:  itemTypeFilter,
+			Keyword:   kw,
+			ProfileID: profileID,
+			Limit:     24,
+		})
+		if err != nil || len(items) == 0 {
+			return nil
+		}
+		return matchMediaItemForVelaPlay(items, doubanID, tmdbID, matchTitle, mediaTypeHint, preferSeries)
+	}
+
+	if matchTitle != "" {
+		if m := tryKeyword(matchTitle); m != nil {
+			return m
+		}
+	}
+	if tmdbID != "" {
+		if m := tryKeyword(tmdbID); m != nil {
+			return m
+		}
+	}
+	if doubanID != "" {
+		if m := tryKeyword(doubanID); m != nil {
+			return m
+		}
+		// Fallback for in-memory CatalogSnapshot when douban_id is not indexed in searchLower.
+		const pageSize = 500
+		const maxScan = 5000
+		var candidates []model.MediaItem
+		for offset := 0; offset < maxScan; offset += pageSize {
+			items, total, err := s.deps.Media.QueryItems(store.MediaItemQuery{
+				ItemType:  itemTypeFilter,
+				ProfileID: profileID,
+				Limit:     pageSize,
+				Offset:    offset,
+			})
+			if err != nil || len(items) == 0 {
+				break
+			}
+			for _, it := range items {
+				if strings.TrimSpace(it.DoubanID) == doubanID {
+					candidates = append(candidates, it)
+				}
+			}
+			if len(candidates) > 0 || offset+len(items) >= total {
+				break
+			}
+		}
+		if len(candidates) > 0 {
+			return matchMediaItemForVelaPlay(candidates, doubanID, tmdbID, matchTitle, mediaTypeHint, preferSeries)
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleVelaPlayDownloadSearch(w http.ResponseWriter, r *http.Request) {
@@ -197,14 +275,24 @@ func (s *Server) handleVelaPlayDownloadSearch(w http.ResponseWriter, r *http.Req
 	if req.Season != nil && *req.Season > 0 {
 		season = *req.Season
 	}
+	mediaTypeHint := normalizeVelaPlayMediaTypeHint(req.MediaType)
 	mediaType := model.MediaTypeMovie
-	if season > 0 || len(req.Episodes) > 0 {
+	switch strings.ToLower(strings.TrimSpace(req.MediaType)) {
+	case "tv", "series", "show":
 		mediaType = model.MediaTypeTV
+	case "anime":
+		mediaType = model.MediaTypeAnime
+	case "movie", "film":
+		mediaType = model.MediaTypeMovie
+	default:
+		if season > 0 || len(req.Episodes) > 0 {
+			mediaType = model.MediaTypeTV
+		}
 	}
 
 	var matched *model.Subscription
 	if subs, err := s.deps.Subscribe.List(""); err == nil {
-		matched = matchSubscriptionForVelaPlay(subs, req.DoubanID, req.TMDBID, req.Title, season)
+		matched = matchSubscriptionForVelaPlay(subs, req.DoubanID, req.TMDBID, req.Title, mediaTypeHint, season)
 	}
 
 	var (
@@ -236,7 +324,15 @@ func (s *Server) handleVelaPlayDownloadSearch(w http.ResponseWriter, r *http.Req
 			needsSave = true
 		}
 		if needsSave {
-			if savedID, err := s.deps.Subscribe.Save(&updated); err == nil && savedID > 0 {
+			savedID, err := s.deps.Subscribe.Save(&updated)
+			if err != nil {
+				writeRawJSON(w, http.StatusInternalServerError, map[string]any{
+					"accepted": false,
+					"message":  fmt.Sprintf("更新 VelaBox 订阅失败: %v", err),
+				})
+				return
+			}
+			if savedID > 0 {
 				subID = savedID
 			}
 		}
@@ -279,7 +375,9 @@ func (s *Server) handleVelaPlayDownloadSearch(w http.ResponseWriter, r *http.Req
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			_, _ = svc.SearchOne(ctx, targetID)
+			if _, err := svc.SearchOne(ctx, targetID); err != nil {
+				slog.Warn("velaplay async subscription search failed", "subscription_id", targetID, "err", err)
+			}
 		}()
 	}
 
@@ -325,7 +423,7 @@ func normalizeVelaPlayMatchKey(s string) string {
 	return replacer.Replace(s)
 }
 
-func matchSubscriptionForVelaPlay(subs []model.Subscription, doubanID, tmdbID, title string, season int) *model.Subscription {
+func matchSubscriptionForVelaPlay(subs []model.Subscription, doubanID, tmdbID, title, mediaTypeHint string, season int) *model.Subscription {
 	if len(subs) == 0 {
 		return nil
 	}
@@ -335,6 +433,13 @@ func matchSubscriptionForVelaPlay(subs []model.Subscription, doubanID, tmdbID, t
 
 	for i := range subs {
 		sub := &subs[i]
+		isSubMovie := sub.MediaType == model.MediaTypeMovie
+		if mediaTypeHint == "movie" && !isSubMovie {
+			continue
+		}
+		if mediaTypeHint == "series" && isSubMovie {
+			continue
+		}
 		score := 0
 		if doubanID != "" && strings.TrimSpace(sub.DoubanID) == doubanID {
 			score += 100
@@ -350,11 +455,15 @@ func matchSubscriptionForVelaPlay(subs []model.Subscription, doubanID, tmdbID, t
 		if score == 0 {
 			continue
 		}
-		if season > 0 && sub.Season > 0 {
-			if sub.Season == season {
-				score += 20
-			} else {
+		if season > 0 {
+			if isSubMovie {
 				score -= 30
+			} else if sub.Season > 0 {
+				if sub.Season == season {
+					score += 20
+				} else {
+					score -= 30
+				}
 			}
 		}
 		if sub.State == "active" {
@@ -369,7 +478,7 @@ func matchSubscriptionForVelaPlay(subs []model.Subscription, doubanID, tmdbID, t
 	return best
 }
 
-func matchMediaItemForVelaPlay(items []model.MediaItem, tmdbID, title string, preferSeries bool) *model.MediaItem {
+func matchMediaItemForVelaPlay(items []model.MediaItem, doubanID, tmdbID, title, mediaTypeHint string, preferSeries bool) *model.MediaItem {
 	if len(items) == 0 {
 		return nil
 	}
@@ -381,7 +490,16 @@ func matchMediaItemForVelaPlay(items []model.MediaItem, tmdbID, title string, pr
 		if it.ItemType != "series" && it.ItemType != "movie" {
 			continue
 		}
+		if mediaTypeHint == "movie" && it.ItemType != "movie" {
+			continue
+		}
+		if mediaTypeHint == "series" && it.ItemType != "series" {
+			continue
+		}
 		score := 0
+		if doubanID != "" && strings.TrimSpace(it.DoubanID) == doubanID {
+			score += 110
+		}
 		if tmdbID != "" && strings.TrimSpace(it.TMDBID) == tmdbID {
 			score += 100
 		}
@@ -393,8 +511,12 @@ func matchMediaItemForVelaPlay(items []model.MediaItem, tmdbID, title string, pr
 		if score == 0 {
 			continue
 		}
-		if preferSeries && it.ItemType == "series" {
-			score += 15
+		if preferSeries {
+			if it.ItemType == "series" {
+				score += 25
+			} else {
+				score -= 25
+			}
 		}
 		if score > bestScore {
 			bestScore = score

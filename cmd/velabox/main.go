@@ -41,7 +41,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.6.0"
+var version = "v1.6.1"
 
 type application struct {
 	cfgMgr        *config.Manager
@@ -430,6 +430,28 @@ func buildApplication(cfgPath string) (*application, error) {
 
 	mediaSvc.SetEmbyWatchSource(embyClient)
 	mediaSvc.SetOnScanComplete(app.httpServer.InvalidateDashboardCache)
+	mediaSvc.SetOnMediaDeleted(func() {
+		curCfg := cfgMgr.ReadOnly()
+		if !curCfg.Emby.Enabled || strings.TrimSpace(curCfg.Emby.APIKey) == "" || embyClient == nil {
+			return
+		}
+		app.reloadMu.Lock()
+		if app.reloadClosed {
+			app.reloadMu.Unlock()
+			return
+		}
+		app.bgWG.Add(1)
+		app.reloadMu.Unlock()
+
+		go func() {
+			defer app.bgWG.Done()
+			refreshCtx, cancel := context.WithTimeout(app.bgCtx, 20*time.Second)
+			defer cancel()
+			if err := embyClient.RefreshLibrary(refreshCtx); err != nil {
+				log.Printf("[Media] async external Emby refresh after delete warning: %v", err)
+			}
+		}()
+	})
 	mediaSvc.Start(app.bgCtx)
 
 	return app, nil

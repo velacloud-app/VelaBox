@@ -1552,6 +1552,230 @@ func mergeSingleMediaItemRowsTx(tx *sql.Tx, sourceID, targetID string, now time.
 	return err
 }
 
+// DeleteMediaItemCascade deletes media item id along with all descendant seasons/episodes,
+// cascades deletion across media_subtitles, media_files, media_watch_state, media_collection_items,
+// media_markers, and media_fts, and prunes any parent season or series left with zero episodes
+// (including any remaining empty seasons of a pruned series). Returns sql.ErrNoRows if id does not exist.
+func (s *Store) DeleteMediaItemCascade(id string) ([]string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, sql.ErrNoRows
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var itemType, parentID, seriesID string
+	err = tx.QueryRow(`SELECT item_type, parent_id, series_id FROM media_items WHERE id=?`, id).
+		Scan(&itemType, &parentID, &seriesID)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := tx.Query(`SELECT id FROM media_items WHERE id=?
+		UNION SELECT id FROM media_items WHERE parent_id=?
+		UNION SELECT id FROM media_items WHERE series_id=? AND item_type IN ('season', 'episode')`, id, id, id)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	removedIDs := make([]string, 0, 4)
+	addRemoved := func(itemID string) bool {
+		itemID = strings.TrimSpace(itemID)
+		if itemID == "" {
+			return false
+		}
+		if _, dup := seen[itemID]; dup {
+			return false
+		}
+		seen[itemID] = struct{}{}
+		removedIDs = append(removedIDs, itemID)
+		return true
+	}
+	addRemoved(id)
+	for rows.Next() {
+		var childID string
+		if err := rows.Scan(&childID); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		addRemoved(childID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	if err := deleteMediaItemsCascadeTx(tx, removedIDs); err != nil {
+		return nil, err
+	}
+
+	switch itemType {
+	case "episode":
+		pruned, pErr := pruneEmptyParentsAfterEpisodeDeleteTx(tx, parentID, seriesID)
+		if pErr != nil {
+			return nil, pErr
+		}
+		for _, pid := range pruned {
+			addRemoved(pid)
+		}
+	case "season":
+		if seriesID != "" && seriesID != id {
+			var remainingEps, remainingSeasons int
+			if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE series_id=? AND item_type='episode'`, seriesID).Scan(&remainingEps); err != nil {
+				return nil, err
+			}
+			if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE (parent_id=? OR series_id=?) AND item_type='season'`, seriesID, seriesID).Scan(&remainingSeasons); err != nil {
+				return nil, err
+			}
+			if remainingEps == 0 && remainingSeasons == 0 {
+				if err := deleteMediaItemsCascadeTx(tx, []string{seriesID}); err != nil {
+					return nil, err
+				}
+				addRemoved(seriesID)
+			}
+		}
+	}
+
+	if err := s.commitMediaTx(tx); err != nil {
+		return nil, err
+	}
+	return removedIDs, nil
+}
+
+// pruneEmptyParentsAfterEpisodeDeleteTx prunes an empty parent season and/or an empty parent
+// series (plus ALL remaining empty seasons belonging to that series) inside an active transaction.
+func pruneEmptyParentsAfterEpisodeDeleteTx(tx *sql.Tx, parentID, seriesID string) ([]string, error) {
+	var pruned []string
+	seen := make(map[string]struct{})
+	addPruned := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		pruned = append(pruned, id)
+	}
+
+	if parentID != "" {
+		var seasonEps int
+		if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE parent_id=? AND item_type='episode'`, parentID).Scan(&seasonEps); err != nil {
+			return nil, err
+		}
+		if seasonEps == 0 {
+			var exists int
+			if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE id=?`, parentID).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if exists > 0 {
+				if err := deleteMediaItemsCascadeTx(tx, []string{parentID}); err != nil {
+					return nil, err
+				}
+				addPruned(parentID)
+			}
+		}
+	}
+
+	if seriesID != "" {
+		var seriesEps int
+		if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE series_id=? AND item_type='episode'`, seriesID).Scan(&seriesEps); err != nil {
+			return nil, err
+		}
+		if seriesEps == 0 {
+			sRows, err := tx.Query(`SELECT id FROM media_items WHERE (parent_id=? OR series_id=?) AND item_type='season'`, seriesID, seriesID)
+			if err != nil {
+				return nil, err
+			}
+			var toDelete []string
+			for sRows.Next() {
+				var sid string
+				if err := sRows.Scan(&sid); err != nil {
+					_ = sRows.Close()
+					return nil, err
+				}
+				toDelete = append(toDelete, sid)
+			}
+			if err := sRows.Err(); err != nil {
+				_ = sRows.Close()
+				return nil, err
+			}
+			if err := sRows.Close(); err != nil {
+				return nil, err
+			}
+
+			var seriesExists int
+			if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE id=?`, seriesID).Scan(&seriesExists); err != nil {
+				return nil, err
+			}
+			if seriesExists > 0 {
+				toDelete = append(toDelete, seriesID)
+			}
+			if len(toDelete) > 0 {
+				if err := deleteMediaItemsCascadeTx(tx, toDelete); err != nil {
+					return nil, err
+				}
+				for _, id := range toDelete {
+					addPruned(id)
+				}
+			}
+		}
+	}
+	return pruned, nil
+}
+
+// VerifyMediaItemExists performs a fast primary-key existence check for itemID in media_items.
+func (s *Store) VerifyMediaItemExists(itemID string) (bool, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return false, nil
+	}
+	var dummy int
+	err := s.readDB.QueryRow(`SELECT 1 FROM media_items WHERE id=? LIMIT 1`, itemID).Scan(&dummy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// HasKeepForeverLock checks across ALL viewing profiles whether itemID, any ancestor
+// (parent season or series), or any descendant (child season or episode) has keep_forever=1.
+func (s *Store) HasKeepForeverLock(itemID string) (locked bool, lockedByID string, err error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return false, "", nil
+	}
+	err = s.readDB.QueryRow(`SELECT ws.item_id
+		FROM media_watch_state ws
+		WHERE ws.keep_forever = 1
+		  AND ws.item_id IN (
+			SELECT id FROM media_items WHERE id = ?
+			UNION SELECT parent_id FROM media_items WHERE id = ? AND parent_id != ''
+			UNION SELECT series_id FROM media_items WHERE id = ? AND series_id != ''
+			UNION SELECT id FROM media_items WHERE parent_id = ?
+			UNION SELECT id FROM media_items WHERE series_id = ?
+		  )
+		ORDER BY CASE WHEN ws.item_id = ? THEN 0 ELSE 1 END, ws.item_id ASC
+		LIMIT 1`, itemID, itemID, itemID, itemID, itemID, itemID).Scan(&lockedByID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	return true, lockedByID, nil
+}
+
 // DeleteMediaItem deletes a media item (and any descendant seasons/episodes if it is a series or season)
 // and cascades deletion from media_subtitles, media_files, media_watch_state, media_collection_items, media_markers, and media_fts.
 func (s *Store) DeleteMediaItem(id string) error {
@@ -1979,10 +2203,10 @@ func buildMediaKeywordFilter(keyword string) (string, []any) {
 
 	if len(ftsTokens) > 0 {
 		ftsExpr := strings.Join(ftsTokens, " ")
-		// Single-token lookups may also match exact TMDB/IMDB IDs or year.
+		// Single-token lookups may also match exact TMDB/IMDB/Douban IDs or year.
 		if len(tokens) == 1 {
-			conds = append(conds, `(i.rowid IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?) OR i.tmdb_id = ? OR LOWER(i.imdb_id) = LOWER(?) OR i.year = ?)`)
-			args = append(args, ftsExpr, keyword, keyword, keyword)
+			conds = append(conds, `(i.rowid IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?) OR i.tmdb_id = ? OR LOWER(i.imdb_id) = LOWER(?) OR i.douban_id = ? OR i.year = ?)`)
+			args = append(args, ftsExpr, keyword, keyword, keyword, keyword)
 		} else {
 			conds = append(conds, `i.rowid IN (SELECT rowid FROM media_fts WHERE media_fts MATCH ?)`)
 			args = append(args, ftsExpr)
@@ -1991,8 +2215,8 @@ func buildMediaKeywordFilter(keyword string) (string, []any) {
 
 	for _, tok := range likeTokens {
 		pat := likePattern(tok)
-		conds = append(conds, `(LOWER(i.title) LIKE ? ESCAPE '\' OR LOWER(i.original_title) LIKE ? ESCAPE '\' OR LOWER(i.genres_json) LIKE ? ESCAPE '\' OR LOWER(i.tags_json) LIKE ? ESCAPE '\' OR LOWER(i.cast_json) LIKE ? ESCAPE '\' OR LOWER(i.year) LIKE ? ESCAPE '\' OR LOWER(i.tmdb_id) LIKE ? ESCAPE '\')`)
-		args = append(args, pat, pat, pat, pat, pat, pat, pat)
+		conds = append(conds, `(LOWER(i.title) LIKE ? ESCAPE '\' OR LOWER(i.original_title) LIKE ? ESCAPE '\' OR LOWER(i.genres_json) LIKE ? ESCAPE '\' OR LOWER(i.tags_json) LIKE ? ESCAPE '\' OR LOWER(i.cast_json) LIKE ? ESCAPE '\' OR LOWER(i.year) LIKE ? ESCAPE '\' OR LOWER(i.tmdb_id) LIKE ? ESCAPE '\' OR LOWER(i.douban_id) LIKE ? ESCAPE '\')`)
+		args = append(args, pat, pat, pat, pat, pat, pat, pat, pat)
 	}
 
 	return strings.Join(conds, " AND "), args
@@ -2856,6 +3080,51 @@ func (s *Store) ListMediaFilesByItem(itemID string) ([]model.MediaFile, error) {
 		ORDER BY mf.width DESC, mf.height DESC, mf.size DESC, mf.path ASC`, strings.TrimSpace(itemID))
 }
 
+// ListMediaFilesCascade returns all media_files (including missing rows) belonging to itemID
+// and any descendant seasons or episodes.
+func (s *Store) ListMediaFilesCascade(itemID string) ([]model.MediaFile, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, nil
+	}
+	return s.queryMediaFiles(`SELECT `+mediaFileSelectCols+` FROM media_files mf
+		WHERE mf.item_id IN (
+			SELECT id FROM media_items WHERE id=?
+			UNION SELECT id FROM media_items WHERE parent_id=?
+			UNION SELECT id FROM media_items WHERE series_id=? AND item_type IN ('season', 'episode')
+		)
+		ORDER BY mf.path ASC`, itemID, itemID, itemID)
+}
+
+// ListMediaItemDescendantDirs returns non-empty dir_path values for itemID and all its descendants.
+func (s *Store) ListMediaItemDescendantDirs(itemID string) ([]string, error) {
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB.Query(`SELECT DISTINCT dir_path FROM media_items
+		WHERE dir_path != '' AND id IN (
+			SELECT id FROM media_items WHERE id=?
+			UNION SELECT id FROM media_items WHERE parent_id=?
+			UNION SELECT id FROM media_items WHERE series_id=? AND item_type IN ('season', 'episode')
+		)`, itemID, itemID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var dirs []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			dirs = append(dirs, trimmed)
+		}
+	}
+	return dirs, rows.Err()
+}
+
 // ListMediaFilesByLibrary returns all files belonging to items in libraryID.
 func (s *Store) ListMediaFilesByLibrary(libraryID string) ([]model.MediaFile, error) {
 	return s.queryMediaFiles(`SELECT `+mediaFileSelectCols+` FROM media_files mf
@@ -3345,6 +3614,70 @@ func selectOrphanIDsTx(tx *sql.Tx, q string, scanStartUTC time.Time, forceAllow 
 	return ids, nil
 }
 
+// DeleteMediaFileByID removes a single media file and its subtitles by fileID.
+// If the owning item is a movie, episode, or video and has 0 remaining non-missing files,
+// the owning item is cascade-deleted along with any now-empty parent season and series
+// (including any remaining empty seasons of that series), returning all removedItemIDs.
+// Returns sql.ErrNoRows if fileID does not exist.
+func (s *Store) DeleteMediaFileByID(fileID string) (removedItemIDs []string, err error) {
+	fileID = strings.TrimSpace(fileID)
+	if fileID == "" {
+		return nil, sql.ErrNoRows
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var itemID string
+	err = tx.QueryRow(`SELECT item_id FROM media_files WHERE id=?`, fileID).Scan(&itemID)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.Exec(`DELETE FROM media_subtitles WHERE file_id=?`, fileID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`DELETE FROM media_files WHERE id=?`, fileID); err != nil {
+		return nil, err
+	}
+
+	var itemType, parentID, seriesID string
+	err = tx.QueryRow(`SELECT item_type, parent_id, series_id FROM media_items WHERE id=?`, itemID).
+		Scan(&itemType, &parentID, &seriesID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+
+	removedItemIDs = make([]string, 0)
+	if err == nil && (itemType == "movie" || itemType == "episode" || itemType == "video") {
+		var remaining int
+		if err := tx.QueryRow(`SELECT COUNT(1) FROM media_files WHERE item_id=? AND missing=0`, itemID).Scan(&remaining); err != nil {
+			return nil, err
+		}
+		if remaining == 0 {
+			if err := deleteMediaItemsCascadeTx(tx, []string{itemID}); err != nil {
+				return nil, err
+			}
+			removedItemIDs = append(removedItemIDs, itemID)
+
+			if itemType == "episode" {
+				pruned, pErr := pruneEmptyParentsAfterEpisodeDeleteTx(tx, parentID, seriesID)
+				if pErr != nil {
+					return nil, pErr
+				}
+				removedItemIDs = append(removedItemIDs, pruned...)
+			}
+		}
+	}
+
+	if err := s.commitMediaTx(tx); err != nil {
+		return nil, err
+	}
+	return removedItemIDs, nil
+}
+
 // DeleteMediaFileByPath removes a media file and its subtitles by path. If the parent item is a
 // movie, episode, or video and has 0 remaining non-missing files, the parent item is deleted too
 // (along with any now-empty season/series container) and its ID is returned as removedItemID.
@@ -3392,27 +3725,8 @@ func (s *Store) DeleteMediaFileByPath(path string) (removedItemID string, err er
 			removedItemID = itemID
 
 			if itemType == "episode" {
-				if parentID != "" {
-					var seasonEps int
-					if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE parent_id=? AND item_type='episode'`, parentID).Scan(&seasonEps); err != nil {
-						return "", err
-					}
-					if seasonEps == 0 {
-						if err := deleteMediaItemsCascadeTx(tx, []string{parentID}); err != nil {
-							return "", err
-						}
-					}
-				}
-				if seriesID != "" {
-					var seriesEps int
-					if err := tx.QueryRow(`SELECT COUNT(1) FROM media_items WHERE series_id=? AND item_type='episode'`, seriesID).Scan(&seriesEps); err != nil {
-						return "", err
-					}
-					if seriesEps == 0 {
-						if err := deleteMediaItemsCascadeTx(tx, []string{seriesID}); err != nil {
-							return "", err
-						}
-					}
+				if _, pErr := pruneEmptyParentsAfterEpisodeDeleteTx(tx, parentID, seriesID); pErr != nil {
+					return "", pErr
 				}
 			}
 		}
