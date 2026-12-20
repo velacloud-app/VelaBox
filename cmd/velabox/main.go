@@ -41,7 +41,7 @@ import (
 	"velabox/internal/webdav"
 )
 
-var version = "v1.6.3"
+var version = "v1.6.4"
 
 type application struct {
 	cfgMgr        *config.Manager

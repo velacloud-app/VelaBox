@@ -1311,6 +1311,51 @@
     .rp-underlay.open { display: flex; }
     #cmd-modal { z-index: 120; }
     #apikey-modal, #upd-confirm-modal { z-index: 130; }
+    #cinema-delete-modal { z-index: 125; }
+    .vc-delete-summary {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 12px 14px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-overlay);
+      border: 1px solid var(--rp-border);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .vc-delete-alert {
+      padding: 10px 12px;
+      border-radius: var(--rp-r-md);
+      background: color-mix(in srgb, var(--rp-negative) 12%, var(--rp-overlay));
+      border: 1px solid color-mix(in srgb, var(--rp-negative) 34%, transparent);
+      color: var(--rp-text);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+    .vc-delete-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--rp-r-md);
+      background: var(--rp-surface);
+      border: 1px solid var(--rp-border);
+      font-size: 13px;
+      line-height: 1.45;
+      cursor: pointer;
+      user-select: none;
+    }
+    .vc-delete-option input[type="checkbox"] {
+      margin-top: 2px;
+      flex: none;
+      width: 15px;
+      height: 15px;
+      accent-color: var(--rp-negative);
+    }
+    .vc-delete-force-opt {
+      border-color: color-mix(in srgb, var(--rp-negative) 38%, transparent);
+      background: color-mix(in srgb, var(--rp-negative) 7%, var(--rp-surface));
+    }
     .rp-modal {
       width: min(620px, 100%);
       max-height: 82vh;
@@ -3726,7 +3771,7 @@
         <div class="rp-dock-foot">
           <span class="rp-dock-ver">
             <span>VelaBox</span>
-            <span id="version-badge">v1.6.3</span>
+            <span id="version-badge">v1.6.4</span>
           </span>
           <button class="rp-dock-refresh" onclick="refreshFromDock()" title="刷新状态">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
@@ -5024,7 +5069,7 @@
                 </div>
 
                 <div class="rp-upd-meta">
-                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.6.3</strong></div>
+                  <div class="rp-upd-stat"><span>当前版本</span><strong id="upd-current-ver">v1.6.4</strong></div>
                   <div class="rp-upd-stat"><span>运行平台</span><strong id="upd-platform">-</strong></div>
                   <div class="rp-upd-stat"><span>运行模式</span><strong id="upd-runtime-mode">-</strong></div>
                   <div class="rp-upd-stat"><span>上次检查</span><strong id="upd-last-checked">尚未检查</strong></div>
@@ -5520,6 +5565,38 @@
     </div>
   </div>
 
+  <!-- Modal: VelaCinema Delete Confirmation -->
+  <div class="rp-underlay" id="cinema-delete-modal" role="dialog" aria-modal="true">
+    <div class="rp-modal" style="max-width:500px;">
+      <div class="rp-dialog" style="gap:12px;">
+        <div class="rp-row">
+          <h3 class="rp-h3" id="cinema-delete-title">确认删除视频</h3>
+          <button class="rp-btn quiet sm" onclick="closeModal('cinema-delete-modal')">关闭</button>
+        </div>
+        <div id="cinema-delete-summary" class="vc-delete-summary"></div>
+        <div id="cinema-delete-alert" class="vc-delete-alert" style="display:none;"></div>
+        <label class="vc-delete-option">
+          <input type="checkbox" id="cinema-delete-files-chk" checked onchange="syncCinemaDeleteConfirmUI()" />
+          <span>
+            <strong>同时删除磁盘上的视频文件、关联字幕与空目录</strong>
+            <span class="rp-label" style="display:block;margin-top:2px;">取消勾选后仅移除 VelaCinema 媒体库索引记录，磁盘原文件将保留</span>
+          </span>
+        </label>
+        <label class="vc-delete-option vc-delete-force-opt" id="cinema-delete-force-wrap" style="display:none;">
+          <input type="checkbox" id="cinema-delete-force-chk" onchange="syncCinemaDeleteConfirmUI()" />
+          <span>
+            <strong>强制删除（忽略「永不清理」锁定或活跃播放保护）</strong>
+            <span class="rp-label" style="display:block;margin-top:2px;">仅在确认不再需要保护或无其他设备观看时勾选</span>
+          </span>
+        </label>
+        <div class="rp-dialog-foot">
+          <button class="rp-btn" id="cinema-delete-cancel-btn" onclick="closeModal('cinema-delete-modal')">取消</button>
+          <button class="rp-btn negative" id="cinema-delete-confirm-btn" onclick="confirmCinemaDelete()">确认删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: VelaCinema Integrated Theatre Web Player -->
   <div class="rp-underlay vc-player-underlay" id="cinema-player-modal" role="dialog" aria-modal="true">
     <div class="vc-player-shell">
@@ -5817,6 +5894,8 @@
       cinemaDetailVersionIdx: 0,
       cinemaDetailSeason: 1,
       cinemaDetailParentSeriesId: '',
+      cinemaDeletePending: null,
+      cinemaDeleteSubmitting: false,
       playerActive: false,
       playerInfo: null,
       playerMode: 'direct',
@@ -6080,6 +6159,7 @@
     const MODAL_ESC_ORDER = [
       'apikey-modal',
       'upd-confirm-modal',
+      'cinema-delete-modal',
       'cmd-modal',
       'cinema-player-modal',
       'cinema-profile-modal',
@@ -6285,6 +6365,10 @@
       if (id === 'cinema-detail-modal') {
         state.cinemaDetail = null;
         state.cinemaDetailParentSeriesId = '';
+      }
+      if (id === 'cinema-delete-modal') {
+        state.cinemaDeletePending = null;
+        state.cinemaDeleteSubmitting = false;
       }
       if (id === 'cinema-player-modal') {
         return teardownCinemaPlayer();
@@ -6659,7 +6743,7 @@
     async function checkHealth() {
       try {
         const h = (await api('/healthz')) || {};
-        const ver = h.version || 'v1.6.3';
+        const ver = h.version || 'v1.6.4';
         document.getElementById('version-badge').textContent = ver;
         document.getElementById('health-dot').classList.remove('offline');
         document.getElementById('health-text').textContent = '服务运行中';
@@ -11628,7 +11712,7 @@
       if (!snap || typeof snap !== 'object') return;
       state.updateStatus = snap;
       const status = snap.status || 'idle';
-      const curVer = snap.current_version || 'v1.6.3';
+      const curVer = snap.current_version || 'v1.6.4';
       const latest = snap.latest || null;
       const latestVer = latest ? latest.version : '';
       const skipped = snap.skipped_version || '';
@@ -13906,6 +13990,7 @@
               <button class="rp-btn sm ${ws.in_watchlist ? 'accent' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','in_watchlist')">${ws.in_watchlist ? '✓ 已在片单' : '+ 片单'}</button>
               <button class="rp-btn sm ${ws.keep_forever ? 'positive' : 'vc-hud-btn'}" onclick="toggleCinemaItemFlag('${esc(item.id)}','keep_forever')" title="锁定后磁盘空间守卫(>96%)永远不会自动清理此影片">${ws.keep_forever ? '🛡️ 已锁定永不清理' : '🛡️ 永不清理锁定'}</button>
               <button class="rp-btn sm vc-hud-btn" onclick="hydrateCinemaItem('${esc(item.id)}')">刷新元数据 (TMDB/NFO)</button>
+              ${cinemaCanDeleteMedia() ? `<button class="rp-btn sm negative" onclick="openCinemaDeleteModal({kind:'item',itemId:'${esc(item.id)}'})">${esc(cinemaDeleteActionLabel(item.item_type))}</button>` : ''}
             </div>
           </div>
         </div>
@@ -13919,9 +14004,12 @@
       // 3. Multi-version & Technical Info Panel
       if (selFile) {
         const verPills = files.length > 1
-          ? `<div class="rp-cluster" style="gap:6px;">
-              <span class="rp-label">切换版本:</span>
-              ${files.map((f, i) => `<button type="button" class="vc-lib-pill ${i === verIdx ? 'active' : ''}" onclick="selectCinemaDetailVersion(${i})">${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '版本 ' + (i + 1)))} (${fmtBytes(f.size)})</button>`).join('')}
+          ? `<div class="rp-row" style="min-height:0;gap:8px;flex-wrap:wrap;">
+              <div class="rp-cluster" style="gap:6px;">
+                <span class="rp-label">切换版本:</span>
+                ${files.map((f, i) => `<button type="button" class="vc-lib-pill ${i === verIdx ? 'active' : ''}" onclick="selectCinemaDetailVersion(${i})">${esc(f.version_label || f.edition || (f.height ? f.height + 'p' : '版本 ' + (i + 1)))} (${fmtBytes(f.size)})</button>`).join('')}
+              </div>
+              ${cinemaCanDeleteMedia() && selFile.id ? `<button type="button" class="rp-btn sm negative" onclick="openCinemaDeleteModal({kind:'file',itemId:'${esc(item.id)}',fileId:'${esc(selFile.id)}'})">删除此版本</button>` : ''}
             </div>`
           : '';
         const techTags = [
@@ -14014,11 +14102,19 @@
             <div class="rp-cluster" style="gap:6px;">
               <button class="rp-btn sm accent" onclick="openCinemaPlayer('${esc(ep.id)}')">▶ 播放</button>
               <button class="rp-btn sm quiet" onclick="openCinemaDetail('${esc(ep.id)}','${esc(item.id)}')">详情 / 外链</button>
+              ${cinemaCanDeleteMedia() ? `<button class="rp-btn sm quiet" style="color:var(--rp-negative);" onclick="openCinemaDeleteModal({kind:'episode',itemId:'${esc(ep.id)}',parentSeriesId:'${esc(item.id)}'})">删除</button>` : ''}
             </div>
           </div>`;
         }).join('');
+        const activeSeasonObj = seasons.find(s => Number(s.season_number || 0) === state.cinemaDetailSeason) || null;
+        const deleteSeasonBtn = (cinemaCanDeleteMedia() && activeSeasonObj && activeSeasonObj.id)
+          ? `<button type="button" class="rp-btn sm negative" onclick="openCinemaDeleteModal({kind:'season',itemId:'${esc(activeSeasonObj.id)}',parentSeriesId:'${esc(item.id)}',seasonNumber:${Number(activeSeasonObj.season_number || 0)}})">删除${Number(activeSeasonObj.season_number || 0) === 0 ? '特别篇' : `第 ${Number(activeSeasonObj.season_number)} 季`}</button>`
+          : '';
         parts.push(`<div style="display:flex;flex-direction:column;gap:10px;">
-          <h3 class="rp-h3">分季与剧集列表</h3>
+          <div class="rp-row" style="min-height:0;gap:8px;flex-wrap:wrap;">
+            <h3 class="rp-h3">分季与剧集列表</h3>
+            ${deleteSeasonBtn}
+          </div>
           ${sTabs}
           <div class="vc-ep-list">${epCards || '<div class="rp-empty" style="grid-column:1/-1;"><strong>本季暂无已入库剧集</strong></div>'}</div>
         </div>`);
@@ -14063,6 +14159,314 @@
     function selectCinemaDetailSeason(seasonNum) {
       state.cinemaDetailSeason = (seasonNum === undefined || seasonNum === null) ? 1 : Number(seasonNum);
       renderCinemaDetail();
+    }
+
+    function cinemaCanDeleteMedia() {
+      if (state.cinemaCapabilities && state.cinemaCapabilities.can_delete_media === false) {
+        return false;
+      }
+      return true;
+    }
+
+    function cinemaDeleteActionLabel(itemType) {
+      switch (String(itemType || '').toLowerCase()) {
+        case 'movie': return '删除影片';
+        case 'series': return '删除整部剧集';
+        case 'season': return '删除整季';
+        case 'episode': return '删除单集';
+        default: return '删除视频';
+      }
+    }
+
+    function cinemaDeleteKindBadge(kind, itemType) {
+      if (kind === 'file') return '单个版本文件';
+      if (kind === 'season' || itemType === 'season') return '整季';
+      if (kind === 'episode' || itemType === 'episode') return '单集';
+      if (itemType === 'series') return '整部剧集';
+      if (itemType === 'movie') return '电影';
+      return '视频';
+    }
+
+    function resolveCinemaDeleteTarget(req) {
+      const d = state.cinemaDetail;
+      const curItem = d && d.item ? d.item : null;
+      const kind = req?.kind || 'item';
+      const target = {
+        kind,
+        itemId: String(req?.itemId || ''),
+        fileId: String(req?.fileId || ''),
+        parentSeriesId: String(req?.parentSeriesId || (curItem && curItem.item_type === 'episode' ? (curItem.series_id || state.cinemaDetailParentSeriesId || '') : '')),
+        itemType: '',
+        title: '',
+        metaLines: [],
+        path: '',
+        locked: false
+      };
+
+      if (kind === 'file' && curItem && curItem.id === target.itemId) {
+        const files = Array.isArray(curItem.files) ? curItem.files : [];
+        const f = files.find(x => x && x.id === target.fileId) || null;
+        const verLabel = f ? (f.version_label || f.edition || (f.height ? f.height + 'p' : '视频版本')) : '视频版本';
+        target.itemType = curItem.item_type || 'video';
+        target.title = `${curItem.title || '未命名'} · ${verLabel}`;
+        if (f && f.size > 0) target.metaLines.push(`文件大小: ${fmtBytes(f.size)}`);
+        if (files.length > 1) target.metaLines.push(`删除后该条目仍保留其余 ${files.length - 1} 个版本`);
+        if (f && f.path) target.path = f.path;
+        target.locked = !!(curItem.watch_state && curItem.watch_state.keep_forever);
+        return target;
+      }
+
+      if (kind === 'episode' && d && Array.isArray(d.episodes)) {
+        const ep = d.episodes.find(x => x && x.id === target.itemId) || null;
+        if (ep) {
+          const code = formatCinemaEpisodeTag(ep.season_number, ep.episode_number);
+          target.itemType = 'episode';
+          target.title = code ? `${code} · ${ep.title || curItem?.title || '未命名'}` : (ep.title || '未命名');
+          if (curItem && curItem.title) target.metaLines.push(`所属剧集: ${curItem.title}`);
+          const f = Array.isArray(ep.files) && ep.files.length > 0 ? ep.files[0] : null;
+          if (f && f.size > 0) target.metaLines.push(`文件大小: ${fmtBytes(f.size)}`);
+          if (f && f.path) target.path = f.path;
+          target.locked = !!((ep.watch_state && ep.watch_state.keep_forever) || (curItem && curItem.watch_state && curItem.watch_state.keep_forever));
+          return target;
+        }
+      }
+
+      if (kind === 'season' && d && Array.isArray(d.seasons)) {
+        const sn = Number(req?.seasonNumber ?? state.cinemaDetailSeason ?? 1);
+        const season = d.seasons.find(s => s && (s.id === target.itemId || Number(s.season_number || 0) === sn)) || null;
+        const seasonLabel = sn === 0 ? '特别篇' : `第 ${sn} 季`;
+        const epCnt = season && season.episode_count
+          ? Number(season.episode_count)
+          : (Array.isArray(d.episodes) ? d.episodes.filter(e => Number(e.season_number || 0) === sn).length : 0);
+        target.itemType = 'season';
+        target.title = curItem && curItem.title ? `${curItem.title} · ${seasonLabel}` : seasonLabel;
+        if (epCnt > 0) target.metaLines.push(`将级联删除该季下共 ${epCnt} 集视频文件与索引`);
+        target.locked = !!(curItem && curItem.watch_state && curItem.watch_state.keep_forever);
+        return target;
+      }
+
+      if (curItem && curItem.id === target.itemId) {
+        const files = Array.isArray(curItem.files) ? curItem.files : [];
+        const totalSize = files.reduce((acc, f) => acc + Number(f?.size || 0), 0);
+        target.itemType = curItem.item_type || 'video';
+        if (curItem.item_type === 'episode') {
+          const code = formatCinemaEpisodeTag(curItem.season_number, curItem.episode_number);
+          target.title = code ? `${code} · ${curItem.title || '未命名'}` : (curItem.title || '未命名');
+        } else {
+          target.title = curItem.title || '未命名';
+        }
+        if (curItem.item_type === 'series') {
+          const epTotal = Array.isArray(d.episodes) ? d.episodes.length : Number(curItem.episode_count || 0);
+          if (epTotal > 0) target.metaLines.push(`将级联删除整部剧集下的全部 ${epTotal} 集视频文件与元数据`);
+        } else {
+          if (files.length > 1) target.metaLines.push(`包含 ${files.length} 个视频版本，共 ${fmtBytes(totalSize)}`);
+          else if (totalSize > 0) target.metaLines.push(`文件大小: ${fmtBytes(totalSize)}`);
+          if (files.length === 1 && files[0].path) target.path = files[0].path;
+        }
+        target.locked = !!(curItem.watch_state && curItem.watch_state.keep_forever);
+        return target;
+      }
+
+      target.itemType = String(req?.itemType || 'video');
+      target.title = String(req?.title || target.itemId || '媒体条目');
+      return target;
+    }
+
+    function openCinemaDeleteModal(req) {
+      if (!req || (!req.itemId && !req.fileId)) return;
+      if (!cinemaCanDeleteMedia()) {
+        return toast('内置媒体中心未启用，无法删除媒体', 'warn');
+      }
+      const target = resolveCinemaDeleteTarget(req);
+      state.cinemaDeletePending = target;
+      state.cinemaDeleteSubmitting = false;
+
+      const titleEl = document.getElementById('cinema-delete-title');
+      if (titleEl) {
+        titleEl.textContent = target.kind === 'file'
+          ? '确认删除单个视频版本'
+          : `确认${cinemaDeleteActionLabel(target.itemType)}`;
+      }
+      const summaryEl = document.getElementById('cinema-delete-summary');
+      if (summaryEl) {
+        const badge = cinemaDeleteKindBadge(target.kind, target.itemType);
+        const metaHtml = target.metaLines.map(m => `<div class="rp-label">${esc(m)}</div>`).join('');
+        const pathHtml = target.path ? `<div class="rp-label rp-mono rp-truncate" title="${esc(target.path)}">${esc(target.path)}</div>` : '';
+        summaryEl.innerHTML = `<div class="rp-cluster" style="gap:6px;">
+          <span class="rp-tag accent">${esc(badge)}</span>
+          <strong style="font-size:14px;">${esc(target.title)}</strong>
+        </div>${metaHtml}${pathHtml}`;
+      }
+
+      const filesChk = document.getElementById('cinema-delete-files-chk');
+      if (filesChk) filesChk.checked = true;
+      const forceChk = document.getElementById('cinema-delete-force-chk');
+      if (forceChk) forceChk.checked = false;
+      const forceWrap = document.getElementById('cinema-delete-force-wrap');
+      const alertEl = document.getElementById('cinema-delete-alert');
+      if (target.locked) {
+        if (alertEl) {
+          alertEl.style.display = '';
+          alertEl.textContent = '该条目已开启 🛡️「永不清理」保护锁定。请先解除锁定，或在确认无误后勾选下方「强制删除」。';
+        }
+        if (forceWrap) forceWrap.style.display = '';
+      } else {
+        if (alertEl) {
+          alertEl.style.display = 'none';
+          alertEl.textContent = '';
+        }
+        if (forceWrap) forceWrap.style.display = 'none';
+      }
+
+      syncCinemaDeleteConfirmUI();
+      openModal('cinema-delete-modal');
+    }
+
+    function syncCinemaDeleteConfirmUI() {
+      const btn = document.getElementById('cinema-delete-confirm-btn');
+      const cancelBtn = document.getElementById('cinema-delete-cancel-btn');
+      const filesChk = document.getElementById('cinema-delete-files-chk');
+      const forceChk = document.getElementById('cinema-delete-force-chk');
+      const busy = !!state.cinemaDeleteSubmitting;
+      if (cancelBtn) cancelBtn.disabled = busy;
+      if (filesChk) filesChk.disabled = busy;
+      if (forceChk) forceChk.disabled = busy;
+      if (!btn) return;
+      btn.disabled = busy;
+      if (busy) {
+        btn.textContent = '正在删除...';
+        return;
+      }
+      const deleteFiles = filesChk ? !!filesChk.checked : true;
+      const force = forceChk ? !!forceChk.checked : false;
+      if (force) {
+        btn.textContent = deleteFiles ? '强制删除文件与索引' : '强制移除索引';
+      } else {
+        btn.textContent = deleteFiles ? '永久删除文件与索引' : '仅移除媒体库索引';
+      }
+    }
+
+    function cinemaPlayerMatchesDeleteTarget(target) {
+      if (!state.playerActive || !state.playerInfo || !state.playerInfo.item) return false;
+      const pItem = state.playerInfo.item;
+      const pFile = state.playerInfo.file || null;
+      if (target.kind === 'file') {
+        return !!(pFile && pFile.id === target.fileId);
+      }
+      if (pItem.id === target.itemId) return true;
+      if (pItem.series_id && pItem.series_id === target.itemId) return true;
+      if (pItem.parent_id && pItem.parent_id === target.itemId) return true;
+      return false;
+    }
+
+    function purgeCinemaDeletedItemsFromState(removedIDs) {
+      const idSet = new Set((removedIDs || []).map(x => String(x || '')).filter(Boolean));
+      if (idSet.size === 0) return;
+      const keep = (arr) => Array.isArray(arr) ? arr.filter(x => x && !idSet.has(String(x.id || '')) && !idSet.has(String(x.series_id || ''))) : arr;
+      state.cinemaHeroItems = keep(state.cinemaHeroItems) || [];
+      state.cinemaLibraryItems = keep(state.cinemaLibraryItems) || [];
+      if (state.cinemaActiveCollection && Array.isArray(state.cinemaActiveCollection.items)) {
+        state.cinemaActiveCollection.items = keep(state.cinemaActiveCollection.items);
+      }
+      if (state.cinemaHub) {
+        state.cinemaHub.recently_added = keep(state.cinemaHub.recently_added) || [];
+        state.cinemaHub.top_rated = keep(state.cinemaHub.top_rated) || [];
+        state.cinemaHub.watchlist = keep(state.cinemaHub.watchlist) || [];
+        state.cinemaHub.continue_watching = keep(state.cinemaHub.continue_watching) || [];
+        state.cinemaHub.next_up = keep(state.cinemaHub.next_up) || [];
+      }
+      state.playerNextInfoCache = {};
+      state.cinemaHubDirty = true;
+      state.dashboardDirty = true;
+    }
+
+    async function confirmCinemaDelete() {
+      const target = state.cinemaDeletePending;
+      if (!target || state.cinemaDeleteSubmitting) return;
+      const deleteFiles = !!document.getElementById('cinema-delete-files-chk')?.checked;
+      const force = !!document.getElementById('cinema-delete-force-chk')?.checked;
+      state.cinemaDeleteSubmitting = true;
+      syncCinemaDeleteConfirmUI();
+
+      try {
+        if (cinemaPlayerMatchesDeleteTarget(target)) {
+          await closeCinemaPlayer();
+        }
+        const qs = new URLSearchParams({
+          delete_files: deleteFiles ? 'true' : 'false',
+          force: force ? 'true' : 'false'
+        });
+        const endpoint = target.kind === 'file'
+          ? `/api/v1/media/files/${encodeURIComponent(target.fileId)}?${qs.toString()}`
+          : `/api/v1/media/items/${encodeURIComponent(target.itemId)}?${qs.toString()}`;
+        const res = (await api(endpoint, { method: 'DELETE' })) || {};
+        const removedIDs = Array.isArray(res.removed_item_ids) ? res.removed_item_ids.slice() : [];
+        if (target.kind !== 'file' && target.itemId && !removedIDs.includes(target.itemId)) {
+          removedIDs.push(target.itemId);
+        }
+
+        const prevDetailId = state.cinemaDetail && state.cinemaDetail.item ? state.cinemaDetail.item.id : '';
+        const prevParentSeriesId = target.parentSeriesId || state.cinemaDetailParentSeriesId || '';
+
+        closeModal('cinema-delete-modal');
+        purgeCinemaDeletedItemsFromState(removedIDs);
+
+        if (res.warning) {
+          toast(`已删除「${target.title}」：${res.warning}`, 'warn');
+        } else if (!deleteFiles) {
+          toast(`已从媒体库移除「${target.title}」（磁盘文件已保留）`);
+        } else if (Number(res.reclaimed_bytes || 0) > 0) {
+          toast(`已删除「${target.title}」（释放 ${fmtBytes(res.reclaimed_bytes)}）`);
+        } else {
+          toast(`已删除「${target.title}」`);
+        }
+
+        const detailModal = document.getElementById('cinema-detail-modal');
+        const detailOpen = !!(detailModal && detailModal.classList.contains('open'));
+        if (detailOpen && prevDetailId) {
+          if (removedIDs.includes(prevDetailId)) {
+            if (prevParentSeriesId && !removedIDs.includes(prevParentSeriesId)) {
+              openCinemaDetail(prevParentSeriesId);
+            } else {
+              closeModal('cinema-detail-modal');
+            }
+          } else {
+            openCinemaDetail(prevDetailId, state.cinemaDetailParentSeriesId);
+          }
+        }
+
+        loadCinemaLibraries(true);
+        if (state.activeTab === 'cinema') {
+          if (state.cinemaSub === 'home') {
+            loadCinemaHub();
+          } else if (state.cinemaSub === 'library') {
+            loadCinemaLibrary(true);
+          } else if (state.cinemaSub === 'collections' && state.cinemaActiveCollection && state.cinemaActiveCollection.id) {
+            openCinemaCollection(state.cinemaActiveCollection.id);
+          }
+        }
+      } catch (e) {
+        state.cinemaDeleteSubmitting = false;
+        syncCinemaDeleteConfirmUI();
+        if (e && e.isAuthError) return;
+        const status = Number(e?.status || 0);
+        const alertEl = document.getElementById('cinema-delete-alert');
+        const forceWrap = document.getElementById('cinema-delete-force-wrap');
+        if (status === 423 || status === 409) {
+          if (alertEl) {
+            alertEl.style.display = '';
+            alertEl.textContent = (e?.message || '该条目受保护或正在播放中') + '。如确认要继续删除，请勾选下方「强制删除」后重试。';
+          }
+          if (forceWrap) forceWrap.style.display = '';
+          toast(e?.message || '删除被保护机制拦截', 'warn');
+          return;
+        }
+        if (alertEl) {
+          alertEl.style.display = '';
+          alertEl.textContent = `删除失败：${e?.message || '未知错误'}`;
+        }
+        reportErr('删除媒体失败', e);
+      }
     }
 
     function playCinemaDetailPrimary() {

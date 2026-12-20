@@ -3894,6 +3894,168 @@ const state = vm.runInContext('state', ctx);
   assert.strictEqual(state.guideOpen, true, 'first-launch timer opens tour once authenticated');
   ctx.dismissOperationGuide();
 
+  // VelaCinema media deletion UI: detail buttons, version/episode/season deletion, 423 force retry, and player teardown.
+  resetLogs();
+  state.activeTab = 'cinema';
+  state.cinemaSub = 'home';
+  state.apiKey = 'test-secret-key';
+  state.cinemaCapabilities = { can_delete_media: true, ffmpeg_available: true };
+  state.cinemaHeroItems = [
+    { id: 'mov-1', title: '星际穿越', item_type: 'movie' },
+    { id: 'mov-keep', title: '盗梦空间', item_type: 'movie' }
+  ];
+  state.cinemaLibraryItems = [
+    { id: 'mov-1', title: '星际穿越', item_type: 'movie' },
+    { id: 'mov-keep', title: '盗梦空间', item_type: 'movie' }
+  ];
+  state.cinemaHub = {
+    recently_added: [{ id: 'mov-1', title: '星际穿越', item_type: 'movie' }],
+    top_rated: [],
+    watchlist: [],
+    continue_watching: [],
+    next_up: []
+  };
+  state.cinemaDetail = {
+    item: {
+      id: 'mov-1',
+      title: '星际穿越',
+      item_type: 'movie',
+      watch_state: { keep_forever: true },
+      files: [
+        { id: 'file-4k', version_label: '4K Remux', size: 42949672960, path: '/media/movies/Interstellar/Interstellar.4K.mkv' },
+        { id: 'file-1080p', version_label: '1080p', size: 10737418240, path: '/media/movies/Interstellar/Interstellar.1080p.mkv' }
+      ]
+    },
+    seasons: [],
+    episodes: [],
+    external_players: [],
+    related: []
+  };
+  state.cinemaDetailVersionIdx = 0;
+  ctx.openModal('cinema-detail-modal');
+  ctx.renderCinemaDetail();
+  assert(elements['cinema-detail-body'].innerHTML.includes('删除影片'), 'movie detail renders 删除影片 button');
+  assert(elements['cinema-detail-body'].innerHTML.includes('删除此版本'), 'multi-version movie detail renders 删除此版本 button');
+
+  // When can_delete_media is explicitly false, delete buttons are hidden.
+  state.cinemaCapabilities = { can_delete_media: false };
+  ctx.renderCinemaDetail();
+  assert(!elements['cinema-detail-body'].innerHTML.includes('删除影片'), 'can_delete_media=false hides 删除影片 button');
+  assert(!elements['cinema-detail-body'].innerHTML.includes('删除此版本'), 'can_delete_media=false hides 删除此版本 button');
+  state.cinemaCapabilities = { can_delete_media: true };
+  ctx.renderCinemaDetail();
+
+  // Multi-version file delete sends DELETE /api/v1/media/files/{fileID} with X-API-Key header and reloads detail when item remains.
+  let deleteCalls = [];
+  let detailReloads = 0;
+  fetchHandler = async (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    if (method === 'DELETE') {
+      deleteCalls.push({ url, headers: (opts && opts.headers) || {} });
+      if (url.includes('/api/v1/media/files/file-4k')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            code: 0,
+            data: { deleted: true, item_id: 'mov-1', file_id: 'file-4k', removed_item_ids: [], reclaimed_bytes: 42949672960 }
+          })
+        };
+      }
+      if (url.includes('/api/v1/media/items/mov-1') && url.includes('force=false')) {
+        return {
+          ok: false,
+          status: 423,
+          text: async () => JSON.stringify({ code: 423, message: '该媒体已开启「永不清理」保护锁定' })
+        };
+      }
+      if (url.includes('/api/v1/media/items/mov-1') && url.includes('force=true')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            code: 0,
+            data: { deleted: true, item_id: 'mov-1', removed_item_ids: ['mov-1'], reclaimed_bytes: 10737418240 }
+          })
+        };
+      }
+    }
+    if (url.includes('/api/v1/media/items/mov-1?')) {
+      detailReloads++;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          code: 0,
+          data: {
+            item: {
+              id: 'mov-1',
+              title: '星际穿越',
+              item_type: 'movie',
+              watch_state: { keep_forever: true },
+              files: [{ id: 'file-1080p', version_label: '1080p', size: 10737418240, path: '/media/movies/Interstellar/Interstellar.1080p.mkv' }]
+            },
+            seasons: [],
+            episodes: [],
+            external_players: [],
+            related: []
+          }
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ code: 0, data: {} }) };
+  };
+
+  ctx.openCinemaDeleteModal({ kind: 'file', itemId: 'mov-1', fileId: 'file-4k' });
+  assert(elements['cinema-delete-modal'].classList.contains('open'), 'openCinemaDeleteModal opens confirmation modal');
+  assert.strictEqual(elements['cinema-delete-files-chk'].checked, true, 'delete_files defaults to checked');
+  assert.strictEqual(elements['cinema-delete-force-wrap'].style.display, '', 'locked item reveals force checkbox upfront');
+  await ctx.confirmCinemaDelete();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(deleteCalls.length, 1, 'version delete issued 1 DELETE call');
+  assert(deleteCalls[0].url.includes('/api/v1/media/files/file-4k?delete_files=true&force=false'), 'version delete hits /api/v1/media/files/{fileID}');
+  assert.strictEqual(deleteCalls[0].headers['X-API-Key'], 'test-secret-key', 'DELETE sends X-API-Key header');
+  assert(!deleteCalls[0].url.includes('api_key='), 'DELETE never puts api_key in query string');
+  assert(!elements['cinema-delete-modal'].classList.contains('open'), 'delete modal closes on success');
+  assert(elements['cinema-detail-modal'].classList.contains('open'), 'detail modal stays open when another version remains');
+  assert(detailReloads >= 1, 'detail modal reloads remaining versions after single file delete');
+
+  // Item delete with 423 Locked keeps modal open, reveals force option, stops active player, and succeeds on force=true retry.
+  state.playerActive = true;
+  state.playerInfo = { item: { id: 'mov-1', title: '星际穿越', item_type: 'movie' }, file: { id: 'file-1080p' } };
+  ctx.openModal('cinema-player-modal');
+  ctx.openCinemaDeleteModal({ kind: 'item', itemId: 'mov-1' });
+  elements['cinema-delete-force-chk'].checked = false;
+  await ctx.confirmCinemaDelete();
+  assert.strictEqual(state.playerActive, false, 'active player is stopped BEFORE sending DELETE');
+  assert(elements['cinema-delete-modal'].classList.contains('open'), '423 Locked keeps delete modal open for force retry');
+  assert.strictEqual(elements['cinema-delete-force-wrap'].style.display, '', '423 Locked keeps force checkbox visible');
+  elements['cinema-delete-force-chk'].checked = true;
+  elements['cinema-delete-files-chk'].checked = false;
+  await ctx.confirmCinemaDelete();
+  assert(deleteCalls[deleteCalls.length - 1].url.includes('/api/v1/media/items/mov-1?delete_files=false&force=true'), 'retry passes delete_files=false&force=true');
+  assert(!elements['cinema-delete-modal'].classList.contains('open'), 'delete modal closes after force retry succeeds');
+  assert(!elements['cinema-detail-modal'].classList.contains('open'), 'detail modal closes when viewed movie is removed');
+  assert.strictEqual(state.cinemaHeroItems.some(x => x.id === 'mov-1'), false, 'deleted item purged from cinemaHeroItems');
+  assert.strictEqual(state.cinemaLibraryItems.some(x => x.id === 'mov-1'), false, 'deleted item purged from cinemaLibraryItems');
+  assert.strictEqual(state.cinemaLibraryItems.some(x => x.id === 'mov-keep'), true, 'unrelated library item preserved');
+
+  // Series detail renders series, season, and episode delete controls.
+  state.cinemaDetail = {
+    item: { id: 'ser-1', title: '三体', item_type: 'series', watch_state: {} },
+    seasons: [{ id: 'sea-1', season_number: 1, episode_count: 1 }],
+    episodes: [{ id: 'ep-1', season_number: 1, episode_number: 1, title: '第一集', runtime_ms: 2700000, watch_state: {} }],
+    external_players: [],
+    related: []
+  };
+  state.cinemaDetailSeason = 1;
+  ctx.openModal('cinema-detail-modal');
+  ctx.renderCinemaDetail();
+  assert(elements['cinema-detail-body'].innerHTML.includes('删除整部剧集'), 'series detail renders 删除整部剧集');
+  assert(elements['cinema-detail-body'].innerHTML.includes('删除第 1 季'), 'series detail renders season delete button');
+  assert(elements['cinema-detail-body'].innerHTML.includes("openCinemaDeleteModal({kind:'episode',itemId:'ep-1'"), 'episode card renders episode delete button');
+  ctx.closeModal('cinema-detail-modal');
+
   console.log('ALL JS BEHAVIORAL ASSERTIONS PASSED');
 })().catch(err => {
   console.error(err);
