@@ -20,7 +20,7 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="${LDFLAGS}" -o /out/velabox ./cmd/velabox
 
-FROM alpine:3.21
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.title="VelaBox" \
       org.opencontainers.image.description="Lightweight Go single-binary NAS media automation service with embedded offline Web UI" \

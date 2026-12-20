@@ -4,6 +4,16 @@
 
 ---
 
+## [1.6.3] - 2026-12-20
+
+### 依赖升级与 CI/容器优化
+- 升级 Go 核心依赖：`modernc.org/sqlite` `v1.62.0 → v1.64.0`（支持 `SQLITE_PREPARE_PERSISTENT` 释放预处理语句 lookaside 内存并自动清理残留句柄）、`golang.org/x/sys` `v0.49.0 → v0.51.0`、`golang.org/x/text` `v0.44.0 → v0.45.0`。
+- 升级 `Dockerfile` 运行时基础镜像 `alpine:3.21 → alpine:3.25`，获取最新系统安全补丁与 `ffmpeg` 版本。
+- 全面升级 GitHub Actions 至原生 Node 24 版本（`actions/checkout@v7`、`actions/setup-go@v7`、`actions/setup-node@v7`、`docker/build-push-action@v7`、`docker/login-action@v4`、`docker/setup-buildx-action@v4`、`docker/setup-qemu-action@v4`、`softprops/action-gh-release@v3`），消除 Node 20 弃用警告。
+- 优化 `.github/dependabot.yml`，按 `gomod` / `github-actions` / `docker` 生态启用分组（`groups`）合并策略。
+
+---
+
 ## [1.6.2] - 2026-12-20
 
 ### 安全加固与配置增强
